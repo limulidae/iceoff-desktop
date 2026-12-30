@@ -43,7 +43,7 @@ done
 cat look/errors.txt
 if ! kill -0 $app 2> /dev/null; then echo "iceoff closed by itself"; exit 1; fi
 ps -o rss= -p $app | awk '{ print "Memory: " int($1 / 1024) " MB" }'
-kill $app
+{ kill $app; wait $app; } 2> /dev/null
 # The same for a workbook, with its pages before they are printed.
 ICEOFF_LANG=zh-TW target/debug/iceoff .github/look/orders.xlsx 2> look/errors2.txt &
 app=$!
@@ -52,7 +52,16 @@ picture book
 osascript -e 'tell application "System Events" to keystroke "p" using command down'
 sleep 3
 picture "book print"
+rm -f look/paper/*.pdf
+osascript -e 'tell application "System Events" to key code 36'
+sleep 8
+for paper in look/paper/*.pdf; do
+  [ -f "$paper" ] || continue
+  sips -s format jpeg "$paper" --out "look/book printed.jpg" > /dev/null
+  echo "PICTURE book printed"; base64 -b 3000 -i "look/book printed.jpg"; echo "END"
+  break
+done
 cat look/errors2.txt
 if ! kill -0 $app 2> /dev/null; then echo "iceoff closed by itself"; exit 1; fi
-kill $app
+{ kill $app; wait $app; } 2> /dev/null
 [ -z "$printer" ] || kill $printer
