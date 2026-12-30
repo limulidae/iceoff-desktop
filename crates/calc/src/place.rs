@@ -104,6 +104,25 @@ impl Area {
         })
     }
 
+    /// What is left of it without the other, in up to four pieces.
+    pub fn without(self, other: &Area) -> Vec<Area> {
+        let Some(o) = self.within(other) else { return vec![self] };
+        let mut made = vec![];
+        if o.from.row > self.from.row {
+            made.push(Area { from: self.from, to: At::new(o.from.row - 1, self.to.column) });
+        }
+        if o.from.column > self.from.column {
+            made.push(Area { from: At::new(o.from.row, self.from.column), to: At::new(o.to.row, o.from.column - 1) });
+        }
+        if o.to.column < self.to.column {
+            made.push(Area { from: At::new(o.from.row, o.to.column + 1), to: At::new(o.to.row, self.to.column) });
+        }
+        if o.to.row < self.to.row {
+            made.push(Area { from: At::new(o.to.row + 1, self.from.column), to: self.to });
+        }
+        made
+    }
+
     pub fn with(&self, other: &Area) -> Area {
         Area {
             from: At::new(self.from.row.min(other.from.row), self.from.column.min(other.from.column)),

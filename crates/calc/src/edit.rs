@@ -366,6 +366,10 @@ impl Book {
         let kept = |n: u32, own: bool| if own && n > m.at { (i64::from(n) + m.by).max(i64::from(m.at)) as u32 } else { n };
         s.frozen = (kept(rows, m.rows), kept(columns, !m.rows));
         s.chosen = m.area(s.chosen).unwrap_or_default();
+        for r in &mut s.rules {
+            r.areas = r.areas.iter().filter_map(|a| m.area(*a)).collect();
+        }
+        s.rules.retain(|r| !r.areas.is_empty());
         let mut named: Vec<(At, Arc<str>)> = vec![];
         for t in self.now.tables.iter_mut().filter(|t| t.sheet == m.sheet) {
             if !m.rows {
@@ -458,6 +462,10 @@ impl Book {
                 if !these.is_empty() {
                     rows.push((*r, these));
                 }
+            }
+            if !s.rules.is_empty() {
+                let own = s.id;
+                Arc::make_mut(s).rules.iter_mut().for_each(|r| r.with(|f| new(f, own, None)));
             }
             if rows.is_empty() {
                 continue;

@@ -104,6 +104,14 @@ words! {
     type_words: "Find, or type part of a word", "找，或打其中幾個字";
     type_numbers: "Such as > 500, 100~200, top 10", "例如 > 500、100~200、前 10";
     type_days: "Such as 2026/3, or > 2026/1/15", "例如 2026/3、2026/1/15 以後";
+    mark_out: "Mark what matters", "標出重點";
+    no_marks: "Remove all", "全部拿掉";
+    mark_words: "Such as unpaid", "例如 未付、重複";
+    mark_numbers: "Such as < 60, 60~80, top 3", "例如 < 60、60~80、前 3";
+    mark_days: "Such as overdue, or 2026/3", "例如 過期、2026/3";
+    bars: "Bars", "長條";
+    shades: "Shades", "深淺";
+    lights: "Lights", "燈號";
     small_first: "Smallest first", "由小到大";
     early_first: "Earliest first", "由早到晚";
     late_first: "Latest first", "由晚到早";

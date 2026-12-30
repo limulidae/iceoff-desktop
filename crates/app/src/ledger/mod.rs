@@ -3,6 +3,7 @@
 mod cells;
 mod clip;
 mod keep;
+mod mark;
 mod names;
 mod paint;
 mod plan;
@@ -18,7 +19,7 @@ use gpui::{
     ParentElement, Pixels, Point, Render, SharedString, Stateful, Styled, Subscription, Task, Window, WindowBounds, anchored, canvas, deferred, div,
     point, prelude::*, px, rgb, svg,
 };
-use iceoff_calc::{Across, Area, At, Book, COLUMNS, Down, Format, Id, Ink, Only, ROWS, Value};
+use iceoff_calc::{Across, Area, At, Book, COLUMNS, Down, Format, Id, Ink, Only, ROWS, Value, When};
 use iceoff_doc::Trait;
 
 use crate::bar::{button, framed, is_night, pressable};
@@ -48,6 +49,8 @@ enum Open {
     Fill,
     Format,
     Ink,
+    /// What is to be marked.
+    Mark,
     More,
     Renew,
     /// Which rows are to be seen.
@@ -68,6 +71,17 @@ struct Sieve {
     field: Entity<Field>,
 }
 
+/// The card for marking what matters in some cells.
+struct Marker {
+    area: Area,
+    name: String,
+    kind: sieve::Kind,
+    all: Vec<iceoff_calc::Among>,
+    field: Entity<Field>,
+    /// Which of the four colours.
+    colour: usize,
+}
+
 pub struct Board {
     cells: Entity<Cells>,
     keep: Arc<Mutex<Keep>>,
@@ -79,6 +93,7 @@ pub struct Board {
     naming: Option<(u32, Entity<Field>)>,
     finding: Option<Entity<Field>>,
     sieve: Option<Sieve>,
+    marker: Option<Marker>,
     found: (Vec<Id>, usize),
     sorry: Option<SharedString>,
     saving: Option<Task<()>>,
@@ -154,6 +169,7 @@ impl Board {
                         d.sieves(*table, *column, window, cx);
                     }
                 }
+                Told::Mark(area) => d.marks(*area, window, cx),
                 Told::Sheet => {
                     d.open = None;
                     cx.notify();
@@ -174,6 +190,7 @@ impl Board {
             chosen: false,
             finding: None,
             sieve: None,
+            marker: None,
             found: (vec![], 0),
             going: None,
             keep: Arc::new(Mutex::new(keep)),
@@ -208,7 +225,7 @@ impl Board {
 
     fn save_soon(&mut self, window: &Window, cx: &mut Context<Self>) {
         // One picks several things from that card.
-        self.open = self.open.filter(|o| o.0 == Open::Sieve);
+        self.open = self.open.filter(|o| matches!(o.0, Open::Sieve | Open::Mark));
         self.unsaved = true;
         self.saving = Some(cx.spawn_in(window, async move |this, cx| {
             let mut wait = 700;
@@ -307,7 +324,14 @@ impl Board {
             c.drawn.borrow_mut().clear();
             cx.notify();
         });
-        for f in self.finding.iter().chain(&self.going).chain(self.naming.iter().map(|n| &n.1)).chain(self.sieve.iter().map(|s| &s.field)) {
+        for f in self
+            .finding
+            .iter()
+            .chain(&self.going)
+            .chain(self.naming.iter().map(|n| &n.1))
+            .chain(self.sieve.iter().map(|s| &s.field))
+            .chain(self.marker.iter().map(|m| &m.field))
+        {
             f.update(cx, |f, _| f.light = light);
         }
         cx.notify();
@@ -538,6 +562,7 @@ impl Board {
             (3, 11., gap()),
             (0, 32., self.tool("sum", format!("{}  {}", words::total(), keys("⌥⇧=", "Alt+=")), Cell::Sum, false, light, cx)),
             (1, 32., self.tool("table", words::dress().to_owned(), Cell::Dress, false, light, cx)),
+            (4, 32., self.tool("marker", words::mark_out().to_owned(), Cell::Mark, self.open.is_some_and(|o| o.0 == Open::Mark), light, cx)),
             (
                 4,
                 32.,
@@ -1072,6 +1097,7 @@ impl Board {
             Open::Cells => self.cells_menu(light, cx),
             Open::Sheet(id) => self.sheet_menu(id, light, cx),
             Open::Sieve => self.sieve_card(light, cx)?,
+            Open::Mark => self.mark_card(light, cx)?,
             Open::Document => self.documents(light, cx),
             Open::Ink => self.colours(false, light, cx),
             Open::Fill => self.colours(true, light, cx),
@@ -1183,7 +1209,7 @@ impl Board {
             ),
         };
         let card = frame::card(inner, light).on_mouse_down_out(cx.listener(|d, _, window, cx| {
-            if d.open.take().is_some_and(|o| o.0 == Open::Sieve) {
+            if d.open.take().is_some_and(|o| matches!(o.0, Open::Sieve | Open::Mark)) {
                 window.focus(&d.cells.focus_handle(cx), cx);
             }
             cx.notify();
@@ -1554,6 +1580,176 @@ impl Board {
                 .child(list)
                 .children((left > 0).then(|| div().px(px(10.)).py(px(5.)).text_size(px(12.)).text_color(light.faint).child(words::more_lines(left)))),
         )
+    }
+
+    // Marking what matters
+
+    fn marks(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
+        let c = self.cells.read(cx);
+        let light = c.light;
+        let head = area.from.row.checked_sub(1).map(|r| At::new(r, area.from.column));
+        let name =
+            head.filter(|_| area.columns() == 1).map(|h| c.shown((c.sheet, h), 11)).filter(|n| !n.is_empty()).unwrap_or_else(|| area.to_string());
+        let with_head = Area { from: At::new(area.from.row.saturating_sub(1), area.from.column), to: area.to };
+        let all =
+            (area.from.column..=area.to.column.min(area.from.column + 40)).flat_map(|k| c.book.among(c.sheet, with_head, k)).collect::<Vec<_>>();
+        let kind = sieve::kind(&all);
+        let colour = c.marks(area).iter().find_map(mark::colour_of).unwrap_or(0);
+        let ghost = match kind {
+            sieve::Kind::Words => words::mark_words(),
+            sieve::Kind::Numbers => words::mark_numbers(),
+            sieve::Kind::Days => words::mark_days(),
+        };
+        // Beside the cells, so that one sees what becomes of them.
+        let b = c.spot(area);
+        let at = point((b.right() + px(12.)).min(c.view.right() - px(290.)), b.top().max(c.view.top() + px(paint::HEAD + 4.)));
+        let field = cx.new(|cx| Field::new("", ghost, light, cx));
+        window.focus(&field.focus_handle(cx), cx);
+        cx.subscribe_in(&field, window, |d, f, said: &Said, window, cx| match said {
+            Said::Changed => cx.notify(),
+            Said::Enter(_) => {
+                let text = f.read(cx).text().to_owned();
+                match d.marker.as_ref().and_then(|m| mark::asks(&text, m.kind, m.area.from, iceoff_calc::this_year())) {
+                    Some(w) => {
+                        d.mark(w, cx);
+                        f.update(cx, |f, cx| f.empty(cx));
+                    }
+                    None => d.no_sieve(window, cx),
+                }
+            }
+            Said::Leave => d.no_sieve(window, cx),
+        })
+        .detach();
+        self.marker = Some(Marker { all, area, colour, field, kind, name });
+        self.open = Some((Open::Mark, at));
+        cx.notify();
+    }
+
+    fn mark(&mut self, when: When, cx: &mut Context<Self>) {
+        let Some((area, colour)) = self.marker.as_ref().map(|m| (m.area, m.colour)) else { return };
+        let look = if mark::is_picture(&when) { iceoff_calc::Style::default() } else { mark::look(colour) };
+        self.cells.update(cx, |c, cx| c.mark(area, when, look, cx));
+        cx.notify();
+    }
+
+    fn mark_card(&self, light: Light, cx: &Context<Self>) -> Option<Div> {
+        let m = self.marker.as_ref()?;
+        let now = self.cells.read(cx).marks(m.area);
+        let is_on = |w: &When| now.iter().find(|r| mark::is_same(&r.when, w));
+        let typed = m.field.read(cx).text().trim().to_owned();
+        let seen = |c: Ink| paint::seen(c, &light);
+        let title = div()
+            .h(px(30.))
+            .pl(px(10.))
+            .pr(px(4.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::MEDIUM).child(m.name.clone()))
+            .children((!now.is_empty()).then(|| {
+                pressable("no-marks", false, light)
+                    .h(px(25.))
+                    .px(px(8.))
+                    .text_size(px(12.5))
+                    .text_color(light.accent)
+                    .child(words::no_marks())
+                    .on_click(cx.listener(|d, _, _, cx| {
+                        if let Some(a) = d.marker.as_ref().map(|m| m.area) {
+                            d.cells.update(cx, |c, cx| c.no_marks(a, cx));
+                        }
+                    }))
+            }));
+        // Which colour what comes next is marked with
+        let dots = (0..4).map(|i| {
+            let (back, front) = mark::INKS[i];
+            let dot = div().size(px(20.)).rounded(px(10.)).bg(seen(back)).border_1().border_color(seen(front).opacity(0.55));
+            pressable("dot", false, light)
+                .id(("dot", i))
+                .size(px(30.))
+                .rounded(px(15.))
+                .justify_center()
+                .child(dot.when(m.colour == i, |d| d.border_2().border_color(light.accent)))
+                .on_click(cx.listener(move |d, _, _, cx| {
+                    if let Some(m) = &mut d.marker {
+                        m.colour = i;
+                    }
+                    cx.notify();
+                }))
+        });
+        let pictures = (m.kind == sieve::Kind::Numbers).then(|| {
+            let all = mark::pictures(&m.all, m.colour);
+            let ink = if let When::Bar { ink, .. } = &all[0] { seen(*ink) } else { light.accent };
+            let names = [words::bars(), words::shades(), words::lights()];
+            div().flex().gap(px(5.)).px(px(5.)).pb(px(8.)).children(all.into_iter().enumerate().map(|(i, w)| {
+                let on = is_on(&w).is_some();
+                let bit = |k: usize| {
+                    let part = [0.45, 1., 0.7][k];
+                    let b = div().h(px(6.));
+                    match i {
+                        0 => b.w(px(46. * part)).rounded(px(2.)).bg(ink.opacity(0.55)),
+                        1 => b.w(px(46.)).bg(ink.opacity(0.1 + 0.6 * part)),
+                        _ => b.w(px(6.)).rounded(px(3.)).bg(rgb([0xdc4c4c, 0x3fa565, 0xe6b13a][k])),
+                    }
+                };
+                pressable("picture", on, light)
+                    .id(("picture", i))
+                    .flex_1()
+                    .h(px(58.))
+                    .flex_col()
+                    .justify_center()
+                    .gap(px(5.))
+                    .border_1()
+                    .border_color(if on { light.accent } else { light.line })
+                    .child(
+                        div().w(px(46.)).h(px(24.)).flex().flex_col().justify_between().when(i == 2, |d| d.items_center()).children((0..3).map(bit)),
+                    )
+                    .child(div().text_size(px(12.)).line_height(px(16.)).child(names[i]))
+                    .on_click(cx.listener(move |d, _, _, cx| d.mark(w.clone(), cx)))
+            }))
+        });
+        let row = |i: usize, w: When| {
+            let rule = is_on(&w);
+            let (back, front) = mark::INKS[rule.and_then(mark::colour_of).unwrap_or(m.colour)];
+            let chip = div().h(px(23.)).px(px(8.)).flex().items_center().rounded(px(5.)).child(mark::said(&w, m.kind));
+            let chip = if rule.is_some() { chip.bg(seen(back)).text_color(seen(front)) } else { chip };
+            // Pressed in another colour, it takes that. In its own, it goes.
+            pressable("markable", false, light)
+                .id(("markable", i))
+                .w_full()
+                .h(px(31.))
+                .px(px(4.))
+                .justify_between()
+                .child(chip)
+                .children(rule.is_some().then(|| svg().path("check").size(px(16.)).mr(px(4.)).text_color(light.accent)))
+                .on_click(cx.listener(move |d, _, _, cx| d.mark(w.clone(), cx)))
+        };
+        let mut list = div().id("marks").flex().flex_col().max_h(px(248.)).overflow_y_scroll();
+        if let Some(w) = mark::asks(&typed, m.kind, m.area.from, iceoff_calc::this_year()) {
+            list = list.child(row(99, w));
+        } else {
+            let offers = mark::offers(m.kind, m.area.from);
+            let is_offered = |w: &When| offers.iter().any(|o| mark::is_same(o, w)) || mark::is_picture(w) && m.kind == sieve::Kind::Numbers;
+            let own: Vec<When> = now.iter().map(|r| r.when.clone()).filter(|w| !is_offered(w)).collect();
+            for (i, w) in own.into_iter().chain(offers).enumerate() {
+                list = list.child(row(i, w));
+            }
+        }
+        let field = div()
+            .h(px(34.))
+            .flex_none()
+            .mx(px(5.))
+            .mb(px(5.))
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .rounded(px(8.))
+            .bg(light.sheet)
+            .border_1()
+            .border_color(light.line)
+            .child(m.field.clone());
+        let dots = div().flex().px(px(5.)).pb(px(3.)).children(dots);
+        Some(div().p(px(5.)).w(px(272.)).flex().flex_col().child(title).child(dots).children(pictures).child(field).child(list))
     }
 
     /// What is asked of the column whose card is open.

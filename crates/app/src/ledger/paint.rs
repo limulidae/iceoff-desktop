@@ -1,13 +1,14 @@
 //! The sheet as it is seen, and what the mouse finds on it.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
     App, Bounds, CursorStyle, Element, ElementId, ElementInputHandler, Entity, FontWeight, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
-    InspectorElementId, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, Style, Window, fill, hsla,
-    point, px, relative, rgb, size,
+    InspectorElementId, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, Window, fill, hsla, point,
+    px, relative, rgb, size,
 };
-use iceoff_calc::{Across, Area, At, COLUMNS, Color, Down, Edge, Format, Ink, ROWS, Stroke, Value, What, letters};
+use iceoff_calc::{Across, Area, At, COLUMNS, Color, Down, Dressed, Edge, Format, Ink, ROWS, Signs, Stroke, Style, Value, What, letters};
 use iceoff_doc::Rich;
 
 use super::cells::{Cells, Hold, Told};
@@ -19,6 +20,8 @@ use crate::set::{At as Spot, Way, Words};
 pub const HEAD: f32 = 26.;
 /// The air beside the words of a cell.
 pub const PAD: f32 = 6.;
+/// The room for a little picture before a number.
+const SIGN: f32 = 14.;
 /// What a formula looks at, each in a colour of its own.
 const COLOURS: [u32; 6] = [0x0b_6bcb, 0xc2_410c, 0x15_803d, 0x93_33ea, 0xbe_185d, 0x0e_7490];
 
@@ -31,6 +34,8 @@ pub struct Drawn {
     /// How much smaller they are than they were to be, so that a number is whole.
     small: f32,
     ink: Option<Hsla>,
+    /// What rules had made of it.
+    by: Option<Arc<Dressed>>,
     pub long: f32,
 }
 
@@ -43,7 +48,7 @@ fn colour(i: usize) -> Hsla {
 }
 
 /// A colour of the workbook's, as it is seen by day, or by night with light and dark the other way round.
-fn seen(c: Ink, light: &Light) -> Hsla {
+pub fn seen(c: Ink, light: &Light) -> Hsla {
     let h: Hsla = rgb(u32::from(c[0]) << 16 | u32::from(c[1]) << 8 | u32::from(c[2])).into();
     if light.night { hsla(h.h, h.s * 0.8, 0.94 - h.l * 0.82, h.a) } else { h }
 }
@@ -72,15 +77,28 @@ impl Cells {
         let merged = self.s().merge_at(at);
         let (_, _, w, _) = self.plan().area(merged.unwrap_or(at.into()));
         let wide = w as i32;
+        let by = self.dressed(at);
         if let Some(d) = self.drawn.borrow().get(&at)
             && d.style == cell.style
             && d.wide == wide
             && d.value == cell.value
+            && d.by == by
         {
             return Some(d.clone());
         }
-        let look = self.book.style_of(cell.style);
-        let room = (w as f32 - 2. * PAD - f32::from(look.indent) * 9.).max(4.);
+        let own = self.book.style_of(cell.style);
+        let ruled = by.as_ref().map(|d| Style {
+            bold: own.bold || d.look.bold,
+            format: d.look.format.clone().or_else(|| own.format.clone()),
+            italic: own.italic || d.look.italic,
+            strike: own.strike || d.look.strike,
+            underline: own.underline || d.look.underline,
+            ..own.clone()
+        });
+        let look = ruled.as_ref().unwrap_or(own);
+        // A little picture stands before the number.
+        let sign = if by.as_ref().is_some_and(|d| d.sign.is_some()) { SIGN } else { 0. };
+        let room = (w as f32 - 2. * PAD - sign - f32::from(look.indent) * 9.).max(4.);
         let em = self.em(look);
         let format = look.format.as_ref().map(|f| self.format(f)).unwrap_or_default();
         let is_number = matches!(cell.value, Value::Number(_));
@@ -130,6 +148,7 @@ impl Cells {
             made = set(&text, em * small, 9999.);
         }
         let d = Rc::new(Drawn {
+            by,
             ink: shown.color.map(|c| named(c, &self.light)),
             long: long(&made),
             small,
@@ -196,6 +215,101 @@ fn frame(b: Bounds<Pixels>, wide: f32, c: Hsla, window: &mut Window) {
     window.paint_quad(gpui::outline(b, c, gpui::BorderStyle::Solid).border_widths(px(wide)).corner_radii(px(2.)));
 }
 
+/// Red, amber and green, for how good something is.
+fn mood(which: u8, most: u8) -> Hsla {
+    let all = [rgb(0xdc4c4c), rgb(0xe8893a), rgb(0xe6b13a), rgb(0x9cb94a), rgb(0x3fa565)];
+    let i = (f32::from(which) / f32::from(most.max(1)) * 4.).round() as usize;
+    if most == 2 { [all[0], all[2], all[4]][usize::from(which.min(2))].into() } else { all[i.min(4)].into() }
+}
+
+/// A little picture that says how a number stands among the others.
+fn sign(kind: Signs, which: u8, most: u8, b: Bounds<Pixels>, light: &Light, window: &mut Window) {
+    let (o, w) = (b.origin, f32::from(b.size.width));
+    let p = |x: f32, y: f32| o + point(px(x * w), px(y * w));
+    let part = f32::from(which) / f32::from(most.max(1));
+    let ink = mood(which, most);
+    let shape = |points: &[(f32, f32)], ink: Hsla, window: &mut Window| {
+        let mut path = gpui::PathBuilder::fill();
+        path.add_polygon(&points.iter().map(|q| p(q.0, q.1)).collect::<Vec<_>>(), true);
+        if let Ok(path) = path.build() {
+            window.paint_path(path, ink);
+        }
+    };
+    let stroke = |points: &[(f32, f32)], ink: Hsla, window: &mut Window| {
+        let mut path = gpui::PathBuilder::stroke(px(w * 0.15));
+        path.add_polygon(&points.iter().map(|q| p(q.0, q.1)).collect::<Vec<_>>(), false);
+        if let Ok(path) = path.build() {
+            window.paint_path(path, ink);
+        }
+    };
+    let dot = |ink: Hsla, window: &mut Window| {
+        window.paint_quad(fill(Bounds::new(p(0.04, 0.04), size(px(w * 0.92), px(w * 0.92))), ink).corner_radii(px(w * 0.46)))
+    };
+    match kind {
+        Signs::Arrows | Signs::GreyArrows => {
+            let ink = if kind == Signs::GreyArrows { light.soft } else { ink };
+            // From straight down over sideways to straight up.
+            let turn = std::f32::consts::PI * (0.5 - part);
+            let (sin, cos) = turn.sin_cos();
+            let at = |x: f32, y: f32| (0.5 + x * cos - y * sin, 0.5 + x * sin + y * cos);
+            shape(&[at(0.5, 0.), at(0.04, -0.42), at(0.04, -0.15), at(-0.46, -0.15), at(-0.46, 0.15), at(0.04, 0.15), at(0.04, 0.42)], ink, window);
+        }
+        Signs::Dots => dot(ink, window),
+        Signs::RedToBlack => dot([rgb(0xdc4c4c).into(), rgb(0xe9a3a3).into(), light.faint, light.ink][(part * 3.).round() as usize], window),
+        Signs::Ticks => match which * 2 / most.max(1) {
+            0 => {
+                stroke(&[(0.15, 0.15), (0.85, 0.85)], ink, window);
+                stroke(&[(0.85, 0.15), (0.15, 0.85)], ink, window);
+            }
+            1 => {
+                shape(&[(0.4, 0.08), (0.6, 0.08), (0.57, 0.62), (0.43, 0.62)], ink, window);
+                shape(&[(0.4, 0.74), (0.6, 0.74), (0.6, 0.94), (0.4, 0.94)], ink, window);
+            }
+            _ => stroke(&[(0.08, 0.55), (0.38, 0.84), (0.92, 0.2)], ink, window),
+        },
+        Signs::Flags => {
+            shape(&[(0.12, 0.02), (0.24, 0.02), (0.24, 0.98), (0.12, 0.98)], light.soft, window);
+            shape(&[(0.24, 0.06), (0.95, 0.32), (0.24, 0.6)], ink, window);
+        }
+        Signs::Stars => {
+            let star = |full: f32| -> Vec<(f32, f32)> {
+                (0..10)
+                    .map(|i| {
+                        let (r, a) = (if i % 2 == 0 { 0.52 } else { 0.22 }, std::f32::consts::PI * (i as f32 / 5. - 0.5));
+                        ((0.5 + r * a.cos()).min(full), 0.53 + r * a.sin())
+                    })
+                    .collect()
+            };
+            shape(&star(1.1), light.line, window);
+            if which > 0 {
+                shape(&star(if which == most { 1.1 } else { 0.5 }), rgb(0xe6b13a).into(), window);
+            }
+        }
+        Signs::Levels => {
+            let n = most.max(1);
+            for i in 0..n {
+                let (x, high) = (f32::from(i) / f32::from(n), 0.3 + 0.7 * f32::from(i + 1) / f32::from(n));
+                let ink = if i < which { light.accent } else { light.line };
+                window.paint_quad(fill(Bounds::from_corners(p(x + 0.02, 1. - high), p(x + 1. / f32::from(n) - 0.05, 1.)), ink));
+            }
+        }
+        Signs::Quarters => {
+            dot(light.line, window);
+            if which == most {
+                dot(light.soft, window);
+            } else if which > 0 {
+                let mut cake = vec![(0.5, 0.5)];
+                let steps = (part * 24.) as usize;
+                cake.extend((0..=steps).map(|i| {
+                    let a = std::f32::consts::PI * (i as f32 / 12. - 0.5);
+                    (0.5 + 0.46 * a.cos(), 0.5 + 0.46 * a.sin())
+                }));
+                shape(&cake, light.soft, window);
+            }
+        }
+    }
+}
+
 fn paint_pane(c: &Cells, area: Area, clip: Bounds<Pixels>, window: &mut Window) {
     let (p, s, light, z) = (c.plan(), c.s(), c.light, c.zoom);
     let spot = |a: Area| c.spot(a);
@@ -254,6 +368,31 @@ fn paint_pane(c: &Cells, area: Area, clip: Bounds<Pixels>, window: &mut Window) 
         if !s.no_lines && look(m.from).fill.is_none() {
             line(b.right() - one, b.top(), one, b.size.height, fine, window);
             line(b.left(), b.bottom() - one, b.size.width, one, fine, window);
+        }
+    }
+    // What the rules of the sheet say
+    if !s.rules.is_empty() {
+        for at in rows.iter().flat_map(|r| columns.iter().map(move |k| At::new(*r, *k))) {
+            let m = inside(at);
+            let Some(d) = c.dressed(at).filter(|_| m.is_none_or(|m| m.from == at)) else { continue };
+            let b = spot(m.unwrap_or(at.into()));
+            if let Some(ink) = d.look.fill {
+                back(b, seen(ink, &light), window);
+            }
+            if let Some((from, to, ink)) = d.bar {
+                let room = f32::from(b.size.width) - 5.;
+                let long = (room * (to - from)).max(1.);
+                let at = b.origin + point(px(2. + room * from), px(2.));
+                window.paint_quad(
+                    fill(Bounds::new(at, size(px(long), b.size.height - px(5.))), seen(ink, &light).opacity(if light.night { 0.5 } else { 0.42 }))
+                        .corner_radii(px(2.)),
+                );
+            }
+            if let Some((kind, which, most)) = d.sign {
+                let wide = px(13. * z);
+                let left = if d.bare { b.center().x - wide / 2. } else { b.left() + px(5. * z) };
+                sign(kind, which, most, Bounds::new(point(left, b.center().y - wide / 2. - px(0.5)), size(wide, wide)), &light, window);
+            }
         }
     }
     // Lines a person has drawn
@@ -338,7 +477,7 @@ fn paint_pane(c: &Cells, area: Area, clip: Bounds<Pixels>, window: &mut Window) 
             if typing == Some(at) || m.is_some_and(|m| m.from != at) || p.wide(at.column) == 0. && m.is_none() {
                 continue;
             }
-            let Some(d) = c.lay(at, window) else { continue };
+            let Some(d) = c.lay(at, window).filter(|d| !d.by.as_ref().is_some_and(|b| b.bare)) else { continue };
             let b = spot(m.unwrap_or(at.into()));
             let look = c.book.style_of(row.cells.iter().find(|x| x.0 == column).map_or(0, |x| x.1.style));
             let is_text = matches!(d.value, Value::Text(_));
@@ -394,7 +533,7 @@ fn paint_pane(c: &Cells, area: Area, clip: Bounds<Pixels>, window: &mut Window) 
             };
             let ink = match &d.value {
                 Value::Fault(_) => light.care,
-                _ => d.ink.or_else(|| look.ink.map(|i| seen(i, &light))).unwrap_or(light.ink),
+                _ => d.ink.or_else(|| d.by.as_ref().and_then(|b| b.look.ink).or(look.ink).map(|i| seen(i, &light))).unwrap_or(light.ink),
             };
             let _ = d.small;
             let within = Bounds::from_corners(point(left, b.top()), point(right, b.bottom())).intersect(&clip);
@@ -847,7 +986,7 @@ impl Element for Grid {
     }
 
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
-        let mut style = Style::default();
+        let mut style = gpui::Style::default();
         style.size.width = relative(1.).into();
         style.size.height = relative(1.).into();
         (window.request_layout(style, [], cx), ())

@@ -10,7 +10,9 @@ use gpui::{
     Action, App, Bounds, ClipboardItem, Context, EntityInputHandler, EventEmitter, FocusHandle, Focusable, IntoElement, Pixels, Point, Render,
     UTF16Selection, Window, div, point, prelude::*, px,
 };
-use iceoff_calc::{Across, Area, At, Book, COLUMNS, Clip, Down, Format, Id, Move, Only, ROWS, Sheet, Style, Sum, Value, What, Worry};
+use iceoff_calc::{
+    Across, Area, At, Book, COLUMNS, Clip, Down, Dressed, Format, Id, Move, Only, ROWS, Rule, Rules, Sheet, Style, Sum, Value, What, When, Worry,
+};
 use iceoff_doc::{Place, Reach, Trait};
 
 use super::paint::{Drawn, Grid};
@@ -65,6 +67,8 @@ pub enum Cell {
     Freeze,
     /// Asks which rows are to be seen.
     Sieve,
+    /// Asks what is to be marked.
+    Mark,
     /// Only rows with what is in this cell, or all of them again.
     Alike,
     Every,
@@ -94,6 +98,8 @@ pub enum Told {
     Menu(Point<Pixels>),
     /// Which rows of a table are to be seen: its place, and the column.
     Sieve(Area, u32),
+    /// What in these cells is to be marked.
+    Mark(Area),
     /// The name of a sheet, or which one is shown, is another.
     Sheet,
 }
@@ -166,6 +172,8 @@ pub struct Cells {
     said: RefCell<Option<(u64, Id, Option<String>)>>,
     /// What a filter would be on, for the cell the mouse is over.
     table: RefCell<Option<(u64, Id, Option<Area>)>>,
+    /// How cells look by the rules of the sheet.
+    rules: RefCell<(u64, u32, Rules)>,
     /// Rows that no longer are what is asked for.
     missed: std::cell::Cell<Option<(u64, u32, usize)>>,
     /// What is chosen adds up to, and how that is written.
@@ -220,6 +228,7 @@ impl Cells {
             said: RefCell::default(),
             summed: RefCell::default(),
             table: RefCell::default(),
+            rules: RefCell::default(),
             missed: std::cell::Cell::default(),
             zoom,
         }
@@ -242,6 +251,18 @@ impl Cells {
         let p = Rc::new(Plan::of(self.s(), self.book.digit.unwrap_or(7.)));
         *kept = Some((version, self.sheet, p.clone()));
         p
+    }
+
+    /// What the rules of the sheet make of a cell.
+    pub fn dressed(&self, at: At) -> Option<Arc<Dressed>> {
+        if !self.s().rules.iter().any(|r| r.has(at)) {
+            return None;
+        }
+        let mut kept = self.rules.borrow_mut();
+        if (kept.0, kept.1) != (self.book.version(), self.sheet) {
+            *kept = (self.book.version(), self.sheet, Rules::default());
+        }
+        kept.2.at(&self.book, self.sheet, at)
     }
 
     pub fn format(&self, code: &Arc<str>) -> Arc<Format> {
@@ -1164,6 +1185,10 @@ impl Cells {
                 Some(t) => cx.emit(Told::Sieve(t, self.anchor.column)),
                 None => cx.emit(Told::Say(say::no_table().to_owned())),
             },
+            Cell::Mark => match self.to_mark() {
+                Some(a) => cx.emit(Told::Mark(a)),
+                None => cx.emit(Told::Say(say::no_table().to_owned())),
+            },
             Cell::Alike => {
                 let at = self.anchor;
                 if let Some(t) = self.table_at(at).filter(|t| at.row > t.from.row) {
@@ -1473,6 +1498,48 @@ impl Cells {
         let a = self.book.to_filter(self.sheet, at);
         *self.table.borrow_mut() = Some((version, id, a));
         a
+    }
+
+    /// The cells a mark would be for: those that are chosen, or the column of the table one is in.
+    fn to_mark(&self) -> Option<Area> {
+        let (a, used) = (self.chosen(), self.used()?);
+        if !a.is_one() {
+            return a.within(&used);
+        }
+        let t = self.table_at(a.from)?;
+        Some(Area { from: At::new(t.from.row + 1, a.from.column), to: At::new(t.to.row, a.from.column) })
+    }
+
+    /// The rules that are for all of an area.
+    pub fn marks(&self, area: Area) -> Vec<Rule> {
+        self.s().rules.iter().filter(|r| r.areas.iter().any(|a| a.within(&area) == Some(area))).cloned().collect()
+    }
+
+    /// Marks something, marks it in another colour, or no longer.
+    pub fn mark(&mut self, area: Area, when: When, look: Style, cx: &mut Context<Self>) {
+        let sheet = self.sheet;
+        let old = self.marks(area).into_iter().find(|r| super::mark::is_same(&r.when, &when));
+        let same_again = old.as_ref().is_some_and(|o| o.when == when && *o.look == look);
+        self.change(cx, |b| {
+            if let Some(s) = b.sheet_mut(sheet) {
+                s.rules.retain(|r| {
+                    let is_here = r.areas == [area];
+                    !(is_here && (super::mark::is_same(&r.when, &when) || super::mark::is_picture(&r.when) && super::mark::is_picture(&when)))
+                });
+            }
+            if !same_again {
+                b.add_rule(sheet, vec![area], when, look);
+            }
+            vec![]
+        });
+    }
+
+    pub fn no_marks(&mut self, area: Area, cx: &mut Context<Self>) {
+        let sheet = self.sheet;
+        self.change(cx, |b| {
+            b.clear_rules(sheet, &[area]);
+            vec![]
+        });
     }
 
     /// What would show only the rows with the same in this column.

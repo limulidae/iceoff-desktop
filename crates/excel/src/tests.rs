@@ -128,6 +128,9 @@ fn files_of_others_come_back_as_they_were() {
             b.step(|b| b.shift(Move { at: 2, by: 2, rows: true, sheet: s }));
             b.step(|b| b.shift(Move { at: 1, by: 1, rows: false, sheet: s }));
             b.look(s, area("A1:C3").unwrap(), |s| s.bold = !s.bold);
+            b.clear_rules(s, &[area("A1:B4").unwrap()]);
+            let look = Style { fill: Some([250, 220, 220]), ..Style::default() };
+            b.add_rule(s, vec![area("A1:C9").unwrap()], iceoff_calc::When::Twice(true), look);
             if let Some(a) = b.sheet(s).unwrap().used().map(|u| Area { from: At::new(u.from.row, u.from.column), to: u.to }).filter(|a| a.rows() > 1)
             {
                 let only = iceoff_calc::Only::Like { all: true, tests: vec!["<>".into()] };
@@ -156,6 +159,9 @@ fn files_of_others_come_back_as_they_were() {
                         let code = |v: &Value| if matches!(v, Value::Fault(_)) { "fault".to_owned() } else { format!("{v:?}") };
                         if let Some((a, b)) = p.iter().zip(&q).find(|(a, b)| (a.0, a.1, code(&a.2)) != (b.0, b.1, code(&b.2))) {
                             println!("{name} {}: {a:?} has become {b:?}", x.name);
+                            bad += 1;
+                        } else if x.rules.iter().map(|r| (&r.areas, &r.when)).ne(y.rules.iter().map(|r| (&r.areas, &r.when))) {
+                            println!("{name} {}: {:?}\n   has become {:?}", x.name, x.rules, y.rules);
                             bad += 1;
                         } else if x.filters != y.filters {
                             println!("{name} {}: {:?} has become {:?}", x.name, x.filters, y.filters);
@@ -205,4 +211,67 @@ fn what_is_looked_at_is_kept() {
         assert!(part(&file, "xl/workbook.xml").contains("name=\"_xlnm._FilterDatabase\" localSheetId=\"0\" hidden=\"1\""));
         assert_eq!(part(&again.save(&c2).unwrap(), "xl/worksheets/sheet1.xml"), part(&file, "xl/worksheets/sheet1.xml"));
     }
+}
+
+#[test]
+fn rules_are_kept_and_written() {
+    use iceoff_calc::{Compare, Has, Mark, Signs, Style, When, read};
+    let (excel, mut b) = Excel::fresh().unwrap();
+    for r in 0..12 {
+        b.type_in((0, At::new(r, 1)), &(r * 7 % 10).to_string());
+    }
+    let look = Style { bold: true, fill: Some([250, 220, 220]), ink: Some([160, 20, 20]), ..Style::default() };
+    let a = area("B1:B12").unwrap();
+    let all = [
+        When::Compared(Compare::Between, vec![read("3").unwrap(), read("$B$2+1").unwrap()]),
+        When::True(read("AND(B1<>\"\",B1<TODAY())").unwrap()),
+        When::Top { least: true, many: 3., percent: false },
+        When::Mean { above: false, by: 0., equal: false },
+        When::Twice(true),
+        When::Words(Has::In, "a\"<b".into()),
+        When::Blank(true),
+        When::Shade(vec![(Mark::Least, [255, 255, 255]), (Mark::Most, [200, 0, 0])]),
+        When::Bar { alone: false, from: Mark::Number(0.), ink: [1, 2, 3], to: Mark::Most },
+        When::Signs {
+            alone: true,
+            back: false,
+            from: vec![(Mark::Percent(0.), true), (Mark::Percent(33.), true), (Mark::Percent(67.), false)],
+            kind: Signs::Dots,
+        },
+    ];
+    for w in &all {
+        let picture = matches!(w, When::Shade(_) | When::Bar { .. } | When::Signs { .. });
+        b.step(|b| {
+            b.add_rule(0, vec![a], w.clone(), if picture { Style::default() } else { look.clone() });
+            vec![]
+        });
+    }
+    let file = excel.save(&b).unwrap();
+    if let Some(out) = std::env::var_os("ICEOFF_SHEETS_OUT") {
+        std::fs::write(std::path::Path::new(&out).join("after/rules.xlsx"), &file).unwrap();
+        std::fs::write(std::path::Path::new(&out).join("before/rules.xlsx"), excel.file()).unwrap();
+    }
+    let same = |a: &Book, b: &Book| {
+        let of = |b: &Book| {
+            b.sheets()[0].rules.iter().map(|r| (r.areas.clone(), r.when.clone(), r.look.fill, r.look.ink, r.look.bold)).collect::<Vec<_>>()
+        };
+        assert_eq!(of(a), of(b));
+    };
+    let (excel, mut c) = Excel::open(file.clone()).unwrap();
+    same(&b, &c);
+    let sheet = "xl/worksheets/sheet1.xml";
+    assert_eq!(part(&excel.save(&c).unwrap(), sheet), part(&file, sheet));
+    // Taken away from some cells, with another one put in, after a row has come before them.
+    c.step(|c| {
+        let mut all = c.shift(Move { at: 0, by: 2, rows: true, sheet: 0 });
+        c.clear_rules(0, &[area("B3:B5").unwrap()]);
+        c.add_rule(0, vec![area("A1").unwrap()], When::Blank(false), look.clone());
+        c.sheet_mut(0).unwrap().rules.retain(|r| r.when != When::Twice(true));
+        all.clear();
+        all
+    });
+    assert_eq!(c.sheets()[0].rules[1].areas, [area("B6:B14").unwrap()]);
+    let (_, d) = Excel::open(excel.save(&c).unwrap()).unwrap();
+    same(&c, &d);
+    assert!(d.sheets()[0].rules.iter().any(|r| matches!(&r.when, When::True(f) if &*f.text == "AND(B6<>\"\",B6<TODAY())")));
 }

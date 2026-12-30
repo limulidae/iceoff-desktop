@@ -133,6 +133,8 @@ pub struct Sheet {
     pub merged: Vec<Area>,
     /// One of its own, and one for each table with a name that has one.
     pub filters: Vec<crate::sieve::Filter>,
+    /// How cells look by what is in them, those that come first at the front.
+    pub rules: Vec<crate::rules::Rule>,
     /// Rows and columns that stay in sight.
     pub frozen: (u32, u32),
     pub hidden: bool,

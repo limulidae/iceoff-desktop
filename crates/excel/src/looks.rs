@@ -197,6 +197,7 @@ pub struct Looks {
     pub all: Vec<Style>,
     /// How cells look that a rule applies to.
     pub rules: Vec<Style>,
+    pub colours: Colours,
 }
 
 fn is_on(n: Node, name: &str) -> bool {
@@ -273,7 +274,7 @@ impl Looks {
     pub fn read(xml: String, theme: Option<&str>) -> Self {
         let Ok(d) = Document::parse(&xml) else {
             let usual = ("Calibri".into(), 110);
-            return Self { all: vec![Style::default()], rules: vec![], usual, xml: String::new() };
+            return Self { all: vec![Style::default()], colours: Colours::read(theme, None), rules: vec![], usual, xml: String::new() };
         };
         let root = d.root_element();
         let colours = Colours::read(theme, Some(root));
@@ -330,7 +331,7 @@ impl Looks {
                 look
             })
             .collect();
-        Self { all, rules, usual, xml }
+        Self { all, colours, rules, usual, xml }
     }
 
     /// How wide a digit is, which is what widths of columns are counted in.
@@ -344,10 +345,12 @@ impl Looks {
     }
 
     /// Finds or makes a place in the file for each of these. Gives their numbers, and the file's new part if it needs one.
-    pub fn write(&self, styles: &[&Style]) -> (Vec<u32>, Option<String>) {
+    /// The second ones are how cells look that a rule applies to.
+    pub fn write(&self, styles: &[&Style], ruled: &[&Style]) -> (Vec<u32>, Vec<u32>, Option<String>) {
         let mut w = Writer::new(self);
         let made: Vec<u32> = styles.iter().map(|s| w.place(s)).collect();
-        (made, w.done())
+        let marks = ruled.iter().map(|s| w.dxfs.place(by_rule(s)) as u32).collect();
+        (made, marks, w.done())
     }
 }
 
@@ -375,6 +378,21 @@ struct Writer<'a> {
     fills: List,
     borders: List,
     xfs: List,
+    dxfs: List,
+}
+
+/// How a cell looks that a rule applies to: only what it says.
+fn by_rule(s: &Style) -> String {
+    let mut font = String::new();
+    for (is, name) in [(s.bold, "b"), (s.italic, "i"), (s.strike, "strike"), (s.underline, "u")] {
+        if is {
+            let _ = write!(font, "<{name}/>");
+        }
+    }
+    font.push_str(&s.ink.map(|c| ink_tag("color", Some(c))).unwrap_or_default());
+    let font = if font.is_empty() { font } else { format!("<font>{font}</font>") };
+    let fill = s.fill.map(|c| format!("<fill><patternFill>{}</patternFill></fill>", ink_tag("bgColor", Some(c)))).unwrap_or_default();
+    format!("<dxf>{font}{fill}</dxf>")
 }
 
 /// The first tag of an element with other values in it. Those that are nothing are taken out.
@@ -440,6 +458,7 @@ impl<'a> Writer<'a> {
             fonts: list("fonts"),
             formats: list("numFmts"),
             xfs: list("cellXfs"),
+            dxfs: list("dxfs"),
             looks,
             parts: root,
         }
@@ -582,7 +601,14 @@ impl<'a> Writer<'a> {
     }
 
     fn done(self) -> Option<String> {
-        let lists = [("numFmts", self.formats), ("fonts", self.fonts), ("fills", self.fills), ("borders", self.borders), ("cellXfs", self.xfs)];
+        let lists = [
+            ("numFmts", self.formats),
+            ("fonts", self.fonts),
+            ("fills", self.fills),
+            ("borders", self.borders),
+            ("cellXfs", self.xfs),
+            ("dxfs", self.dxfs),
+        ];
         if lists.iter().all(|l| l.1.all.len() == l.1.old) {
             return None;
         }
@@ -596,6 +622,12 @@ impl<'a> Writer<'a> {
                 Some((_, old)) => {
                     let with = dressed(&iceoff_office::package::before_end(old, &new), &[("count", Some(list.all.len().to_string()))]);
                     made = made.replacen(old, &with, 1);
+                }
+                // It has its place after all that cells refer to.
+                None if name == "dxfs" => {
+                    let before = self.parts.iter().rfind(|p| matches!(p.0, "cellXfs" | "cellStyles")).map_or("", |p| p.1);
+                    let at = made.find(before).map_or(0, |i| i + before.len());
+                    made.insert_str(at, &format!("<{name}{of} count=\"{}\">{new}</{name}>", list.all.len()));
                 }
                 None => {
                     let at = made
@@ -635,7 +667,7 @@ mod tests {
         let mut s = looks.all[0].clone();
         (s.bold, s.same, s.across, s.fill, s.format) = (true, false, Across::Middle, Some([255, 0, 0]), Some("0.0;[Red]-0.0".into()));
         s.edges[3] = Edge { ink: None, stroke: Stroke::Thin };
-        let (ids, new) = looks.write(&[&looks.all[0], &s, &s]);
+        let (ids, _, new) = looks.write(&[&looks.all[0], &s, &s], &[]);
         assert_eq!(ids, [0, 1, 1]);
         let again = Looks::read(new.unwrap(), None);
         assert_eq!(again.all[1], Style { from: Some(1), same: true, ..s });

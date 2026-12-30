@@ -58,6 +58,12 @@ impl Field {
         self.editor.words().text()
     }
 
+    pub fn empty(&mut self, cx: &mut Context<Self>) {
+        self.editor = Editor::new(vec![Block::para(Role::Body, "")]);
+        self.along = 0.;
+        cx.notify();
+    }
+
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
         self.editor.select_all();
         cx.notify();

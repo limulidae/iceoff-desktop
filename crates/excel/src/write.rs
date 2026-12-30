@@ -92,6 +92,8 @@ struct Pen<'a, 'b> {
     dynamic: Option<u32>,
     /// Headings of tables have to be words, and all different.
     forced: &'a HashMap<(u32, At), Arc<str>>,
+    /// By how cells look that a rule applies to, where the file has that.
+    marks: &'a HashMap<Style, u32>,
     /// Put before each new row where the part's own names are written another way.
     of: String,
 }
@@ -163,7 +165,14 @@ impl Excel {
         // Looks
         let all = used(book);
         let styles: Vec<&Style> = all.iter().map(|i| book.style_of(*i)).collect();
-        let (numbers, new) = self.looks.write(&styles);
+        let mut ruled: Vec<&Style> = vec![];
+        for r in book.sheets().iter().flat_map(|s| &s.rules).filter(|r| r.from.is_none() && *r.look != Style::default()) {
+            if !ruled.contains(&&*r.look) {
+                ruled.push(&r.look);
+            }
+        }
+        let (numbers, marks, new) = self.looks.write(&styles, &ruled);
+        let marks: HashMap<Style, u32> = ruled.into_iter().cloned().zip(marks).collect();
         let looks: HashMap<u32, u32> = all.into_iter().zip(numbers).collect();
         let mut relations = self.relations.clone();
         let mut types = self.package.text("[Content_Types].xml").unwrap_or_default();
@@ -243,7 +252,7 @@ impl Excel {
                     continue;
                 }
                 let Some(old) = self.package.text(&leaf.part) else { continue };
-                let mut pen = Pen { dynamic, forced: &forced, looks: &looks, of: String::new(), strings: &mut strings };
+                let mut pen = Pen { dynamic, forced: &forced, looks: &looks, marks: &marks, of: String::new(), strings: &mut strings };
                 formulas_moved |= is_other_work(&leaf.was, s);
                 let new = sheet(&old, s, Some((&leaf.was, &leaf.rows, leaf.shares)), book, &mut pen, moved.then_some(&shift), self.since_1904);
                 changes.insert(leaf.part.clone(), new.into_bytes());
@@ -261,7 +270,7 @@ impl Excel {
                     .first()
                     .and_then(|l| Tags::new(&l.raw).next()?.each().find(|e| e.0 == "id").map(|e| e.2.split('=').next().unwrap_or("r:id").to_owned()));
                 entries.push((s.id, state(&format!("<sheet name=\"\" sheetId=\"{number}\" {}=\"{id}\"/>", link.unwrap_or_else(|| "r:id".into())))));
-                let mut pen = Pen { dynamic, forced: &forced, looks: &looks, of: String::new(), strings: &mut strings };
+                let mut pen = Pen { dynamic, forced: &forced, looks: &looks, marks: &marks, of: String::new(), strings: &mut strings };
                 changes.insert(part, sheet(&bare_sheet(), s, None, book, &mut pen, None, false).into_bytes());
                 formulas_moved = true;
             }
@@ -644,6 +653,20 @@ fn sheet(old: &str, now: &Sheet, was: Option<Before>, book: &Book, pen: &mut Pen
     if now.merged != before.merged {
         let all: String = now.merged.iter().map(|m| format!("<mergeCell ref=\"{}\"/>", place(*m))).collect();
         set("mergeCells", (!all.is_empty()).then(|| format!("<mergeCells{of} count=\"{}\">{all}</mergeCells>", now.merged.len())));
+    }
+    if crate::rules::is_other(now, before, shift) {
+        let all: Vec<&str> = tops(old).into_iter().filter(|p| p.0 == "conditionalFormatting").map(|p| p.1).collect();
+        let (new, gone) = crate::rules::write(&all, now, before, shift, pen.marks, &of);
+        parts.retain(|_, p| p.0 != "conditionalFormatting");
+        if !new.is_empty() {
+            parts.insert((rank("conditionalFormatting"), 0), ("conditionalFormatting".into(), new));
+        }
+        // What newer Excels know of a rule stands at the end.
+        if let Some(p) = parts.values_mut().find(|p| p.0 == "extLst") {
+            for id in gone {
+                p.1 = crate::rules::without(&p.1, &id);
+            }
+        }
     }
     let own = |s: &Sheet| s.filters.iter().find(|f| f.table.is_none()).cloned();
     let asked = own(now);

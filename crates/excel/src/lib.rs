@@ -6,6 +6,7 @@
 mod looks;
 mod names;
 mod read;
+mod rules;
 mod shift;
 mod sieve;
 mod tags;
@@ -181,11 +182,19 @@ impl Excel {
         let shared = read::Shared { days: &days, dynamic: &dynamic, looks: &ids, since_1904, strings: &strings };
         let all: Vec<Option<read::Got>> = std::thread::scope(|s| {
             let package = &package;
-            let shared = &shared;
+            let (shared, looks) = (&shared, &looks);
             let waits: Vec<_> = entries
                 .iter()
                 .map(|e| e.3.clone().filter(|p| !p.contains("chartsheets") && !p.contains("dialogsheets") && !p.contains("macrosheets")))
-                .map(|p| s.spawn(move || p.and_then(|p| package.text(&p)).map(|x| read::sheet(&x, shared))))
+                .map(|p| {
+                    s.spawn(move || {
+                        p.and_then(|p| package.text(&p)).map(|x| {
+                            let mut got = read::sheet(&x, shared);
+                            got.sheet.rules = rules::read(&got.rules.iter().map(|r| &x[r.clone()]).collect::<Vec<_>>(), looks);
+                            got
+                        })
+                    })
+                })
                 .collect();
             waits.into_iter().map(|w| w.join().ok().flatten()).collect()
         });

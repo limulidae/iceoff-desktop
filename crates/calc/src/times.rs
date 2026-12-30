@@ -195,6 +195,10 @@ fn now() -> f64 {
     (since + crate::book::zone() as f64) / 86_400. + 25_569.
 }
 
+pub fn today() -> i64 {
+    now().floor() as i64
+}
+
 pub fn this_year() -> i64 {
     date(now().floor() as i64).0
 }

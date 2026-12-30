@@ -33,6 +33,8 @@ pub struct Got {
     pub inline: Vec<(Arc<str>, Arc<str>)>,
     /// Some rows have formulas that are only told once for many cells.
     pub shares: bool,
+    /// Where it is told how cells look by what is in them.
+    pub rules: Vec<Range<usize>>,
 }
 
 /// The letters of an entry, without those that say how a word is read aloud.
@@ -133,6 +135,10 @@ pub fn sheet(xml: &str, with: &Shared) -> Got {
                 if let Some(f) = crate::sieve::read(&xml[t.at.start..tags.at]) {
                     crate::sieve::take(&mut got.sheet, f);
                 }
+            }
+            "conditionalFormatting" => {
+                tags.over(&t);
+                got.rules.push(t.at.start..tags.at);
             }
             // Told elsewhere how these differ from the sheet's own.
             "customSheetViews" | "extLst" => {
