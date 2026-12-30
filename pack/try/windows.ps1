@@ -67,13 +67,21 @@ $second = [int64](Get-Content "$two\latest.json" -Raw | ConvertFrom-Json).build
 Copy-Item "$one\iceoff-windows-x64.exe" "$loads\iceoff-windows-x64.exe"
 # As a browser would leave it.
 Set-Content "$loads\iceoff-windows-x64.exe" -Stream Zone.Identifier "[ZoneTransfer]`r`nZoneId=3"
-# Opens what was downloaded, as from its folder. Windows asks first whether a program without a signature is to run.
+# Opens what was downloaded, as from its folder. As long as iceoff has no signature, Windows warns, which is shown here and answered with
+# no. What comes after is tried with a file that Windows does not know to be from elsewhere.
 function Load {
-  Start-Process explorer.exe "$loads\iceoff-windows-x64.exe"
-  Start-Sleep 6
-  Picture "what Windows asks" | Out-Host
-  $shell = New-Object -ComObject WScript.Shell
-  if ($shell.AppActivate("Open File - Security Warning")) { Start-Sleep 1; Type "%r" }
+  $file = "$loads\iceoff-windows-x64.exe"
+  if (Get-Item $file -Stream Zone.Identifier -ErrorAction SilentlyContinue) {
+    Start-Process explorer.exe $file
+    Start-Sleep 6
+    Picture "what Windows says" | Out-Host
+    # "Don't run" is the button that has the keys.
+    Type "{ESC}"
+    Start-Sleep 2
+    Picture "after saying no" | Out-Host
+    Unblock-File $file
+  }
+  Start-Process $file
 }
 
 try {
