@@ -37,6 +37,10 @@ pub fn take() -> Vec<Block> {
 /// How large a picture is, if the file is one.
 pub fn size_of(file: &[u8]) -> Option<(u32, u32)> {
     use image::metadata::Orientation::{Rotate90, Rotate90FlipH, Rotate270, Rotate270FlipH};
+    if iceoff_meta::is_drawing(file) {
+        // As many points as a screen has for it.
+        return iceoff_meta::size_of(file).map(|s| ((s.0 / 0.75).ceil() as u32, (s.1 / 0.75).ceil() as u32)).filter(|s| s.0 > 0 && s.1 > 0);
+    }
     let mut picture = image::ImageReader::new(Cursor::new(file)).with_guessed_format().ok()?.into_decoder().ok()?;
     let (w, h) = picture.dimensions();
     let lies = matches!(picture.orientation(), Ok(Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH));
@@ -51,6 +55,12 @@ pub fn is_upright(file: &[u8]) -> bool {
 
 /// A picture's points, the way up it was taken: phones keep it lying and say so beside it.
 pub fn points_of(file: &[u8]) -> Option<image::RgbaImage> {
+    if iceoff_meta::is_drawing(file) {
+        // Twice as many as it is large, for screens that show two where others show one.
+        let (w, h) = size_of(file)?;
+        let k = (2400. / w.max(h) as f32).min(2.);
+        return crate::vector::points(file, (w as f32 * k) as u32, (h as f32 * k) as u32);
+    }
     let mut picture = image::ImageReader::new(Cursor::new(file)).with_guessed_format().ok()?.into_decoder().ok()?;
     let way = picture.orientation().ok();
     let mut points = image::DynamicImage::from_decoder(picture).ok()?;

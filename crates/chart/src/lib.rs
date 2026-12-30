@@ -2,6 +2,7 @@
 //!
 //! Nothing here knows of a screen or a page. A chart becomes a list of shapes, and whoever has something to draw on draws them.
 
+pub mod dressed;
 mod round;
 mod scale;
 mod square;

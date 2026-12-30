@@ -1,0 +1,36 @@
+//! The window of a presentation.
+
+mod bend;
+mod chart;
+pub mod fonts;
+mod leaf;
+mod paint;
+pub mod pots;
+pub mod raster;
+mod text;
+pub mod turned;
+
+/// Writes presentations as PDFs, for whoever compares them with those of other programs.
+#[cfg(debug_assertions)]
+pub fn write_all(files: &[std::path::PathBuf], to: std::path::PathBuf, cx: &mut gpui::App) {
+    use gpui::AppContext;
+    let files = files.to_vec();
+    let opened = cx.open_window(gpui::WindowOptions { show: false, focus: false, ..Default::default() }, |_, cx| cx.new(|_| gpui::Empty));
+    cx.spawn(async move |cx| {
+        if let Ok(w) = opened.await {
+            for f in files {
+                let name = f.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                let Ok((_, deck)) = std::fs::read(&f).map_err(anyhow::Error::from).and_then(iceoff_power::Power::open) else { continue };
+                let all: Vec<usize> = (0..deck.pages.len().min(60)).collect();
+                let from = std::time::Instant::now();
+                let made = w.update(cx, |_, window, _| leaf::draft(&deck, &all, name.clone(), window)).ok().and_then(|d| d.write().ok());
+                eprintln!("{name}: {} pages, {:?}", all.len(), from.elapsed());
+                if let Some(m) = made {
+                    let _ = std::fs::write(to.join(format!("{name}.pdf")), m);
+                }
+            }
+        }
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
+}

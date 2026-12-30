@@ -202,8 +202,11 @@ impl Words {
                 i += more;
             }
         }
-        let lines =
-            iceoff_typeset::set(rich.text(), &letters, Rules { balance: way.balance, fine: way.fine, hang: way.hang, hung, width: way.width });
+        let lines = iceoff_typeset::set(
+            rich.text(),
+            &letters,
+            Rules { air: true, balance: way.balance, fine: way.fine, hang: way.hang, hung, width: way.width },
+        );
         Self { base, cell: way.figures, glyphs, hung, side, letters, lines, rich: rich.clone(), right: false, setting, width: way.width }
     }
 

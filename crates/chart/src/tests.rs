@@ -160,3 +160,135 @@ fn charts_are_drawn() {
         }
     }
 }
+
+mod dressed {
+    use crate::dressed::{Axis, Cross, Dress, Frame, Labels, Letters, Piece, Says, Spot, Tools, Worn, draw};
+    use crate::{Chart, Kind, Series, Side, Stack};
+
+    fn letters() -> Letters<u8> {
+        Letters { bold: false, ink: 0, italic: false, size: 10. }
+    }
+
+    fn axis() -> Axis<u8> {
+        Axis {
+            angle: None,
+            back: false,
+            code: None,
+            cross: Cross::Zero,
+            every: None,
+            from: None,
+            gone: false,
+            grid: None,
+            labels: Labels::Next,
+            letters: letters(),
+            line: None,
+            log: None,
+            step: None,
+            ticks: (false, false),
+            title: None,
+            to: None,
+        }
+    }
+
+    fn dress(n: u8) -> Dress<u8> {
+        let worn = |k: u8| Worn {
+            frame: Frame { edge: None, fill: Some(k + 1) },
+            line: None,
+            mark: None,
+            out: 0.,
+            outs: vec![],
+            own: vec![],
+            parts: vec![],
+            says: None,
+            sizes: vec![],
+            smooth: false,
+        };
+        Dress {
+            axes: [Some(axis()), Some(axis()), None, None],
+            between: true,
+            bubble: 1.,
+            deep: None,
+            gap: 1.,
+            ground: Frame::default(),
+            high_low: None,
+            hole: 0.,
+            legend: None,
+            levels: vec![],
+            overlap: 0.,
+            place: Some(([0., 0., 1., 1.], true)),
+            plot: Frame::default(),
+            starts: 0.,
+            title: None,
+            up_down: None,
+            worn: (0..n).map(worn).collect(),
+        }
+    }
+
+    fn chart(kind: Kind, all: &[&[f64]]) -> Chart {
+        let one = |v: &&[f64]| Series { kind, values: v.iter().map(|v| Some(*v)).collect(), ..Series::default() };
+        Chart { labels: ["甲", "乙"].map(Into::into).to_vec(), series: all.iter().map(one).collect(), ..Chart::default() }
+    }
+
+    fn drawn(c: &Chart, d: &Dress<u8>) -> Vec<Piece<u8>> {
+        let write = |code: Option<&str>, v: f64| if code == Some("0%") { format!("{:.0}%", v * 100.) } else { v.to_string() };
+        draw(c, d, (200., 100.), &Tools { wide: &|t, l| t.chars().count() as f32 * l.size * 0.5, write: &write }).pieces
+    }
+
+    fn boxes(pieces: &[Piece<u8>]) -> Vec<(u8, [f32; 4])> {
+        let of = |p: &Piece<u8>| match p {
+            Piece::Fill(steps, c) => match steps[..] {
+                [crate::Step::Go(x, y), _, crate::Step::Line(u, v), ..] => Some((*c, [x.min(u), y.min(v), x.max(u), y.max(v)])),
+                _ => None,
+            },
+            _ => None,
+        };
+        pieces.iter().filter_map(of).collect()
+    }
+
+    #[test]
+    fn bars_are_as_wide_as_the_gap_leaves_them() {
+        // Two groups on 200: each has 100, for two bars and a gap as wide as one.
+        let made = drawn(&chart(Kind::Bars, &[&[10., 5.], &[5., 10.]]), &dress(2));
+        let all = boxes(&made);
+        assert_eq!(all.len(), 4);
+        assert!((all[0].1[2] - all[0].1[0] - 100. / 3.).abs() < 0.01, "{all:?}");
+        assert!((all[2].1[0] - all[0].1[2]).abs() < 0.01, "the second stands beside the first: {all:?}");
+    }
+
+    #[test]
+    fn a_part_of_the_whole_never_goes_beyond_it() {
+        let c = Chart { stack: Stack::Whole, ..chart(Kind::Bars, &[&[3., 1.], &[1., 1.]]) };
+        let mut d = dress(2);
+        d.axes[1].as_mut().expect("values").code = Some("0%".into());
+        let made = drawn(&c, &d);
+        let says = |t: &str| made.iter().any(|p| matches!(p, Piece::Words { text, .. } if text == t));
+        assert!(says("100%") && !says("120%"));
+        assert!(boxes(&made).iter().any(|b| b.1[1].abs() < 0.01), "the bars reach the top");
+    }
+
+    #[test]
+    fn a_label_says_what_it_was_asked_to() {
+        let mut d = dress(1);
+        let says = Says {
+            between: " ".into(),
+            by: (0., 0.),
+            code: None,
+            group: true,
+            letters: letters(),
+            series: false,
+            share: true,
+            spot: Spot::Middle,
+            text: None,
+            value: false,
+        };
+        d.worn[0].says = Some(says.clone());
+        d.worn[0].own = vec![(1, None)];
+        let made = drawn(&chart(Kind::Pie, &[&[3., 1.]]), &d);
+        let words: Vec<_> =
+            made.iter().filter_map(|p| if let Piece::Words { text, side, .. } = p { Some((text.as_str(), *side)) } else { None }).collect();
+        assert_eq!(words, [("甲 75%", Side::Middle)]);
+        d.worn[0].own = vec![(1, Some(Says { text: Some("只有 \u{e003}".into()), ..says }))];
+        let made = drawn(&chart(Kind::Pie, &[&[3., 1.]]), &d);
+        assert!(made.iter().any(|p| matches!(p, Piece::Words { text, .. } if text == "只有 25%")));
+    }
+}

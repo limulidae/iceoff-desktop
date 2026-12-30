@@ -101,7 +101,7 @@ impl Affine {
 #[derive(Clone, Debug, Default)]
 pub struct Pen {
     pub steps: Vec<Step>,
-    at: (f32, f32),
+    pub(crate) at: (f32, f32),
 }
 
 impl Pen {

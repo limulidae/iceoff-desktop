@@ -29,9 +29,9 @@ impl Plot {
 }
 
 /// Where each part of a stack begins and ends, by series and group.
-type Parts = Vec<Vec<Option<(f64, f64)>>>;
+pub(crate) type Parts = Vec<Vec<Option<(f64, f64)>>>;
 
-fn parts(c: &Chart, n: usize) -> Parts {
+pub(crate) fn parts(c: &Chart, n: usize) -> Parts {
     let mut made: Parts = vec![vec![None; n]; c.series.len()];
     let stacks = |k: Kind| c.stack != Stack::Beside && matches!(k, Kind::Bars | Kind::Area | Kind::Line);
     for i in 0..n {
@@ -437,7 +437,7 @@ fn bar(from: (f32, f32), to: (f32, f32), r: f32, lies: bool) -> Vec<Step> {
     }
 }
 
-fn line(points: &[(f32, f32)], smooth: bool) -> Vec<Step> {
+pub(crate) fn line(points: &[(f32, f32)], smooth: bool) -> Vec<Step> {
     let Some(first) = points.first() else { return vec![] };
     let mut steps = vec![Step::Go(first.0, first.1)];
     if !smooth {

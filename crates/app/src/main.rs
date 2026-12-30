@@ -6,6 +6,8 @@ mod ask;
 mod bar;
 mod canvas;
 mod clip;
+#[allow(dead_code, reason = "the window of a presentation is still being built")]
+mod deck;
 mod desk;
 mod field;
 mod find;
@@ -23,6 +25,7 @@ mod set;
 mod sheet;
 mod shelf;
 mod store;
+mod vector;
 mod words;
 mod writer;
 
@@ -97,6 +100,14 @@ fn main() -> ExitCode {
     if asked.quiet && (asked.install || asked.remove) {
         let done = if asked.remove { iceoff_settle::remove() } else { iceoff_settle::install(|_| {}).map(drop) };
         return if done.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+    }
+    #[cfg(debug_assertions)]
+    if let Some(to) = std::env::var_os("ICEOFF_PAPER") {
+        gpui_platform::application().with_assets(Icons).run(move |cx| {
+            ready(cx);
+            deck::write_all(&asked.documents, to.into(), cx);
+        });
+        return ExitCode::SUCCESS;
     }
     let why = match iceoff_settle::is_older_there() {
         _ if asked.remove => Some(Why::Remove),

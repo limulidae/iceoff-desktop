@@ -8,7 +8,10 @@ use gpui::{Bounds, FontId, FontStyle, FontWeight, Hsla, PaintQuad, Pixels, Point
 use iceoff_doc::{Block, Editor, Role};
 use iceoff_pdf::{self as pdf, Ink, Kind, Mark, Part};
 
-use crate::canvas::{Canvas, LABEL, Picture, Sign};
+use iceoff_slides::{Affine, How};
+
+use crate::canvas::{Blended, Canvas, LABEL, Picture, Piece, Sign};
+use crate::deck::pots::Pot;
 use crate::look::{COLUMN, FAMILY, HAN, HANS, INTERS, Leaf, Light};
 use crate::paper::{paint_block, paint_head};
 use crate::set::{At, small};
@@ -18,6 +21,8 @@ use crate::words;
 /// A typeface as the window knows it, and signs by which its file can be told from others.
 struct Used {
     font: FontId,
+    /// What it was asked for by, if the letters are in what was asked for.
+    named: Option<gpui::Font>,
     ours: Option<&'static [u8]>,
     emoji: bool,
     heavy: bool,
@@ -30,6 +35,7 @@ pub struct Making {
     pub made: pdf::Pages,
     used: Vec<Used>,
     pictures: HashMap<usize, usize>,
+    pots: HashMap<u64, usize>,
 }
 
 impl Making {
@@ -93,7 +99,8 @@ impl Leaves<'_> {
     }
 
     fn face(&mut self, sign: &Sign) -> usize {
-        let ours = self.window.text_system().get_font_for_id(sign.font).and_then(|f| {
+        let named = self.window.text_system().get_font_for_id(sign.font);
+        let ours = named.as_ref().and_then(|f| {
             let (heavy, slanted) = (f.weight.0 >= 550., f.style != FontStyle::Normal);
             match &*f.family {
                 FAMILY => {
@@ -105,7 +112,7 @@ impl Leaves<'_> {
         });
         let same = |u: &Used| u.font == sign.font || (ours.is_some() && u.ours.map(<[u8]>::as_ptr) == ours.map(<[u8]>::as_ptr));
         let k = self.all.used.iter().position(same).unwrap_or_else(|| {
-            self.all.used.push(Used { emoji: sign.emoji, font: sign.font, heavy: sign.heavy, known_by: vec![], ours });
+            self.all.used.push(Used { emoji: sign.emoji, font: sign.font, heavy: sign.heavy, known_by: vec![], named, ours });
             self.all.used.len() - 1
         });
         let mut letters = sign.says.chars();
@@ -116,6 +123,16 @@ impl Leaves<'_> {
             self.all.used[k].known_by.push((c, sign.id.0));
         }
         k
+    }
+}
+
+fn step(s: &iceoff_chart::Step) -> pdf::Step {
+    use iceoff_chart::Step;
+    match *s {
+        Step::Go(x, y) => pdf::Step::Go(x, y),
+        Step::Line(x, y) => pdf::Step::Line(x, y),
+        Step::Curve(c) => pdf::Step::Curve(c),
+        Step::Close => pdf::Step::Close,
     }
 }
 
@@ -197,14 +214,51 @@ impl Canvas for Leaves<'_> {
         use iceoff_chart::Step;
         let y = steps.iter().find_map(|s| if let Step::Go(_, y) = s { Some(*y) } else { None });
         let (page, down) = self.spot(y.unwrap_or_default());
-        let steps = steps.iter().map(|s| match *s {
-            Step::Go(x, y) => pdf::Step::Go(x, y + down),
-            Step::Line(x, y) => pdf::Step::Line(x, y + down),
-            Step::Curve([a, b, c, d, e, f]) => pdf::Step::Curve([a, b + down, c, d + down, e, f + down]),
-            Step::Close => pdf::Step::Close,
-        });
+        let steps = steps.iter().map(|s| step(&Affine::moved(0., down).step(s)));
         let mark = Mark::Shape { ink: ink(color), steps: steps.collect(), wide: wide.map(f32::from) };
         self.put(page, self.part(None), mark);
+    }
+
+    fn points(&mut self, b: Bounds<Pixels>, pot: &Arc<Pot>) {
+        let made = &mut self.all.made.pictures;
+        let k = *self.all.pots.entry(pot.key).or_insert_with(|| {
+            made.push(pdf::Picture::Points { high: pot.points.high, points: pot.points.all.clone(), wide: pot.points.wide });
+            made.len() - 1
+        });
+        let (page, down) = self.spot(b.center().y.into());
+        let area = pdf::Area { h: b.size.height.into(), w: b.size.width.into(), x: b.left().into(), y: f32::from(b.top()) + down };
+        self.put(page, self.part(None), Mark::Picture { area, picture: k, round: 0. });
+    }
+
+    fn blend(&mut self, steps: &[iceoff_chart::Step], b: &Blended) -> bool {
+        let at = |x: f32, y: f32| b.to.at(x, y);
+        let (w, h) = b.size;
+        let run = match b.how {
+            // Bent to the corners, or stretched, it is not straight across any more.
+            How::Line(deg, bent) if !bent || (w - h).abs() < 0.5 || deg % 90. == 0. => {
+                let (s, c) = deg.to_radians().sin_cos();
+                let half = ((w * c).abs() + (h * s).abs()) / 2.;
+                pdf::Run::Line(at(w / 2. - c * half, h / 2. - s * half), at(w / 2. + c * half, h / 2. + s * half))
+            }
+            How::Round([l, t, r, u]) => {
+                let (cx, cy) = ((l + r) / 2. * w, (t + u) / 2. * h);
+                let far = [(0., 0.), (w, 0.), (0., h), (w, h)].iter().map(|p| (p.0 - cx).hypot(p.1 - cy)).fold(0., f32::max);
+                pdf::Run::Round(at(cx, cy), far * b.to.size())
+            }
+            _ => return false,
+        };
+        let (page, _) = self.spot(0.);
+        let steps = steps.iter().map(step).collect();
+        let stops = b.stops.iter().map(|(p, i)| (*p, Ink { a: i.a, b: i.b, g: i.g, r: i.r })).collect();
+        self.put(page, self.part(None), Mark::Blend { run, steps, stops });
+        true
+    }
+
+    fn turned(&mut self, by: Affine, paint: &mut dyn FnMut(&mut dyn Canvas)) {
+        let (page, _) = self.spot(0.);
+        self.put(page, None, Mark::Turned(Some(by.0)));
+        paint(self);
+        self.put(page, None, Mark::Turned(None));
     }
 
     fn within(&mut self, b: Bounds<Pixels>, paint: &mut dyn FnMut(&mut dyn Canvas)) {
@@ -239,6 +293,15 @@ impl Canvas for Leaves<'_> {
             }
             None => self.block = self.back,
         }
+    }
+
+    fn piece(&mut self, what: Piece) {
+        (self.block, self.slot) = (self.all.made.blocks.len(), 0);
+        self.all.made.blocks.push(match what {
+            Piece::Heading(says) => Kind::Heading(1, says.to_owned()),
+            Piece::Words => Kind::Text,
+            Piece::Table { columns, head } => Kind::Table { columns, head },
+        });
     }
 
     fn apart(&mut self, is: bool) {
@@ -414,7 +477,7 @@ impl Files {
         };
         let ours = HANS.iter().chain(&INTERS);
         let mut ours: Vec<&'static [u8]> = ours.copied().filter(|f| ttf_parser::Face::parse(f, 0).is_ok_and(|f| same(&f))).collect();
-        if !ours.is_empty() {
+        if !ours.is_empty() && u.named.is_none() {
             let file = ours.swap_remove(if u.heavy { ours.len() - 1 } else { 0 });
             return (pdf::Face { file: Arc::new(file), index: 0 }, None);
         }
@@ -423,6 +486,21 @@ impl Files {
             all.load_system_fonts();
             all
         });
+        // The one that was asked for, if it is on this computer.
+        let named = u.named.as_ref().and_then(|font| {
+            all.query(&fontdb::Query {
+                families: &[fontdb::Family::Name(&font.family)],
+                stretch: fontdb::Stretch::Normal,
+                style: if font.style == FontStyle::Normal { fontdb::Style::Normal } else { fontdb::Style::Italic },
+                weight: fontdb::Weight(font.weight.0 as u16),
+            })
+        });
+        let is_same = |id: &fontdb::ID| {
+            u.known_by.is_empty() || all.with_face_data(*id, |f, i| ttf_parser::Face::parse(f, i).is_ok_and(|f| same(&f))) == Some(true)
+        };
+        if let Some((file, index)) = named.filter(is_same).and_then(|id| all.with_face_data(id, |file, index| (Arc::new(file.to_vec()), index))) {
+            return (pdf::Face { file, index }, None);
+        }
         let want = if u.heavy { 700 } else { 400 };
         let mut faces: Vec<_> = all.faces().filter(|f| f.style == fontdb::Style::Normal).map(|f| (f.weight.0.abs_diff(want), f.id)).collect();
         faces.sort_by_key(|f| f.0);

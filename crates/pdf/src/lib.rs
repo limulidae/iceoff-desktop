@@ -17,7 +17,7 @@ use krilla::metadata::{DateTime, Metadata};
 use krilla::num::NormalizedF32;
 use krilla::outline::{Outline, OutlineNode};
 use krilla::page::PageSettings;
-use krilla::paint::{Fill, LineCap, LineJoin, Stroke};
+use krilla::paint::{Fill, LineCap, LineJoin, LinearGradient, RadialGradient, SpreadMethod, Stop, Stroke};
 use krilla::surface::Surface;
 use krilla::tagging::{Artifact, ArtifactType, ContentTag, SpanTag};
 use krilla::text::{Font, GlyphId, KrillaGlyph};
@@ -95,6 +95,24 @@ pub enum Mark {
     },
     /// What comes next is seen only within some bounds, until that is over.
     Within(Option<Area>),
+    /// What comes next is moved, turned and stretched, until that is over.
+    Turned(Option<[f32; 6]>),
+    /// A shape filled with colours that go over into one another.
+    Blend {
+        steps: Vec<Step>,
+        /// Where each is, from 0 to 1.
+        stops: Vec<(f32, Ink)>,
+        run: Run,
+    },
+}
+
+/// Which way colours go over into one another.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Run {
+    /// From one place to another.
+    Line((f32, f32), (f32, f32)),
+    /// Around a place, so far.
+    Round((f32, f32), f32),
 }
 
 /// What a mark belongs to. What belongs to nothing is there only to be looked at.
@@ -209,6 +227,19 @@ fn paint_with(s: &mut Surface, wide: Option<f32>, ink: Ink) {
     s.set_stroke(wide.map(|w| stroke(ink, w)));
 }
 
+fn path(steps: &[Step]) -> Option<Path> {
+    let mut p = PathBuilder::new();
+    for s in steps {
+        match *s {
+            Step::Go(x, y) => p.move_to(x, y),
+            Step::Line(x, y) => p.line_to(x, y),
+            Step::Curve([a, b, c, d, e, f]) => p.cubic_to(a, b, c, d, e, f),
+            Step::Close => p.close(),
+        }
+    }
+    p.finish()
+}
+
 fn draw(mark: &Mark, faces: &[Font], pictures: &[Option<Image>], s: &mut Surface) {
     match mark {
         Mark::Area { area, round, fill: inside, edge } => {
@@ -245,18 +276,26 @@ fn draw(mark: &Mark, faces: &[Font], pictures: &[Option<Image>], s: &mut Surface
                 s.push_clip_path(&clip, &krilla::paint::FillRule::NonZero);
             }
         }
-        Mark::Within(None) => s.pop(),
+        Mark::Turned(Some([a, b, c, d, e, f])) => s.push_transform(&Transform::from_row(*a, *b, *c, *d, *e, *f)),
+        Mark::Within(None) | Mark::Turned(None) => s.pop(),
+        Mark::Blend { steps, stops, run } => {
+            let Some(path) = path(steps) else { return };
+            let stops = stops.iter().map(|(at, ink)| {
+                let (color, opacity) = paint(*ink);
+                Stop { color: color.into(), offset: NormalizedF32::new(at.clamp(0., 1.)).unwrap_or(NormalizedF32::ZERO), opacity }
+            });
+            let stops = stops.collect();
+            let (transform, spread_method, anti_alias) = (Transform::identity(), SpreadMethod::Pad, false);
+            let paint = match *run {
+                Run::Line((x1, y1), (x2, y2)) => LinearGradient { anti_alias, spread_method, stops, transform, x1, x2, y1, y2 }.into(),
+                Run::Round((cx, cy), cr) => RadialGradient { anti_alias, cr, cx, cy, fr: 0., fx: cx, fy: cy, spread_method, stops, transform }.into(),
+            };
+            s.set_stroke(None);
+            s.set_fill(Some(Fill { paint, ..Fill::default() }));
+            s.draw_path(&path);
+        }
         Mark::Shape { steps, wide, ink } => {
-            let mut p = PathBuilder::new();
-            for s in steps {
-                match *s {
-                    Step::Go(x, y) => p.move_to(x, y),
-                    Step::Line(x, y) => p.line_to(x, y),
-                    Step::Curve([a, b, c, d, e, f]) => p.cubic_to(a, b, c, d, e, f),
-                    Step::Close => p.close(),
-                }
-            }
-            if let Some(path) = p.finish() {
+            if let Some(path) = path(steps) {
                 paint_with(s, *wide, *ink);
                 s.draw_path(&path);
             }
@@ -353,7 +392,7 @@ pub fn write(all: &Pages, seconds: u64) -> anyhow::Result<Vec<u8>> {
         let mut links: BTreeMap<(usize, usize, usize), Vec<Quadrilateral>> = BTreeMap::new();
         let mut surface = paper.surface();
         surface.push_transform(&Transform::from_scale(all.step, all.step));
-        let is_edge = |m: &(Option<Part>, Mark)| matches!(m.1, Mark::Within(_));
+        let is_edge = |m: &(Option<Part>, Mark)| matches!(m.1, Mark::Within(_) | Mark::Turned(_));
         for same in page.marks.chunk_by(|a, b| a.0 == b.0 && !is_edge(a) && !is_edge(b)) {
             // Those stand around what has a meaning, and have none.
             if is_edge(&same[0]) {

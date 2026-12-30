@@ -4,7 +4,7 @@ use std::f32::consts::{PI, TAU};
 
 use crate::{Chart, Colour, Drawing, Hit, Paint, Pen, Scale, Shape, Side, Step, dot, words};
 
-fn arc(c: (f32, f32), r: f32, from: f32, to: f32, into: &mut Vec<Step>) {
+pub(crate) fn arc(c: (f32, f32), r: f32, from: f32, to: f32, into: &mut Vec<Step>) {
     let n = (((to - from).abs() / (PI / 2.)).ceil() as usize).max(1);
     let by = (to - from) / n as f32;
     let k = 4. / 3. * (by / 4.).tan() * r;

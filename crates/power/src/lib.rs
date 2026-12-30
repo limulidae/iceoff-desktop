@@ -1,6 +1,7 @@
 //! Opens PowerPoint files and writes them back with nothing lost.
 
 mod colour;
+mod figure;
 mod read;
 mod styles;
 mod theme;

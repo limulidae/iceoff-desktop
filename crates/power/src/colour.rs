@@ -66,23 +66,6 @@ pub fn slot(name: &str) -> Option<Slot> {
     })
 }
 
-pub fn slot_name(s: Slot) -> &'static str {
-    match s {
-        Slot::Text => "tx1",
-        Slot::Ground => "bg1",
-        Slot::Text2 => "tx2",
-        Slot::Ground2 => "bg2",
-        Slot::Dark => "dk1",
-        Slot::Light => "lt1",
-        Slot::Dark2 => "dk2",
-        Slot::Light2 => "lt2",
-        Slot::Link => "hlink",
-        Slot::Seen => "folHlink",
-        Slot::Given => "phClr",
-        Slot::Accent(n) => ["accent1", "accent2", "accent3", "accent4", "accent5", "accent6"][usize::from(n.min(5))],
-    }
-}
-
 fn hex(v: &str) -> Option<[u8; 3]> {
     let n = u32::from_str_radix(v.get(v.len().checked_sub(6)?..)?, 16).ok()?;
     Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])

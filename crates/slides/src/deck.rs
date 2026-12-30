@@ -115,11 +115,15 @@ pub struct Shape {
     pub body: Option<Body>,
     /// Words alone, that grow with what is written.
     pub is_text: bool,
+    /// Its fill and line are those of its layout: as long as nothing is written there is nothing to be seen.
+    pub plain: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Picture {
     pub tile: Arc<Tile>,
+    /// What shows through where the picture leaves it open.
+    pub back: Fill,
     pub form: Form,
     pub line: Line,
     pub shadow: Option<Shadow>,
@@ -130,6 +134,12 @@ pub struct Picture {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Figure {
     pub graph: Graph,
+    /// How somebody else has made it look. Without, it looks as iceoff makes it.
+    pub dress: Option<Box<iceoff_chart::dressed::Dress<Fill>>>,
+    /// What somebody has put on top of it.
+    pub over: Option<Thing>,
+    /// What its letters are set in, if not in what the page is.
+    pub face: Option<Arc<str>>,
     /// How large its letters are, in points.
     pub size: f32,
     /// What its letters are written in, if somebody has said so.
@@ -222,7 +232,7 @@ impl Thing {
     pub fn is_waiting(&self) -> bool {
         self.holder.is_some()
             && match &self.what {
-                What::Shape(s) => s.fill == Fill::None && !s.line.is_seen() && s.body.as_ref().is_none_or(Body::is_empty),
+                What::Shape(s) => (s.plain || s.fill == Fill::None && !s.line.is_seen()) && s.body.as_ref().is_none_or(Body::is_empty),
                 _ => false,
             }
     }

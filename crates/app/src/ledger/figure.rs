@@ -78,8 +78,11 @@ fn write(seen: &Seen, v: f64, in_full: bool) -> String {
     short((v / step).round() * step, step, say::is_chinese())
 }
 
-pub fn lay(book: &Book, sheet: u32, g: &Graph, (w, h): (f32, f32), window: &Window) -> Laid {
-    let seen = book.seen(sheet, g);
+pub fn lay(book: &Book, sheet: u32, g: &Graph, room: (f32, f32), window: &Window) -> Laid {
+    laid(book.seen(sheet, g), room, EM, window)
+}
+
+fn laid(seen: Seen, (w, h): (f32, f32), em: f32, window: &Window) -> Laid {
     let weight = |bold| if bold { FontWeight::SEMIBOLD } else { FontWeight::NORMAL };
     let drawing = {
         let is_plain = seen.format.as_ref().is_none_or(|f| !f.is_percent() && !f.is_moment());
@@ -93,7 +96,7 @@ pub fn lay(book: &Book, sheet: u32, g: &Graph, (w, h): (f32, f32), window: &Wind
         };
         let pen = Pen {
             axis: &axis,
-            size: EM,
+            size: em,
             value: &|v| write(&seen, v, false),
             wide: &|t, em, bold| if t.is_empty() { 0. } else { small(t, em, weight(bold), window).end_of(0) },
         };
@@ -114,12 +117,24 @@ fn straight(steps: &[Step], wide: f32) -> Option<((f32, f32), (f32, f32))> {
     }
 }
 
+/// A chart that looks at no cells, with letters of some size.
+pub fn lay_alone(g: &Graph, (w, h): (f32, f32), em: f32, window: &Window) -> Laid {
+    let code = g.format.as_ref().filter(|f| &***f != "General");
+    let seen = Seen { chart: g.chart.clone(), code: code.cloned(), format: code.map(|f| Arc::new(iceoff_calc::Format::read(f))) };
+    laid(seen, (w, h), em, window)
+}
+
 pub fn paint(laid: &Laid, at: Place, light: &Light, canvas: &mut dyn Canvas) {
+    paint_with(laid, at, &|c| ink(c, light), light, canvas);
+}
+
+/// The same in colours of somebody else.
+pub fn paint_with(laid: &Laid, at: Place, ink: &dyn Fn(Colour) -> Hsla, light: &Light, canvas: &mut dyn Canvas) {
     for (shape, words) in laid.drawing.shapes.iter().zip(&laid.words) {
         match shape {
-            Shape::Fill(steps, p) => canvas.path(&steps.iter().map(|s| at.step(s)).collect::<Vec<_>>(), None, ink(p.0, light).opacity(p.1)),
+            Shape::Fill(steps, p) => canvas.path(&steps.iter().map(|s| at.step(s)).collect::<Vec<_>>(), None, ink(p.0).opacity(p.1)),
             Shape::Stroke { steps, wide, paint } => {
-                let ink = ink(paint.0, light).opacity(paint.1);
+                let ink = ink(paint.0).opacity(paint.1);
                 if let Some((a, b)) = straight(steps, *wide) {
                     let (a, b) = (at.point(a.0.min(b.0), a.1.min(b.1)), at.point(a.0.max(b.0), a.1.max(b.1)));
                     let (a, b) = (point(a.x.round(), a.y.round()), point(b.x.round(), b.y.round()));
@@ -136,7 +151,7 @@ pub fn paint(laid: &Laid, at: Place, light: &Light, canvas: &mut dyn Canvas) {
                     Side::Middle => long / 2.,
                     Side::Right => long,
                 };
-                w.paint(at.to(x, y - w.height() / 2.), ink(paint.0, light).opacity(paint.1), light, canvas);
+                w.paint(at.to(x, y - w.height() / 2.), ink(paint.0).opacity(paint.1), light, canvas);
             }
         }
     }

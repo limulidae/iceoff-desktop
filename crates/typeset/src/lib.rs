@@ -77,6 +77,8 @@ pub struct Rules {
     /// Words of Chinese stay whole, and no last line has only a letter or two. Not while the paragraph is being written: its lines would
     /// jump about.
     pub fine: bool,
+    /// Some air where Chinese and Latin meet. Without it lines break where another program breaks them.
+    pub air: bool,
 }
 
 /// Where a letter came to stand.
@@ -123,13 +125,14 @@ struct Measured<'a> {
     from: Vec<f32>,
     /// How far the first line begins before the others.
     hung: f32,
+    airy: bool,
 }
 
 impl<'a> Measured<'a> {
-    fn new(letters: &'a [Letter], hung: usize) -> Self {
+    fn new(letters: &'a [Letter], hung: usize, airy: bool) -> Self {
         let n = letters.len();
         let (mut air, mut trim) = (vec![0.; n], vec![(0., 0.); n]);
-        for i in 1..n {
+        for i in if airy { 1..n } else { 0..0 } {
             let (a, b) = (letters[i - 1], letters[i]);
             let em = (a.em + b.em) / 2.;
             if matches!((a.kind, b.kind), (Kind::Han, Kind::Word) | (Kind::Word, Kind::Han)) {
@@ -158,13 +161,13 @@ impl<'a> Measured<'a> {
         }
         from.push(x);
         let hung = if hung > 0 { from[letters.partition_point(|l| l.at < hung)] } else { 0. };
-        Self { air, from, hung, letters, trim }
+        Self { air, airy, from, hung, letters, trim }
     }
 
     /// What is taken off the first letter of a line: a bracket's empty half has nothing to stand clear of there.
     fn lead(&self, i: usize) -> f32 {
         let l = self.letters[i];
-        if l.kind == Kind::Open { (l.blank.0 - self.trim[i].0 - 0.04 * l.em).max(0.) } else { 0. }
+        if self.airy && l.kind == Kind::Open { (l.blank.0 - self.trim[i].0 - 0.04 * l.em).max(0.) } else { 0. }
     }
 
     /// The end of the last letter that shows.
@@ -213,7 +216,7 @@ pub fn set(text: &str, letters: &[Letter], rules: Rules) -> Lines {
     if letters.is_empty() {
         return Lines { lines: vec![Line { letters: 0..0, range: 0..0, width: 0. }], spots: vec![] };
     }
-    let m = Measured::new(letters, rules.hung);
+    let m = Measured::new(letters, rules.hung, rules.air);
     let mut stops = stops(text, letters);
     stops.retain(|s| letters.get(*s).is_none_or(|l| l.at > rules.hung));
     let han =
@@ -240,7 +243,7 @@ pub fn set(text: &str, letters: &[Letter], rules: Rules) -> Lines {
                     stretch[i - r.start] = each;
                 }
                 width += each * tabs as f32;
-            } else if han && !rules.balance && k + 1 < count {
+            } else if han && rules.air && !rules.balance && k + 1 < count {
                 // The mark at the end is set where the others' are, half out if need be, and the line is drawn out to meet it.
                 let last = end.saturating_sub(1).max(r.start);
                 let over = if letters[last].kind.is_mark() { letters[last].blank.1 } else { 0. };
@@ -463,7 +466,7 @@ mod tests {
     }
 
     fn lines(text: &str, width: f32) -> Vec<String> {
-        broken_with(text, Rules { balance: false, fine: false, hang: true, hung: 0, width })
+        broken_with(text, Rules { air: true, balance: false, fine: false, hang: true, hung: 0, width })
     }
 
     fn broken_with(text: &str, rules: Rules) -> Vec<String> {
@@ -478,7 +481,7 @@ mod tests {
 
     #[test]
     fn words_stay_whole_and_last_lines_are_not_short() {
-        let with = |text: &str, width: f32| broken_with(text, Rules { balance: false, fine: true, hang: true, hung: 0, width });
+        let with = |text: &str, width: f32| broken_with(text, Rules { air: true, balance: false, fine: true, hang: true, hung: 0, width });
         let long = "這一季的教育方案同樣受到各地學期長短不一的影響而在今年的十二月回落了一點點然後才又慢慢回來";
         assert!(with(long, 280.)[0].ends_with("今年的"), "{:?}", with(long, 280.));
         let left = with("冬天的水會從上面開始結成很厚很厚的一層冰。", 190.);
@@ -488,7 +491,7 @@ mod tests {
     #[test]
     fn a_tab_sends_the_rest_to_the_end() {
         let text = "ab\tcd";
-        let set = set(text, &letters(text), Rules { balance: false, fine: false, hang: true, hung: 0, width: 200. });
+        let set = set(text, &letters(text), Rules { air: true, balance: false, fine: false, hang: true, hung: 0, width: 200. });
         assert_eq!(set.lines.len(), 1);
         assert!((set.lines[0].width - 200.).abs() < 0.01 && (set.spots[4].x + set.spots[4].advance - 200.).abs() < 0.01);
     }
@@ -496,14 +499,14 @@ mod tests {
     #[test]
     fn a_number_stands_before_the_line() {
         let text = "四、冬天的水";
-        let set = set(text, &letters(text), Rules { balance: false, fine: false, hang: true, hung: "四、".len(), width: 40. });
+        let set = set(text, &letters(text), Rules { air: true, balance: false, fine: false, hang: true, hung: "四、".len(), width: 40. });
         assert_eq!((set.lines.len(), set.spots[2].x, set.lines[0].width), (1, 0., 40.));
         assert!(set.spots[0].x < -15.);
     }
 
     #[test]
     fn chinese_and_latin_have_the_same_air_typed_or_not() {
-        let width = |t: &str| set(t, &letters(t), Rules { balance: false, fine: false, hang: true, hung: 0, width: 900. }).lines[0].width;
+        let width = |t: &str| set(t, &letters(t), Rules { air: true, balance: false, fine: false, hang: true, hung: 0, width: 900. }).lines[0].width;
         assert!((width("用iceoff寫") - width("用 iceoff 寫")).abs() < 0.01);
         assert!((width("用a") - (15. + AIR * 10.)).abs() < 0.01);
     }
@@ -511,21 +514,21 @@ mod tests {
     #[test]
     fn two_marks_leave_no_hole() {
         let t = "好。」他說";
-        let s = set(t, &letters(t), Rules { balance: false, fine: false, hang: true, hung: 0, width: 900. });
+        let s = set(t, &letters(t), Rules { air: true, balance: false, fine: false, hang: true, hung: 0, width: 900. });
         assert!((s.spots[2].x - (20. - (6. - 2.4))).abs() < 0.01);
     }
 
     #[test]
     fn lines_of_chinese_end_together() {
         let t = "冬天的水面上結了一層薄薄的冰而魚還在底下游著呢";
-        let s = set(t, &letters(t), Rules { balance: false, fine: false, hang: true, hung: 0, width: 105. });
+        let s = set(t, &letters(t), Rules { air: true, balance: false, fine: false, hang: true, hung: 0, width: 105. });
         assert!(s.lines[..s.lines.len() - 1].iter().all(|l| (l.width - 105.).abs() < 0.01), "{:?}", s.lines);
         assert!(s.lines.last().unwrap().width < 105.);
     }
 
     #[test]
     fn a_heading_in_two_lines_has_no_lone_letter() {
-        let set = |text| broken_with(text, Rules { balance: true, fine: false, hang: true, hung: 0, width: 100. });
+        let set = |text| broken_with(text, Rules { air: true, balance: true, fine: false, hang: true, hung: 0, width: 100. });
         assert_eq!(set("冬天的水面為什麼會結冰"), ["冬天的水面", "為什麼會結冰"]);
         assert_eq!(set("冬天的湖，為什麼不會結到底"), ["冬天的湖，", "為什麼不會結到底"]);
         assert_eq!(set("Mac上冬天的湖都結成冰了"), ["Mac上冬天的湖", "都結成冰了"]);
@@ -543,7 +546,7 @@ mod tests {
                 "「」「」。。。",
             ] {
                 let l = letters(text);
-                let s = set(text, &l, Rules { balance: false, fine: false, hang: false, hung: 0, width });
+                let s = set(text, &l, Rules { air: true, balance: false, fine: false, hang: false, hung: 0, width });
                 assert_eq!(s.lines.iter().map(|l| &text[l.range.clone()]).collect::<String>(), text);
                 assert_eq!(s.spots.len(), l.len());
                 // Pressing where the caret is put finds the same place again.

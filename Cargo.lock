@@ -2523,9 +2523,12 @@ dependencies = [
  "iceoff-chart",
  "iceoff-doc",
  "iceoff-excel",
+ "iceoff-meta",
  "iceoff-pdf",
+ "iceoff-power",
  "iceoff-press",
  "iceoff-settle",
+ "iceoff-slides",
  "iceoff-typeset",
  "iceoff-web",
  "iceoff-word",
@@ -2534,6 +2537,7 @@ dependencies = [
  "serde_json",
  "smallvec",
  "sys-locale",
+ "tiny-skia",
  "ttf-parser",
 ]
 
@@ -2583,6 +2587,14 @@ dependencies = [
  "iceoff-chart",
  "iceoff-office",
  "roxmltree",
+]
+
+[[package]]
+name = "iceoff-meta"
+version = "0.0.0"
+dependencies = [
+ "encoding_rs",
+ "iceoff-chart",
 ]
 
 [[package]]

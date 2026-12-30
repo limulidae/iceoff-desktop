@@ -3,7 +3,9 @@
 use std::sync::Arc;
 
 use iceoff_office::{child, said};
-use iceoff_slides::{Align, Anchor, Body, Caps, Count, Dot, Fit, Gap, Kind, Level, Levels, Link, Look, Marks, Para, Room, Set, THING, TURN, Way};
+use iceoff_slides::{
+    Align, Anchor, Body, Caps, Count, Dot, Fit, Gap, Kind, Level, Levels, Link, Look, Marks, Para, Room, Set, THING, TURN, Warp, Way,
+};
 use roxmltree::Node;
 
 use crate::colour::{Pictures, colour_in, elements, fill, is_on, length, name, number, part, part_of};
@@ -196,6 +198,7 @@ pub struct RoomSays {
     way: Option<Way>,
     turn: Option<f32>,
     upright: Option<bool>,
+    warp: Option<Option<Warp>>,
 }
 
 impl RoomSays {
@@ -215,6 +218,13 @@ impl RoomSays {
             pad: ["lIns", "tIns", "rIns", "bIns"].map(|w| length(n, w)),
             turn: number(n, "rot").map(|r| r / 60000.),
             upright: is_on(n, "upright"),
+            warp: child(n, "prstTxWarp").map(|w| {
+                let prst = said(w, "prst").filter(|p| *p != "textNoShape")?;
+                let by = w.descendants().filter(|g| name(*g) == "gd").find_map(|g| said(g, "fmla")?.strip_prefix("val ")?.trim().parse::<f32>().ok());
+                // Those that follow a circle say with it where they begin.
+                let by = by.filter(|_| !prst.contains("Arch") && !prst.contains("Circle") && !prst.contains("Button"));
+                Some(Warp { by: by.map(|b| (b / 100_000.).clamp(0., 0.5)), name: prst.into() })
+            }),
             way: said(n, "vert").map(way),
             wraps: said(n, "wrap").map(|w| w != "none"),
         }
@@ -223,9 +233,9 @@ impl RoomSays {
     pub fn over(&self, o: &Self) -> Self {
         let pad = [0, 1, 2, 3].map(|i| self.pad[i].or(o.pad[i]));
         macro_rules! or {
-            ($($f:ident),*) => { Self { pad, $($f: self.$f.or(o.$f)),* } };
+            ($($f:ident),*) => { Self { pad, $($f: self.$f.clone().or_else(|| o.$f.clone())),* } };
         }
-        or!(anchor, centred, wraps, fit, columns, between, way, turn, upright)
+        or!(anchor, centred, wraps, fit, columns, between, way, turn, upright, warp)
     }
 
     pub fn room(&self) -> Room {
@@ -239,6 +249,7 @@ impl RoomSays {
             pad: [0, 1, 2, 3].map(|i| self.pad[i].unwrap_or(u.pad[i])),
             turn: self.turn.unwrap_or(u.turn),
             upright: self.upright.unwrap_or(u.upright),
+            warp: self.warp.clone().flatten(),
             way: self.way.unwrap_or(u.way),
             wraps: self.wraps.unwrap_or(u.wraps),
         }

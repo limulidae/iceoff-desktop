@@ -4,7 +4,7 @@ mod cells;
 mod clip;
 mod draw;
 mod drawer;
-mod figure;
+pub mod figure;
 mod keep;
 mod leaf;
 mod mark;

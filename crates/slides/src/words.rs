@@ -382,6 +382,15 @@ pub struct Room {
     pub turn: f32,
     /// Stays upright when the shape is turned.
     pub upright: bool,
+    /// The words follow a curve, or are as large as their box.
+    pub warp: Option<Warp>,
+}
+
+/// How words are bent: by a name everybody has given it, and how much.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Warp {
+    pub name: Arc<str>,
+    pub by: Option<f32>,
 }
 
 impl Default for Room {
@@ -395,6 +404,7 @@ impl Default for Room {
             pad: [7.2, 3.6, 7.2, 3.6],
             turn: 0.,
             upright: false,
+            warp: None,
             way: Way::Across,
             wraps: true,
         }

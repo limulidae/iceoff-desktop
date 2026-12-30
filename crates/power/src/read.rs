@@ -10,11 +10,12 @@ use iceoff_office::{child, said};
 use iceoff_slides::{Cell, Row};
 use iceoff_slides::{
     Come, Cue, Deck, Figure, Fill, Flags, Form, Holder, Layout, Levels, Line, Link, Look, Origin, Own, OwnPath, OwnStep, Page, Palette, Picture,
-    Place, Role, Shade, Shadow, Shape, Table, TableLook, Thing, Tie, Tile, What, Zone,
+    Place, Role, Shade, Shadow, Shape, Table, TableLook, Thing, Tie, What, Zone,
 };
 use roxmltree::{Document, Node};
 
-use crate::colour::{LineSays, colour_in, elements, fill, fill_in, given, is_on, length, name, number, shadow, tile};
+use crate::colour::{LineSays, colour_in, elements, fill_in, given, is_on, length, name, number, shadow, tile};
+use crate::figure;
 use crate::theme::{self, Styles};
 use crate::words::{Hands, RoomSays, anchor, body, over, way};
 
@@ -59,6 +60,9 @@ struct MasterPart {
     /// For titles, for words, and for all else.
     levels: [Levels; 3],
 }
+
+/// What a layout hands on, the master it stands on, and its colours.
+type LayoutPart = (Ground, Arc<MasterPart>, Palette);
 
 pub struct Reader<'a> {
     package: &'a Package,
@@ -315,8 +319,9 @@ impl Eyes<'_> {
                 let plays = child(nv, "nvPr")
                     .is_some_and(|p| elements(p).any(|e| matches!(name(e), "videoFile" | "audioFile" | "wavAudioFile" | "quickTimeFile")));
                 let (_, line, shadow) = self.dress(n, sp, &handed);
+                let back = fill_in(sp, &pictures).unwrap_or_default();
                 t.what = match tile {
-                    Some(tile) => What::Picture(Picture { form: form(sp).unwrap_or_default(), line, plays, shadow, tile: Arc::new(tile) }),
+                    Some(tile) => What::Picture(Picture { back, form: form(sp).unwrap_or_default(), line, plays, shadow, tile: Arc::new(tile) }),
                     None => What::Other(vec![], t.name.clone()),
                 };
             }
@@ -419,7 +424,8 @@ impl Eyes<'_> {
         };
         let is_line = name(n) == "cxnSp";
         let form = form(sp).or_else(|| handed.form.clone()).unwrap_or_else(|| Form::named(if is_line { "line" } else { "rect" }));
-        Shape { body, fill, form, is_text, line, shadow }
+        let plain = holder.is_some() && fill_in(sp, &pictures).is_none() && child(sp, "ln").is_none() && child(n, "style").is_none();
+        Shape { body, fill, form, is_text, line, plain, shadow }
     }
 
     fn graphic(&self, data: Node, t: &Thing) -> What {
@@ -429,7 +435,7 @@ impl Eyes<'_> {
             return What::Table(Arc::new(self.table(tbl)));
         }
         if uri.ends_with("/chart") {
-            let chart = child(data, "chart").and_then(|c| tied(c, "id")).and_then(|i| self.ties.get(i)).and_then(|r| self.figure(&r.to));
+            let chart = child(data, "chart").and_then(|c| tied(c, "id")).and_then(|i| self.ties.get(i)).and_then(|r| self.figure(&r.to, t.at));
             return chart.map_or_else(|| other(vec![]), |f| What::Chart(Arc::new(f)));
         }
         if uri.ends_with("/diagram") {
@@ -445,22 +451,52 @@ impl Eyes<'_> {
         other(all)
     }
 
-    fn figure(&self, part: &str) -> Option<Figure> {
+    fn figure(&self, part: &str, at: Place) -> Option<Figure> {
         let package = self.reader.package;
         let xml = package.text(part)?;
-        let graph = iceoff_excel::chart(&xml, Some(&self.theming.xml))?;
+        let mut graph = iceoff_excel::chart(&xml, Some(&self.theming.xml))?;
         let d = Document::parse(&xml).ok()?;
         // What is said for the whole of it, or for the names under it.
         let root = d.root_element();
         let says = child(root, "txPr").or_else(|| root.descendants().find(|n| name(*n).ends_with("Ax")).and_then(|a| child(a, "txPr")));
         let look = says.and_then(|t| t.descendants().find(|n| name(*n) == "defRPr"));
-        let book = package.relations(part).kind("/package").and_then(|p| package.part(p)).map(Arc::new);
+        let ties = package.relations(part);
+        let book = ties.kind("/package").and_then(|p| package.part(p)).map(Arc::new);
+        let pictures = |id: &str| ties.get(id).filter(|r| !r.outside).and_then(|r| package.part(&r.to)).map(Arc::new);
+        let dress = figure::dress(root, &mut graph, &pictures).map(Box::new);
         Some(Figure {
             book,
+            dress,
+            face: figure::face(root),
+            over: ties.kind("/chartUserShapes").and_then(|p| self.over(p, at)),
             graph,
             ink: look.and_then(|l| child(l, "solidFill")).and_then(colour_in),
             size: look.and_then(|l| number(l, "sz")).map_or(18., |s| s / 100.),
         })
+    }
+
+    /// Things on top of a chart, which are where they are as parts of it.
+    fn over(&self, part: &str, at: Place) -> Option<Thing> {
+        let package = self.reader.package;
+        let xml = package.text(part)?;
+        let d = Document::parse(&xml).ok()?;
+        let ties = package.relations(part);
+        let eyes = Eyes { grounds: vec![], keeps: false, ties: &ties, xml: &xml, ..*self };
+        let of = |n: Option<Node>, w: &str| n.and_then(|n| child(n, w)).and_then(|v| v.text()).and_then(|v| v.trim().parse::<f32>().ok());
+        let one = |a: Node| {
+            let from = child(a, "from");
+            let (x, y) = (of(from, "x")? * at.w, of(from, "y")? * at.h);
+            let (w, h) = match (child(a, "to"), child(a, "ext")) {
+                (Some(to), _) => (of(Some(to), "x")? * at.w - x, of(Some(to), "y")? * at.h - y),
+                (_, Some(e)) => (length(e, "cx")?, length(e, "cy")?),
+                _ => return None,
+            };
+            let mut t = elements(a).find_map(|n| eyes.seen(n))?;
+            t.at = Place { h, w, x, y, ..t.at };
+            Some(t)
+        };
+        let all: Vec<Thing> = elements(d.root_element()).filter(|a| name(*a).ends_with("Anchor")).filter_map(one).collect();
+        (!all.is_empty()).then(|| Thing::new(0, Place::new(0., 0., at.w, at.h), What::Group(all, [0., 0., at.w, at.h])))
     }
 
     /// A diagram is drawn as it was when it was saved: that is a part of its own.
@@ -733,7 +769,7 @@ impl<'a> Reader<'a> {
             }
         }
         let mut masters: HashMap<String, Arc<MasterPart>> = HashMap::new();
-        let mut layouts: HashMap<String, (usize, Arc<(Ground, Arc<MasterPart>, Palette)>)> = HashMap::new();
+        let mut layouts: HashMap<String, (usize, Arc<LayoutPart>)> = HashMap::new();
         let mut deck = Deck { first: number(root, "firstSlideNum").unwrap_or(1.).max(0.) as u32, size, ..Deck::default() };
         // All layouts of all masters, in their order, used or not.
         for m in child(root, "sldMasterIdLst").into_iter().flat_map(elements).filter_map(|n| ties.get(tied(n, "id")?)) {
@@ -929,14 +965,4 @@ fn notes(xml: &str) -> Vec<Arc<str>> {
     };
     let all: Vec<Arc<str>> = sp.descendants().filter(|n| name(*n) == "p").map(line).collect();
     if all.iter().all(|l| l.trim().is_empty()) { vec![] } else { all }
-}
-
-/// For somebody who only looks at pictures of pages.
-pub fn is_drawable(t: &Tile) -> bool {
-    !matches!(t.file.get(..4), Some([1, 0, 0, 0] | [0xd7, 0xcd, 0xc6, 0x9a]))
-}
-
-/// Whether anything of a fill is said at all.
-pub fn says_fill(n: Node) -> bool {
-    elements(n).any(|c| fill(c, &|_| None).is_some())
 }
