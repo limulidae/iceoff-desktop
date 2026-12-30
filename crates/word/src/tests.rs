@@ -130,7 +130,7 @@ fn numbers_that_word_counts_are_shown_and_not_written() {
     };
     let body = |t: &str| format!("<w:p><w:r><w:t>{t}</w:t></w:r></w:p>");
     let all = [head("標的"), body("甲。"), head("租金"), body("乙，依第一條。"), head("保證金"), body("丙。")];
-    let package = crate::package::Package::new(file(&all.concat())).unwrap();
+    let package = iceoff_office::package::Package::new(file(&all.concat())).unwrap();
     let file = package.with(&[("word/numbering.xml".to_owned(), numbering.as_bytes().to_vec())].into()).unwrap();
     let (word, blocks) = Word::open(file, |_| None).unwrap();
     assert_eq!(text(&blocks[2]), "第二條　租金");
@@ -164,7 +164,7 @@ fn points_that_word_counts_go_on_counting() {
         format!("<w:p><w:pPr>{style}<w:numPr><w:ilvl w:val=\"{deep}\"/><w:numId w:val=\"3\"/></w:numPr></w:pPr>{run}</w:p>")
     };
     let all = [one(0, "租金"), one(1, "每月五日前付。"), one(2, "以匯款付。"), one(1, "逾期加計利息。"), one(0, "期間"), one(1, "二年。")];
-    let package = crate::package::Package::new(file(&all.concat())).unwrap();
+    let package = iceoff_office::package::Package::new(file(&all.concat())).unwrap();
     let file = package.with(&[("word/numbering.xml".to_owned(), numbering.into_bytes())].into()).unwrap();
     let (word, blocks) = Word::open(file, |_| None).unwrap();
     let mut e = Editor::new(blocks);

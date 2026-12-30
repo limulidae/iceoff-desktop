@@ -1,17 +1,9 @@
 //! What a paragraph is in Word's words, and the numbers Word counts by itself.
 
+pub use iceoff_office::{child, said};
 use std::collections::HashMap;
 
 use roxmltree::{Document, Node};
-
-pub fn child<'a, 'i>(n: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
-    n.children().find(|c| c.is_element() && c.tag_name().name() == name)
-}
-
-/// Something said of an element, whatever is before the colon.
-pub fn said<'a>(n: Node<'a, '_>, name: &str) -> Option<&'a str> {
-    n.attributes().find(|a| a.name() == name).map(|a| a.value())
-}
 
 /// The `val` of a setting: of `<w:sz w:val="24"/>` it is 24.
 pub fn val<'a>(settings: Node<'a, '_>, name: &str) -> Option<&'a str> {

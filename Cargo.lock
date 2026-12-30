@@ -2470,6 +2470,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "iceoff-calc"
+version = "0.0.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "iceoff-doc"
 version = "0.0.0"
 dependencies = [
@@ -2477,6 +2484,25 @@ dependencies = [
  "icu_segmenter",
  "serde",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "iceoff-excel"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "iceoff-calc",
+ "iceoff-office",
+ "roxmltree",
+]
+
+[[package]]
+name = "iceoff-office"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "roxmltree",
+ "zip",
 ]
 
 [[package]]
@@ -2535,6 +2561,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "iceoff-doc",
+ "iceoff-office",
  "roxmltree",
  "zip",
 ]

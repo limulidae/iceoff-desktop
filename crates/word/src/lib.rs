@@ -8,7 +8,6 @@
 mod align;
 mod flat;
 mod fresh;
-mod package;
 mod raw;
 mod read;
 mod styles;
@@ -28,7 +27,7 @@ use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
 use flat::{Eyes, Flat};
-use package::{Package, Relations};
+use iceoff_office::package::{Package, Relations};
 use read::{Origin, Part, Reader};
 use styles::{Lists, Styles};
 
@@ -64,7 +63,7 @@ impl Word {
     /// Opens a file and gives what is in it. `size` tells how large a picture is, and nothing for one that cannot be shown.
     pub fn open(file: Vec<u8>, size: impl Fn(&[u8]) -> Option<(u32, u32)>) -> anyhow::Result<(Self, Vec<Block>)> {
         let package = Package::new(file)?;
-        let main = package.main()?;
+        let main = package.main(&["wordprocessingml", "ms-word"])?;
         let xml = package.text(&main).context("the document is not in it")?;
         let (folder, name) = main.rsplit_once('/').unwrap_or(("", &main));
         let slash = if folder.is_empty() { "" } else { "/" };

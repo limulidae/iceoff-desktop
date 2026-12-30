@@ -1,16 +1,19 @@
 # How iceoff is put together
 
-Nine crates, each knowing nothing of the ones below it in this list:
+Twelve crates, each knowing nothing of the ones below it in this list:
 
 | Crate | What it knows |
 | --- | --- |
 | `crates/doc` | What a document is and every way of changing it: typing, input methods, lists, tables, undo. No fonts, no windows. |
+| `crates/calc` | What a workbook is: cells, over 300 functions, what has to be reckoned again when one cell changes, number formats, rows put in and taken out, undo. A formula keeps the words a person wrote; only the places in it change. |
 | `crates/typeset` | Where each letter of a paragraph stands: line breaks, the air between Chinese and Latin, marks that hang. It is given measured letters and gives back places. |
 | `crates/web` | What Word, Google Docs, Excel and web pages put on the clipboard, read into blocks, and blocks written the same way. |
 | `crates/ai` | How to ask the person's own AI through [AnyOwl](https://github.com/limulidae/AnyOwl) on their computer, and how a passage becomes a question and an answer becomes blocks. |
 | `crates/pdf` | Pages made into a PDF that is also a document: chapters, links, and words that can be read out. |
 | `crates/press` | How to hand a PDF to a printer: by CUPS on Mac and Linux, by drawing its pages on Windows. The one crate that may be unsafe, in one file, because Windows' printers can only be spoken to that way. |
+| `crates/office` | What the files of Word, Excel and PowerPoint have in common: a zip of XML whose pieces go back as they came. |
 | `crates/word` | Word files. What nobody touched goes back letter by letter; what iceoff cannot change is shown and stays in its place; tracked changes are wet ink. `cargo run -p iceoff-word --example round FILE…` opens files, changes every paragraph in five ways, and says what does not come back. |
+| `crates/excel` | Excel files. Rows nobody touched, charts, pictures and all that is not known here are copied from the file; what says where it belongs goes along when rows and columns do. `ICEOFF_SHEETS=FOLDER cargo test -p iceoff-excel -- --nocapture` tries every workbook in a folder. |
 | `crates/settle` | How iceoff comes onto a computer, is kept new there, and leaves it again. What people download is iceoff itself, and there is one place for it. |
 | `crates/app` | The window. It measures letters, paints the sheet, and hears the keyboard and the mouse. |
 

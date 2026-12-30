@@ -9,7 +9,7 @@ use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
 use crate::raw::escaped;
-use crate::styles::said;
+use crate::said;
 
 /// Nobody writes a text longer than this. What says it is wants to fill the computer.
 const MOST: u64 = 400 << 20;
@@ -52,6 +52,11 @@ impl Package {
     }
 
     pub fn with(&self, changes: &Changes) -> anyhow::Result<Vec<u8>> {
+        self.with_and_without(changes, &[])
+    }
+
+    /// Some exchanged or added, and some left out.
+    pub fn with_and_without(&self, changes: &Changes, gone: &[String]) -> anyhow::Result<Vec<u8>> {
         let mut zip = ZipArchive::new(Cursor::new(&self.file[..]))?;
         let mut made = ZipWriter::new(Cursor::new(Vec::with_capacity(self.file.len())));
         let mut left = changes.clone();
@@ -59,7 +64,12 @@ impl Package {
         for i in 0..zip.len() {
             let entry = zip.by_index_raw(i)?;
             let name = entry.name()?.into_owned();
-            match left.remove(&name) {
+            if gone.iter().any(|g| g.eq_ignore_ascii_case(&name)) {
+                continue;
+            }
+            // Large letters or small make no difference in the name of a part.
+            let own = left.keys().find(|k| k.eq_ignore_ascii_case(&name)).cloned();
+            match own.and_then(|o| left.remove(&o)) {
                 Some(new) => {
                     made.start_file(&name, how)?;
                     made.write_all(&new)?;
@@ -74,14 +84,35 @@ impl Package {
         Ok(made.finish()?.into_inner())
     }
 
-    /// The part that is the document.
-    pub fn main(&self) -> anyhow::Result<String> {
+    /// The part that is the document itself, if it is of one of these kinds.
+    pub fn main(&self, kinds: &[&str]) -> anyhow::Result<String> {
         let all = Relations::read(&self.text("_rels/.rels").context("no list of parts")?, "");
         let main = all.all.iter().find(|r| r.kind.ends_with("/officeDocument")).context("no document in it")?;
         let types = self.text("[Content_Types].xml").context("no kinds of parts")?;
-        ensure!(types.contains("wordprocessingml") || types.contains("ms-word"), "not a text");
+        ensure!(kinds.iter().any(|k| types.contains(k)), "another kind of document");
         Ok(main.to.clone())
     }
+
+    /// What a part refers to.
+    pub fn relations(&self, part: &str) -> Relations {
+        let (folder, name) = part.rsplit_once('/').unwrap_or(("", part));
+        let at = if folder.is_empty() { format!("_rels/{name}.rels") } else { format!("{folder}/_rels/{name}.rels") };
+        Relations::read(&self.text(&at).unwrap_or_default(), folder)
+    }
+
+    pub fn has(&self, name: &str) -> bool {
+        ZipArchive::new(Cursor::new(&self.file[..])).is_ok_and(|z| z.file_names().flatten().any(|n| n.eq_ignore_ascii_case(name)))
+    }
+}
+
+/// A new package of parts written here.
+pub fn made(parts: &[(&str, String)]) -> anyhow::Result<Vec<u8>> {
+    let mut zip = ZipWriter::new(Cursor::new(vec![]));
+    for (name, text) in parts {
+        zip.start_file(*name, SimpleFileOptions::default())?;
+        zip.write_all(text.as_bytes())?;
+    }
+    Ok(zip.finish()?.into_inner())
 }
 
 fn pairs(bytes: &[u8], of: fn([u8; 2]) -> u16) -> Vec<u16> {

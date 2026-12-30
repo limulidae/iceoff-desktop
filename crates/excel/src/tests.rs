@@ -1,0 +1,165 @@
+use std::io::Read;
+
+use iceoff_calc::{At, Move, Value, at};
+
+use super::*;
+
+fn id(p: &str) -> (u32, At) {
+    (0, at(p).unwrap())
+}
+
+fn part(file: &[u8], name: &str) -> String {
+    Package::new(file.to_vec()).unwrap().text(name).unwrap_or_default()
+}
+
+#[test]
+fn a_new_workbook_is_written_and_read() {
+    let (excel, mut b) = Excel::fresh().unwrap();
+    for (p, t) in [
+        ("A1", "品名"),
+        ("B1", "金額"),
+        ("A2", "紙 & <筆>"),
+        ("B2", "1,200"),
+        ("B3", "2026/3/5"),
+        ("B4", "=SUM(B2,1.5)"),
+        ("C1", "=SEQUENCE(3)"),
+        ("D1", "=IFS(B2>5,\"大\",TRUE,\"小\")"),
+        ("E1", "=1/0"),
+        ("F1", "TRUE"),
+        ("A9", "紙 & <筆>"),
+    ] {
+        b.type_in(id(p), t);
+    }
+    b.look(0, area("A1:B1").unwrap(), |s| (s.bold, s.fill) = (true, Some([200, 220, 255])));
+    let file = excel.save(&b).unwrap();
+    let xml = part(&file, "xl/worksheets/sheet1.xml");
+    assert!(xml.contains("cm=\"1\"") && xml.contains("ref=\"C1:C3\"") && xml.contains("_xlfn.IFS("), "{xml}");
+    assert_eq!(part(&file, "xl/sharedStrings.xml").matches("<si>").count(), 3);
+    let (again, c) = Excel::open(file.clone()).unwrap();
+    for (x, y) in b.sheets()[0].rows.iter().zip(&c.sheets()[0].rows) {
+        assert_eq!(x.0, y.0);
+        for (p, q) in x.1.cells.iter().zip(&y.1.cells) {
+            assert_eq!((p.0, &p.1.value, b.style_of(p.1.style).format.as_deref()), (q.0, &q.1.value, c.style_of(q.1.style).format.as_deref()));
+        }
+    }
+    assert!(c.style_at(id("B1")).bold && c.style_at(id("B1")).fill == Some([200, 220, 255]));
+    assert_eq!(c.filled(id("C1")), area("C1:C3"));
+    assert_eq!(b.formula(id("D1")).unwrap().text, c.formula(id("D1")).unwrap().text);
+    // Nothing changed is nothing written.
+    let same = again.save(&c).unwrap();
+    for n in ["xl/worksheets/sheet1.xml", "xl/workbook.xml", "xl/styles.xml", "xl/sharedStrings.xml", "[Content_Types].xml"] {
+        assert_eq!(part(&file, n), part(&same, n), "{n}");
+    }
+}
+
+fn folder() -> Option<std::path::PathBuf> {
+    std::env::var_os("ICEOFF_SHEETS").map(Into::into)
+}
+
+fn all(folder: &std::path::Path, into: &mut Vec<std::path::PathBuf>) {
+    for e in std::fs::read_dir(folder).unwrap().flatten() {
+        if e.path().is_dir() {
+            all(&e.path(), into);
+        } else if e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("xlsx") || x.eq_ignore_ascii_case("xlsm")) {
+            into.push(e.path());
+        }
+    }
+}
+
+/// Files that others made, if a folder with some is told: each opened, written as it is, changed, and opened again.
+#[test]
+fn files_of_others_come_back_as_they_were() {
+    let Some(folder) = folder() else { return };
+    let mut files = vec![];
+    all(&folder, &mut files);
+    files.sort();
+    let out = std::env::var_os("ICEOFF_SHEETS_OUT").map(std::path::PathBuf::from);
+    let (mut bad, mut other, mut reckoned) = (0, 0, 0);
+    for (i, f) in files.iter().enumerate() {
+        let name = f.file_name().unwrap().to_string_lossy().into_owned();
+        let mut file = vec![];
+        std::fs::File::open(f).unwrap().read_to_end(&mut file).unwrap();
+        let start = std::time::Instant::now();
+        let (excel, mut b) = match Excel::open(file.clone()) {
+            Ok(o) => o,
+            Err(e) => {
+                println!("{}: {e:#}", f.display());
+                bad += 1;
+                continue;
+            }
+        };
+        if start.elapsed().as_millis() > 1500 {
+            println!("{name}: opened in {:?}", start.elapsed());
+        }
+        let same = excel.save(&b).unwrap();
+        let package = Package::new(same).unwrap();
+        for p in std::iter::once(&excel.workbook).chain(excel.leaves.iter().map(|l| &l.part)).filter(|p| !p.is_empty()) {
+            if package.part(p) != excel.package.part(p) {
+                println!("{name}: {p} is another though nothing was changed");
+                other += 1;
+            }
+        }
+        // All formulas reckoned here, against what the file says.
+        let had: Vec<_> = b.formulas().map(|id| (id, b.value(id))).collect();
+        if had.len() < 60_000 {
+            b.reckon_all();
+        }
+        let mut wrong = 0;
+        for (id, was) in had {
+            let now = b.see(id);
+            let alike = match (&was, now) {
+                (Value::Number(a), Value::Number(b)) => (a - b).abs() <= 1e-9 * a.abs().max(1.),
+                (Value::Empty, _) => true,
+                (a, b) => a == b,
+            };
+            if !alike {
+                wrong += 1;
+                if wrong < 4 {
+                    println!("{name} {}: ={} was {was:?}, is {now:?}", id.1, b.formula(id).map_or("", |f| &f.text));
+                }
+            }
+        }
+        reckoned += wrong;
+        // Something typed, something in the way, something that looks another way.
+        let first = b.sheets().iter().find(|s| !s.is_other).map(|s| s.id);
+        if let Some(s) = first {
+            b.type_in((s, At::new(1, 1)), "123.5");
+            b.type_in((s, At::new(4, 0)), "新的字");
+            b.step(|b| b.shift(Move { at: 2, by: 2, rows: true, sheet: s }));
+            b.step(|b| b.shift(Move { at: 1, by: 1, rows: false, sheet: s }));
+            b.look(s, area("A1:C3").unwrap(), |s| s.bold = !s.bold);
+            let new = excel.save(&b).unwrap();
+            if let Some(out) = &out {
+                std::fs::write(out.join("before").join(format!("{i:04}-{name}")), excel.file()).unwrap();
+                std::fs::write(out.join("after").join(format!("{i:04}-{name}")), &new).unwrap();
+            }
+            match Excel::open(new) {
+                Err(e) => {
+                    println!("{name}: not opened again: {e:#}");
+                    bad += 1;
+                }
+                Ok((_, c)) => {
+                    for (x, y) in b.sheets().iter().zip(c.sheets()) {
+                        let of = |s: &Sheet| -> Vec<(u32, u32, Value)> {
+                            let mut all = vec![];
+                            for (r, row) in &s.rows {
+                                all.extend(row.cells.iter().filter(|c| !c.1.value.is_empty()).map(|(c, cell)| (*r, *c, cell.value.clone())));
+                            }
+                            all
+                        };
+                        let (p, q) = (of(x), of(y));
+                        let code = |v: &Value| if matches!(v, Value::Fault(_)) { "fault".to_owned() } else { format!("{v:?}") };
+                        if let Some((a, b)) = p.iter().zip(&q).find(|(a, b)| (a.0, a.1, code(&a.2)) != (b.0, b.1, code(&b.2))) {
+                            println!("{name} {}: {a:?} has become {b:?}", x.name);
+                            bad += 1;
+                        } else if p.len() != q.len() || x.merged != y.merged || x.frozen != y.frozen {
+                            println!("{name} {}: {} cells have become {}, merged {:?} {:?}", x.name, p.len(), q.len(), x.merged, y.merged);
+                            bad += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("{} files, {bad} bad, {other} parts not the same, {reckoned} results not the same", files.len());
+}

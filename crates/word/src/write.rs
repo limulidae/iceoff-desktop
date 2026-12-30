@@ -13,10 +13,10 @@ use crate::Word;
 use crate::align;
 use crate::flat::{Eyes, Flat, Seg, Source};
 use crate::fresh;
-use crate::package::{Changes, Relations, before_end};
 use crate::raw::{self, PARA, RUN, escaped, letters};
 use crate::read::{Counts, Origin, body, elements, joined, settings, span, within};
 use crate::styles::{Says, Styles, child, said, val};
+use iceoff_office::package::{Changes, Relations, before_end};
 
 pub struct Writer<'a> {
     word: &'a Word,

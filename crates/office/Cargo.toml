@@ -1,0 +1,16 @@
+[package]
+name = "iceoff-office"
+description = "What the files of Word, Excel and PowerPoint have in common: a zip of XML whose pieces go back as they came."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = "1"
+roxmltree = "0.21"
+zip = { version = "9", default-features = false, features = ["deflate"] }

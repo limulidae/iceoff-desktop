@@ -13,5 +13,6 @@ workspace = true
 [dependencies]
 anyhow = "1"
 iceoff-doc = { path = "../doc" }
+iceoff-office = { path = "../office" }
 roxmltree = "0.21"
 zip = { version = "9", default-features = false, features = ["deflate"] }
