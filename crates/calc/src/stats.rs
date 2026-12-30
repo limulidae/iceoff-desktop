@@ -1,7 +1,9 @@
 //! Functions that count and compare many numbers.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
+use crate::book::Book;
 use crate::formula::Expr;
 use crate::math::Sum;
 use crate::place::{Area, At};
@@ -143,32 +145,43 @@ pub struct Sought {
 }
 
 impl Sought {
-    pub fn of(r: &mut Reckon, g: &[Expr]) -> Result<Self, Fault> {
+    /// Works something out of what fits. Where something is looked for that is many, as in `=SUMIF(A1:A9, A1:A9, B1:B9)`, it is worked out for
+    /// each of them.
+    pub fn told(r: &mut Reckon, g: &[Expr], does: impl Fn(&Book, &Self) -> Result<f64, Fault>) -> Result<Got, Fault> {
         if g.len() % 2 != 0 {
             return Err(Fault::Value);
         }
-        let mut all: Vec<(u32, Area, Like)> = vec![];
+        let mut places: Vec<(u32, Area)> = vec![];
+        let mut looked = vec![];
         for two in g.chunks(2) {
-            let (sheet, area) = match r.got(&two[0]) {
-                Got::Place(sheet, area) => (sheet, area),
-                Got::One(Value::Fault(f)) => return Err(f),
-                _ => return Err(Fault::Value),
-            };
-            if all.first().is_some_and(|(_, a, _)| (a.rows(), a.columns()) != (area.rows(), area.columns())) {
+            let (sheet, area) = place_of(r, &two[0])?;
+            if places.first().is_some_and(|(_, a)| (a.rows(), a.columns()) != (area.rows(), area.columns())) {
                 return Err(Fault::Value);
             }
-            all.push((sheet, area, Like::of(&r.value(&two[1]))));
+            places.push((sheet, area));
+            looked.push(r.got(&two[1]));
         }
-        Ok(Self { all })
+        let book = r.book;
+        // The same is often looked for again and again.
+        let mut known: HashMap<String, Value> = HashMap::new();
+        Ok(r.each(&looked, |v| {
+            known
+                .entry(format!("{v:?}"))
+                .or_insert_with(|| {
+                    let sought = Self { all: places.iter().zip(v).map(|((s, a), v)| (*s, *a, Like::of(v))).collect() };
+                    does(book, &sought).into()
+                })
+                .clone()
+        }))
     }
 
     /// Hears how far down and to the right each cell is that fits.
-    pub fn each(&self, r: &Reckon, mut hear: impl FnMut(u32, u32)) {
+    pub fn each(&self, book: &Book, mut hear: impl FnMut(u32, u32)) {
         let (sheet, area, like) = &self.all[0];
         let others =
-            |row: u32, column: u32| self.all[1..].iter().all(|(s, a, l)| l.has(r.book.see((*s, At::new(a.from.row + row, a.from.column + column)))));
+            |row: u32, column: u32| self.all[1..].iter().all(|(s, a, l)| l.has(book.see((*s, At::new(a.from.row + row, a.from.column + column)))));
         if !like.wants_empty() {
-            r.book.each_in(*sheet, *area, |at, v| {
+            book.each_in(*sheet, *area, |at, v| {
                 let (row, column) = (at.row - area.from.row, at.column - area.from.column);
                 if like.has(v) && others(row, column) {
                     hear(row, column);
@@ -177,10 +190,10 @@ impl Sought {
             return;
         }
         // Empty cells count as well, as far down as any of the sheets goes.
-        let most = self.all.iter().map(|(s, a, _)| (r.book.last_row(*s) + 1).saturating_sub(a.from.row)).max().unwrap_or(0);
+        let most = self.all.iter().map(|(s, a, _)| (book.last_row(*s) + 1).saturating_sub(a.from.row)).max().unwrap_or(0);
         for row in 0..area.rows().min(most) {
             for column in 0..area.columns() {
-                if like.has(r.book.see((*sheet, At::new(area.from.row + row, area.from.column + column)))) && others(row, column) {
+                if like.has(book.see((*sheet, At::new(area.from.row + row, area.from.column + column)))) && others(row, column) {
                     hear(row, column);
                 }
             }
@@ -188,12 +201,12 @@ impl Sought {
     }
 
     /// How many cells fit, those further down than anything else included.
-    fn count(&self, r: &Reckon) -> f64 {
+    fn count(&self, book: &Book) -> f64 {
         let mut n = 0.;
-        self.each(r, |_, _| n += 1.);
+        self.each(book, |_, _| n += 1.);
         if self.all.iter().all(|(_, _, l)| l.wants_empty()) {
             let area = &self.all[0].1;
-            let most = self.all.iter().map(|(s, a, _)| (r.book.last_row(*s) + 1).saturating_sub(a.from.row)).max().unwrap_or(0);
+            let most = self.all.iter().map(|(s, a, _)| (book.last_row(*s) + 1).saturating_sub(a.from.row)).max().unwrap_or(0);
             n += f64::from(area.rows().saturating_sub(most)) * f64::from(area.columns());
         }
         n
@@ -201,19 +214,27 @@ impl Sought {
 }
 
 /// The sum of what is beside what fits, and how many numbers that were.
-pub fn summed(r: &mut Reckon, of: &Expr, sought: &Sought) -> Result<(f64, f64), Fault> {
+pub fn summed(book: &Book, of: (u32, Area), sought: &Sought) -> Result<(f64, f64), Fault> {
     let (mut sum, mut n) = (Sum::default(), 0.);
-    beside(r, of, sought, |x| {
+    beside(book, of, sought, |x| {
         sum.add(x);
         n += 1.;
     })?;
     Ok((sum.all(), n))
 }
 
-fn beside(r: &mut Reckon, of: &Expr, sought: &Sought, mut hear: impl FnMut(f64)) -> Result<(), Fault> {
-    let Got::Place(sheet, area) = r.got(of) else { return Err(Fault::Value) };
+/// The place a formula names, where nothing else will do.
+pub fn place_of(r: &mut Reckon, e: &Expr) -> Result<(u32, Area), Fault> {
+    match r.got(e) {
+        Got::Place(sheet, area) => Ok((sheet, area)),
+        Got::One(Value::Fault(f)) => Err(f),
+        _ => Err(Fault::Value),
+    }
+}
+
+fn beside(book: &Book, (sheet, area): (u32, Area), sought: &Sought, mut hear: impl FnMut(f64)) -> Result<(), Fault> {
     let mut wrong = None;
-    sought.each(r, |row, column| match r.book.see((sheet, At::new(area.from.row + row, area.from.column + column))) {
+    sought.each(book, |row, column| match book.see((sheet, At::new(area.from.row + row, area.from.column + column))) {
         Value::Number(n) => hear(*n),
         Value::Fault(f) => wrong = Some(*f),
         _ => {}
@@ -222,10 +243,12 @@ fn beside(r: &mut Reckon, of: &Expr, sought: &Sought, mut hear: impl FnMut(f64))
 }
 
 fn best_ifs(r: &mut Reckon, g: &[Expr], better: fn(f64, f64) -> f64) -> Result<Got, Fault> {
-    let sought = Sought::of(r, &g[1..])?;
-    let mut best: Option<f64> = None;
-    beside(r, &g[0], &sought, |n| best = Some(best.map_or(n, |b| better(b, n))))?;
-    Ok(best.unwrap_or(0.).into())
+    let of = place_of(r, &g[0])?;
+    Sought::told(r, &g[1..], |book, sought| {
+        let mut best: Option<f64> = None;
+        beside(book, of, sought, |n| best = Some(best.map_or(n, |b| better(b, n))))?;
+        Ok(best.unwrap_or(0.))
+    })
 }
 
 fn sorted(mut all: Vec<f64>) -> Vec<f64> {
@@ -378,9 +401,12 @@ fn with_words(r: &mut Reckon, g: &[Expr]) -> Result<Vec<f64>, Fault> {
     Ok(all)
 }
 
-fn averageif(r: &mut Reckon, of: &Expr, sought: &Sought) -> Result<Got, Fault> {
-    let (sum, n) = summed(r, of, sought)?;
-    if n == 0. { Err(Fault::Div0) } else { Ok((sum / n).into()) }
+fn averageif(r: &mut Reckon, of: &Expr, looks: &[Expr]) -> Result<Got, Fault> {
+    let of = place_of(r, of)?;
+    Sought::told(r, looks, |book, sought| {
+        let (sum, n) = summed(book, of, sought)?;
+        if n == 0. { Err(Fault::Div0) } else { Ok(sum / n) }
+    })
 }
 
 /// The normal distribution up to `z`.
@@ -476,14 +502,8 @@ pub const ALL: &[(&str, usize, usize, Fun)] = &[
     ),
     ("AVERAGE", 1, MANY, of_numbers!(mean)),
     ("AVERAGEA", 1, MANY, |r, g| mean(&with_words(r, g)?).map(Into::into)),
-    ("AVERAGEIF", 2, 3, |r, g| {
-        let sought = Sought::of(r, &g[..2])?;
-        averageif(r, g.get(2).unwrap_or(&g[0]), &sought)
-    }),
-    ("AVERAGEIFS", 3, MANY, |r, g| {
-        let sought = Sought::of(r, &g[1..])?;
-        averageif(r, &g[0], &sought)
-    }),
+    ("AVERAGEIF", 2, 3, |r, g| averageif(r, g.get(2).unwrap_or(&g[0]), &g[..2])),
+    ("AVERAGEIFS", 3, MANY, |r, g| averageif(r, &g[0], &g[1..])),
     ("CORREL", 2, 2, of_line!(|l| l.likeness)),
     ("COUNT", 1, MANY, |r, g| {
         count(r, g, |v, in_cell| matches!(v, Value::Number(_)) || !in_cell && !matches!(v, Value::Fault(_)) && v.number().is_ok())
@@ -495,14 +515,8 @@ pub const ALL: &[(&str, usize, usize, Fun)] = &[
         r.book.each_in(sheet, area, |_, v| full += f64::from(u8::from(!v.is_empty() && *v != Value::from(""))));
         Ok((f64::from(area.rows()) * f64::from(area.columns()) - full).into())
     }),
-    ("COUNTIF", 2, 2, |r, g| {
-        let Got::Place(sheet, area) = r.got(&g[0]) else { return Err(Fault::Value) };
-        // =COUNTIF(A1:A9, A1:A9) counts for each of them.
-        let book = r.book;
-        let here = r.here;
-        r.lift(&g[1..], |v| Sought { all: vec![(sheet, area, Like::of(&v[0]))] }.count(&Reckon::new(book, here, false)).into())
-    }),
-    ("COUNTIFS", 2, MANY, |r, g| Ok(Sought::of(r, g)?.count(r).into())),
+    ("COUNTIF", 2, 2, |r, g| Sought::told(r, g, |book, sought| Ok(sought.count(book)))),
+    ("COUNTIFS", 2, MANY, |r, g| Sought::told(r, g, |book, sought| Ok(sought.count(book)))),
     ("FORECAST", 3, 3, FORECAST),
     ("FORECAST.LINEAR", 3, 3, FORECAST),
     ("FREQUENCY", 2, 2, frequency),

@@ -314,6 +314,15 @@ words! {
     ask_for_all: "Say what it’s about, and get the whole thing", "說你要講什麼，整份幫你做好";
     from_a_file: "Make it from a file…", "用一份檔案來做…";
     wish_deck: "What are you going to talk about, and to whom?", "你要講什麼？講給誰聽？";
+    wish_table: "Ask something about your numbers, or say what to do with them", "問這些數字，或說要怎麼改，例如「哪個客戶買最多」";
+    did_not_work: "The AI’s answer couldn’t be worked out, twice. Nothing was changed. Try saying it another way.", "AI 兩次給的算法都算不出來，什麼都沒有動到。換個說法再試一次。";
+    ready_stands_out: "What stands out?", "有什麼值得注意？";
+    ready_chart: "Draw the most important", "把最重要的畫成圖";
+    ready_check: "Is anything wrong here?", "有沒有不對的地方？";
+    sheet_added: "The AI added this sheet", "AI 加了這張表";
+    another: "Ask something else", "再問一個";
+    into_cell: "Put it in this cell", "放進這一格";
+    from_here: "Press to see which cells it is from", "按一下，看是用哪些格子算的";
     make_of_it: "Make a presentation of the material", "把這份資料做成簡報";
     how_long: "You speak for", "要講多久";
     this_page: "This page", "這一頁";
@@ -470,6 +479,31 @@ pub fn keep_every(pages: usize) -> String {
 }
 
 /// Figures nobody has given, and what the AI did not know.
+pub fn cells_changed(n: usize) -> String {
+    match (is_chinese(), n) {
+        (true, 0) => "AI 改好了".to_owned(),
+        (true, _) => format!("AI 改了 {n} 格"),
+        (false, 0) => "Done by the AI".to_owned(),
+        (false, 1) => "The AI changed 1 cell".to_owned(),
+        _ => format!("The AI changed {n} cells"),
+    }
+}
+
+/// That something stood in the cells before.
+pub fn cells_over(n: usize) -> String {
+    if is_chinese() { format!("其中 {n} 格原本就有東西") } else { format!("{n} of them had something in them") }
+}
+
+pub fn it_was(cell: &str, was: &str) -> String {
+    if is_chinese() { format!("{cell} 原本是 {was}") } else { format!("{cell} was {was}") }
+}
+
+/// Figures in an answer that were not worked out from the cells.
+pub fn not_from_cells(figures: &[String]) -> String {
+    let all = figures.iter().take(4).cloned().collect::<Vec<_>>().join(if is_chinese() { "、" } else { ", " });
+    if is_chinese() { format!("這不是從你的表算出來的：{all}") } else { format!("Not worked out from your cells: {all}") }
+}
+
 pub fn doubts(figures: &[String], missing: &[String]) -> String {
     let some = |all: &[String]| all.iter().take(4).cloned().collect::<Vec<_>>().join(if is_chinese() { "、" } else { ", " });
     let mut told = vec![];

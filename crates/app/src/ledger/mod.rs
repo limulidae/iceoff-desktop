@@ -1,5 +1,6 @@
 //! The window of a workbook: one bar, one line for what is in a cell, the sheet, and at the foot the others and what is chosen adds up to.
 
+mod askbar;
 mod cells;
 mod clip;
 mod draw;
@@ -15,6 +16,7 @@ mod plan;
 mod print;
 mod sieve;
 mod typing;
+mod wish;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -44,6 +46,8 @@ pub use keep::{is_book, is_excel};
 /// How high the line over the sheet is, and the strip at its foot.
 const LINE: f32 = 34.;
 const FOOT: f32 = 36.;
+/// Where the first row begins in the window.
+const HEADS: f32 = 122.;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Open {
@@ -607,6 +611,13 @@ impl Board {
             (6, 32., self.tool("wrap", words::wraps().to_owned(), Cell::Wrap, s.wraps, light, cx)),
             (6, 32., self.tool("merge", if merged { words::unmerge() } else { words::merge() }.to_owned(), Cell::Merge, merged, light, cx)),
             (3, 11., gap()),
+            (
+                0,
+                32.,
+                button("drop", format!("{}  {}", words::ask_the_ai(), keys("⌘J", "Ctrl+J")), c.asking.is_some(), light)
+                    .on_click(cx.listener(|d, _, window, cx| d.act(&Do::Ask, window, cx)))
+                    .into_any_element(),
+            ),
             (0, 32., self.tool("sum", format!("{}  {}", words::total(), keys("⌥⇧=", "Alt+=")), Cell::Sum, false, light, cx)),
             (1, 32., self.tool("table", words::dress().to_owned(), Cell::Dress, false, light, cx)),
             (1, 32., self.tool("chart", words::charts().to_owned(), Cell::Draw, self.open.is_some_and(|o| o.0 == Open::Draw), light, cx)),
@@ -2032,6 +2043,7 @@ impl Render for Board {
         let finder = self.finder(light, cx);
         let heads = self.heads(light, cx);
         let worry = self.worry(light, cx);
+        let ask = askbar::line(&self.cells, light, cx);
         let is_typing = self.cells.read(cx).typing.is_some();
         let choices = if worry.is_none() || is_typing { self.choices(light, window, cx) } else { None };
         let figure = self.figure_bar(light, cx);
@@ -2063,6 +2075,7 @@ impl Render for Board {
                     .children(figure)
                     .children(choices)
                     .children(title)
+                    .children(ask)
                     .children(finder),
             )
             .child(foot)
@@ -2076,7 +2089,11 @@ impl Render for Board {
             .children(menu)
             .children(made)
             .children(sheaf)
-            .children(self.sorry.clone().map(|s| frame::toast(s, light).bottom(px(FOOT + 16.))))
+            .children(self.sorry.clone().map(|s| {
+                let t = frame::toast(s, light);
+                // At the foot is where the AI answers.
+                if self.cells.read(cx).asking.is_some() { t.bottom_auto().top(px(HEADS)) } else { t.bottom(px(FOOT + 16.)) }
+            }))
             .children(still.then(|| frame::resting(&self.rest, light)));
         framed(inner, true, light, window)
     }

@@ -2,24 +2,16 @@
 
 use std::path::Path;
 
-use gpui::{
-    AnyElement, App, Context, CursorStyle, Div, Entity, FontWeight, MouseButton, PathPromptOptions, SharedString, Stateful, Window, div, prelude::*,
-    px, svg,
-};
-use iceoff_ai::Why;
+use gpui::{AnyElement, App, CursorStyle, Div, Entity, MouseButton, PathPromptOptions, SharedString, Stateful, Window, div, prelude::*, px, svg};
 
 use super::stage::Stage;
 use super::wish::{About, Ask, Matters};
 use crate::ask::State;
+use crate::asking::{card, does, place, row, send, state};
 use crate::bar::{hint, pressable};
 use crate::look::Light;
-use crate::note::{beating, drop, small};
+use crate::note::{drop, small};
 use crate::words;
-
-fn does(stage: &Entity<Stage>, b: Stateful<Div>, what: impl Fn(&mut Stage, &mut Window, &mut Context<Stage>) + 'static) -> Stateful<Div> {
-    let stage = stage.clone();
-    b.on_click(move |_, window, cx| stage.update(cx, |s, cx| what(s, window, cx)))
-}
 
 /// Something that is on or off, like how long somebody is going to speak.
 fn choice(id: &'static str, name: String, on: bool, light: Light) -> Stateful<Div> {
@@ -64,13 +56,8 @@ fn choose(stage: &Entity<Stage>, window: &mut Window, cx: &mut App) {
         .detach();
 }
 
-fn row() -> Div {
-    div().flex().items_center().gap(px(6.))
-}
-
 pub fn line(stage: &Entity<Stage>, light: Light, cx: &App) -> Option<AnyElement> {
     let s = stage.read(cx);
-    let place = |inner: AnyElement| div().absolute().bottom(px(10.)).left_0().right_0().flex().justify_center().child(inner).into_any_element();
     let Some(a) = &s.asking else {
         // On an empty presentation it is said that all of it can be asked for.
         if s.typing.is_some() || !s.is_blank() || s.deck.pages.len() != 1 {
@@ -84,87 +71,23 @@ pub fn line(stage: &Entity<Stage>, light: Light, cx: &App) -> Option<AnyElement>
                 stage_.update(cx, |s, cx| s.ask(window, cx));
                 choose(&stage_, window, cx);
             }));
-        return Some(place(both.into_any_element()));
+        return Some(place(both));
     };
-    let card = div()
-        .id("ask")
-        .occlude()
-        .w(px(s.ask_wide()))
-        .rounded(px(14.))
-        .bg(light.raised)
-        .border_1()
-        .border_color(light.line)
-        .shadow(vec![gpui::BoxShadow {
-            blur_radius: px(22.),
-            color: light.shadow,
-            inset: false,
-            offset: gpui::point(px(0.), px(5.)),
-            spread_radius: px(0.),
-        }])
-        .text_size(px(14.))
-        .line_height(px(21.))
-        .cursor(CursorStyle::Arrow)
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-    Some(place(state(stage, a, s, card, light, cx)))
-}
-
-fn state(stage: &Entity<Stage>, a: &Ask, s: &Stage, card: Stateful<Div>, light: Light, cx: &App) -> AnyElement {
-    let close = |name: &'static str| does(stage, small("leave", name, light, false), |s, window, cx| s.leave_ask(window, cx));
-    let again = || does(stage, small("again", words::again(), light, true), |s, window, cx| s.ask_again(window, cx));
-    let told = |text: String| div().flex_1().min_w_0().child(text);
-    let one = || row().gap(px(10.)).px(px(14.)).py(px(12.));
-    match &a.state {
-        State::Wishing => wishing(stage, a, s, card, light, cx),
-        State::Working(pages) => {
-            let what = match (*pages, a.about) {
-                (0, _) => words::thinking().to_owned(),
-                (n, About::All) => words::writing_page(n),
-                _ => words::working().to_owned(),
-            };
-            card.child(
-                one()
-                    .child(beating(light.wet))
-                    .child(div().flex_none().text_color(light.wet).child(what))
-                    .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).text_color(light.faint).child(format!("「{}」", a.wish)))
-                    .child(close(words::stop())),
-            )
-            .into_any_element()
-        }
-        State::Missing => {
-            let get = small("get", words::owl_get(), light, true).on_click(|_, _, cx| cx.open_url(iceoff_ai::get_it()));
-            card.child(one().child(told(words::owl_missing().to_owned())).child(get).child(close(words::close()))).into_any_element()
-        }
-        State::Allowing { check, open } => {
-            let open = open.clone().map(|o| small("open", words::owl_open(), light, true).on_click(move |_, _, cx| cx.open_url(&o)));
-            let signs = div().flex_none().text_size(px(24.)).line_height(px(30.)).font_weight(FontWeight::SEMIBOLD).text_color(light.wet);
-            card.child(one().child(told(words::owl_allow().to_owned())).child(signs.child(check.clone())).children(open).child(close(words::stop())))
-                .into_any_element()
-        }
-        State::Told(text) => card.child(one().child(told(text.clone())).child(close(words::fine()))).into_any_element(),
-        State::Failed(why) => {
-            let why = match why {
-                Why::Refused => words::ai_refused(),
-                Why::NoAi => words::ai_none(),
-                Why::UsedUp => words::ai_used_up(),
-                Why::Paused => words::ai_paused(),
-                Why::TooLong | Why::TookTooLong => words::ai_too_long(),
-                Why::Stopped | Why::Other => words::ai_failed(),
-            };
-            card.child(one().child(told(why.to_owned())).child(again()).child(close(words::close()))).into_any_element()
-        }
+    let card = card(s.ask_wide(), light);
+    if matches!(a.state, State::Wishing) {
+        return Some(place(wishing(stage, a, s, card, light, cx)));
     }
+    let working = match (&a.state, a.about) {
+        (State::Working(0), _) => words::thinking().to_owned(),
+        (State::Working(n), About::All) => words::writing_page(*n),
+        _ => words::working().to_owned(),
+    };
+    Some(place(state(stage, (&a.state, &a.wish, working), card, light, Stage::leave_ask, Stage::ask_again)))
 }
 
 fn wishing(stage: &Entity<Stage>, a: &Ask, s: &Stage, card: Stateful<Div>, light: Light, cx: &App) -> AnyElement {
     let blank = s.is_blank();
     let empty = a.field.read(cx).text().trim().is_empty() && a.from.is_none();
-    let send = pressable("send", false, light)
-        .flex_none()
-        .size(px(28.))
-        .rounded(px(14.))
-        .justify_center()
-        .bg(light.wet.opacity(if empty { 0.25 } else { 1. }))
-        .child(svg().path("up").size(px(20.)).text_color(light.sheet));
     let typed = div()
         .flex()
         .items_start()
@@ -173,7 +96,7 @@ fn wishing(stage: &Entity<Stage>, a: &Ask, s: &Stage, card: Stateful<Div>, light
         .pt(px(11.))
         .child(div().pt(px(2.)).child(drop(light.wet)))
         .child(div().flex_1().min_w_0().py(px(1.)).child(a.field.clone()))
-        .child(does(stage, send, |s, window, cx| s.send_wish(None, window, cx)));
+        .child(does(stage, send(empty, light), |s, window, cx| s.send_wish(None, window, cx)));
     let mut foot = row().px(px(10.)).pt(px(7.)).pb(px(10.)).overflow_hidden();
     if !blank {
         let about = if a.about == About::Page { words::this_page() } else { words::all_pages_of_it() };

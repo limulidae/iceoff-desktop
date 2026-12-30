@@ -204,6 +204,11 @@ pub struct Cells {
     summed: RefCell<Option<Summed>>,
     /// Those a person has looked at and left as they are.
     pub fine: HashSet<Id>,
+    /// The line in which the AI is asked, while there is one, and how many there have been.
+    pub asking: Option<super::wish::Ask>,
+    pub asks: u64,
+    /// What it has changed.
+    pub fresh: Option<super::wish::Fresh>,
     /// The chart or picture that is chosen.
     pub figure: Option<u32>,
     /// Where it is while the mouse has it.
@@ -232,6 +237,9 @@ impl Cells {
         let (chosen, zoom) = shown.map_or((Area::default(), 1.), |s| (s.chosen, s.zoom.map_or(1., |z| f32::from(z) / 100.).clamp(0.5, 2.5)));
         Self {
             anchor: chosen.from,
+            asking: None,
+            asks: 0,
+            fresh: None,
             begun: None,
             book,
             clip: None,
@@ -950,7 +958,11 @@ impl Cells {
                     Trait::Strike => s.strike = on,
                 });
             }
+            Do::Ask => self.wish(window, cx),
             Do::Undo => {
+                self.fresh = None;
+                // What the AI said is about what was just taken back.
+                self.asking.take_if(|a| !a.is_working() && !a.is_wishing());
                 if self.book.can_undo() {
                     let place = self.book.undo();
                     self.turned(place, cx);
@@ -1918,7 +1930,7 @@ impl Cells {
     }
 
     /// Makes a block look like a table with care taken of it. Whoever wants it otherwise changes it, or takes it back.
-    fn dress(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn dress(&mut self, window: &Window, cx: &mut Context<Self>) {
         let sheet = self.sheet;
         let a = self.chosen();
         let block = if a.rows() > 1 && a.columns() > 1 { a } else { self.s().block(self.anchor) };

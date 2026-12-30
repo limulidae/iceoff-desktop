@@ -53,7 +53,7 @@ pub struct Table {
     days: Option<u32>,
 }
 
-fn is_sum(name: &str) -> bool {
+pub fn is_sum(name: &str) -> bool {
     let n = name.trim().to_lowercase();
     ["合計", "總計", "小計", "總和", "加總", "总计", "合计", "total", "sum", "subtotal", "grand total"].contains(&n.as_str())
 }

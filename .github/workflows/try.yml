@@ -8,7 +8,7 @@ on:
         description: Models of Ollama's library
         default: '["gemma3:4b", "qwen3:4b"]'
       what:
-        description: documents or slides
+        description: documents, slides or sheets
         default: documents
 
 permissions:
@@ -29,7 +29,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - run: cargo build --locked -p iceoff-ai --example try
+      - if: inputs.what != 'sheets'
+        run: cargo build --locked -p iceoff-ai --example try
+      # Formulas are worked out by the program itself, so that takes all of it.
+      - if: inputs.what == 'sheets'
+        run: sudo apt-get update && sudo apt-get install -y clang cmake pkg-config libfontconfig-dev libssl-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev
+      - if: inputs.what == 'sheets'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ubuntu-24.04-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ubuntu-24.04-
+      - if: inputs.what == 'sheets'
+        run: cargo test --locked -p iceoff --no-run
       - run: curl -fsSL https://ollama.com/install.sh | sh
       - run: |
           pgrep -x ollama || (nohup ollama serve > ollama.log 2>&1 &)
@@ -40,4 +54,8 @@ jobs:
           mkdir -p "$ANYOWL_HOME"
           PATH="$PWD:$PATH" node .github/try/allow.mjs &
           sleep 5
-          timeout 3000 target/debug/examples/try .github/look "$WHAT"
+          if [ "$WHAT" = sheets ]; then
+            timeout 3000 cargo test --locked -p iceoff real_ai -- --ignored --nocapture
+          else
+            timeout 3000 target/debug/examples/try .github/look "$WHAT"
+          fi

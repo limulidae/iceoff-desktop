@@ -27,12 +27,14 @@ leave out.
 - Do what the wish says and nothing else. What it does not ask you to change stays word for word.
 - Write in the language of the presentation, or of the wish if there is none yet, unless the wish asks for another. For Chinese keep to the \
 script and the words of the place it is written for, and use full-width punctuation.
+- When it asks for what the speaker says, give each page back as it is, with lines that begin with > under it.
 - Never make up facts, figures, names, dates, quotations or sources. Use those you are given, exactly. Where one is needed and not given, put \
 〔…〕 with a word for what is missing.
 - Answer with the pages only. No greeting, no explanation, no code fence, no bold or other marks.
 
 How a good page is written:
 
+- No tables and no smaller headings. Of a table in the material take the two to five figures that matter, each a point.
 - One thought for a page. Its title says that thought in a whole short sentence, not a heading such as Introduction or Overview.
 - Two to five points, each a few words long. Nobody reads and listens at once: what needs explaining goes into what the speaker says.
 - iceoff sees from the points how to draw them, so write them the way they are meant, and let the pages differ:
@@ -214,6 +216,7 @@ pub fn talk(text: &str, whole: bool) -> Talk {
     }
     let mut made: Vec<Leaf> = vec![];
     let mut deep = 0;
+    let mut table: Option<Vec<String>> = None;
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
         if let Some(new) = begins(line) {
             made.push(new);
@@ -223,7 +226,31 @@ pub fn talk(text: &str, whole: bool) -> Talk {
         if t.starts_with("</") || t.starts_with("```") || t.chars().all(|c| c == '-' || c == '=') {
             continue;
         }
-        let title = t.strip_prefix('#').map(|t| t.trim_start_matches('#')).map(bare);
+        // Some draw a table all the same. A page of points has a name and a number in each.
+        if let Some(cells) = t.trim_start_matches("- ").strip_prefix('|') {
+            let cells: Vec<String> = cells.trim_end_matches('|').split('|').map(bare).collect();
+            if cells.iter().all(|c| c.chars().all(|c| matches!(c, '-' | ':' | ' '))) {
+                continue;
+            }
+            let Some(heads) = &table else {
+                table = Some(cells);
+                continue;
+            };
+            let ends = ["合計", "總計", "小計", "本季", "全年", "总计", "合计", "total", "sum"];
+            let is_sum = |t: &String| ends.contains(&t.to_lowercase().as_str());
+            let which = if heads.last().is_some_and(is_sum) { cells.len() - 1 } else { 1 };
+            if let (Some(name), Some(n), Some(leaf)) = (cells.first().filter(|c| !is_sum(c)), cells.get(which), made.last_mut()) {
+                leaf.points.push(Point { text: if n.is_empty() { name.clone() } else { format!("{name}: {n}") }, ..Point::default() });
+            }
+            continue;
+        }
+        table = None;
+        let mut title = t.strip_prefix('#').map(|t| t.trim_start_matches('#')).map(bare);
+        // Smaller headings are within a page that has its own.
+        if t.starts_with("##") && made.last().is_some_and(|l| l.nth.is_some() && l.title.is_some()) {
+            title = None;
+        }
+        let t = if title.is_none() && t.starts_with('#') { t.trim_start_matches('#').trim_start() } else { t };
         // Some forget to say where a page begins, but not to give it a title.
         if made.is_empty() || (title.is_some() && made.last().is_some_and(|l| !l.is_empty())) {
             made.push(Leaf::default());
@@ -306,5 +333,16 @@ mod tests {
         assert!(text.contains("<page>\n=== 2\n# B\n</page>"));
         let (_, text) = talk_question(&Matter { from: Some("一份報告"), ..Matter::default() }, "五頁");
         assert!(text.contains("no presentation yet") && text.contains("<material>\n一份報告\n</material>"));
+    }
+
+    #[test]
+    fn tables_and_small_headings_stay_on_their_page() {
+        let t = talk(
+            "=== 4\n# 顧客\n本季新增 214 家。\n### 留存\n留存率 94%。\n| 方案 | 十月 | 本季 |\n| --- | --- | --- |\n| 企業 | 820 | 2,735 |\n| 合計 | 1 | 4,820 |\n=== 5\n# 下一頁\n- 一",
+            true,
+        );
+        let Talk::Pages(p) = t else { panic!() };
+        assert_eq!(p.len(), 2);
+        assert_eq!(p[0].points.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(), ["留存", "留存率 94%。", "企業: 2,735"]);
     }
 }

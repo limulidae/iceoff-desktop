@@ -84,6 +84,9 @@ pub struct Clip {
     pub cut: bool,
 }
 
+/// The steps that were there before several become one.
+pub struct Held(Vec<super::book::Was>);
+
 /// How far one can go back.
 const STEPS: usize = 200;
 
@@ -100,6 +103,22 @@ impl Book {
         if self.undo.len() > STEPS {
             self.undo.remove(0);
         }
+    }
+
+    /// From here on, until [`Book::one_step`], everything becomes a single step.
+    pub fn hold(&mut self) -> Held {
+        Held(std::mem::take(&mut self.undo))
+    }
+
+    /// Makes one step of all that was done since. False if that was nothing.
+    pub fn one_step(&mut self, held: Held) -> bool {
+        let first = std::mem::replace(&mut self.undo, held.0).into_iter().next();
+        let some = first.is_some();
+        self.undo.extend(first);
+        if self.undo.len() > STEPS {
+            self.undo.remove(0);
+        }
+        some
     }
 
     pub fn can_undo(&self) -> bool {

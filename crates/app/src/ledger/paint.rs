@@ -385,6 +385,16 @@ pub fn paint_pane(c: &Cells, area: Area, clip: Bounds<Pixels>, site: &Site, wind
             line(b.left(), b.bottom() - one, b.size.width, one, fine, window);
         }
     }
+    // What the AI has changed, until somebody has said that it is good
+    if !paper && c.fresh.is_some() {
+        for at in rows.iter().flat_map(|r| columns.iter().map(move |k| At::new(*r, *k))) {
+            let m = inside(at);
+            if m.is_none_or(|m| m.from == at) && c.is_fresh(at) {
+                let b = spot(m.unwrap_or(at.into()));
+                window.quad(fill(Bounds::new(b.origin, size(b.size.width - one, b.size.height - one)), light.wet.opacity(0.13)));
+            }
+        }
+    }
     // What the rules of the sheet say
     if !s.rules.is_empty() {
         for at in rows.iter().flat_map(|r| columns.iter().map(move |k| At::new(*r, *k))) {

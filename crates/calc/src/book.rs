@@ -596,7 +596,9 @@ impl Book {
                 inside(b);
             }
             Expr::Call(name, given) => {
-                given.iter().for_each(&mut inside);
+                // Where a place is does not hang on what is in it.
+                let only_where = matches!(&**name, "ROW" | "ROWS" | "COLUMN" | "COLUMNS");
+                given.iter().filter(|e| !only_where || !matches!(e, Expr::Place(_))).for_each(&mut inside);
                 *restless |= is_restless(name);
                 if deep < 20
                     && let Some(n) = self.name(id.0, name)

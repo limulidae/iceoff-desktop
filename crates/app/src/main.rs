@@ -3,6 +3,7 @@
 
 mod arrive;
 mod ask;
+mod asking;
 mod bar;
 mod canvas;
 mod clip;

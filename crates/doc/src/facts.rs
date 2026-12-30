@@ -211,8 +211,25 @@ pub fn unknown(text: &str, known: &str) -> Vec<String> {
         }
         made.push(written);
     }
+    // Another currency makes another amount of the same figure.
+    let low = |t: &str| t.to_lowercase();
+    for names in MONEY {
+        if let Some(n) = names.iter().find(|n| low(text).contains(*n)).filter(|_| !names.iter().any(|n| low(known).contains(n))) {
+            made.push((*n).to_owned());
+        }
+    }
     made
 }
+
+/// Currencies, by all the names they go by.
+const MONEY: &[&[&str]] = &[
+    &["美元", "美金", "us$", "usd", "u.s. dollar"],
+    &["歐元", "欧元", "€", "eur ", "euro"],
+    &["日圓", "日元", "日幣", "¥", "jpy", " yen"],
+    &["人民幣", "人民币", "rmb", "cny"],
+    &["英鎊", "英镑", "£", "gbp"],
+    &["港幣", "港元", "港币", "hk$", "hkd"],
+];
 
 /// What some blocks would lose, and which figures would be new in them, if their wet ink dried.
 pub fn loss(document: &[Arc<Block>], blocks: Range<usize>) -> Loss {
@@ -366,5 +383,6 @@ mod tests {
         assert!(of("三個原因：1. 營收 4820 萬，成長 12%；2. 五百萬預算；3. 500 萬元").is_empty());
         assert!(of("revenue 48.2 million, 5 million").is_empty());
         assert_eq!(of("成長 32%，省下 1.8 萬元，2027 年底前"), ["32%", "1.8 萬", "2027 年"]);
+        assert_eq!(of("本季營收 4,820 萬美元"), ["美元"]);
     }
 }

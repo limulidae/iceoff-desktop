@@ -3,7 +3,7 @@
 use crate::format::rounded;
 use crate::formula::Expr;
 use crate::reckon::{Fun, Got, Reckon, power};
-use crate::stats::{Sought, summed};
+use crate::stats::{Sought, place_of, summed};
 use crate::value::{Fault, Grid, Value};
 
 const MANY: usize = 255;
@@ -200,13 +200,13 @@ pub fn filled(rows: f64, columns: f64, value: impl FnMut(usize) -> Value) -> Res
 
 fn sumif(r: &mut Reckon, g: &[Expr]) -> Result<Got, Fault> {
     let sum = if g.len() > 2 { &g[2] } else { &g[0] };
-    let sought = Sought::of(r, &g[..2])?;
-    Ok(summed(r, sum, &sought)?.0.into())
+    let of = place_of(r, sum)?;
+    Sought::told(r, &g[..2], |book, sought| Ok(summed(book, of, sought)?.0))
 }
 
 fn sumifs(r: &mut Reckon, g: &[Expr]) -> Result<Got, Fault> {
-    let sought = Sought::of(r, &g[1..])?;
-    Ok(summed(r, &g[0], &sought)?.0.into())
+    let of = place_of(r, &g[0])?;
+    Sought::told(r, &g[1..], |book, sought| Ok(summed(book, of, sought)?.0))
 }
 
 fn mmult(r: &mut Reckon, g: &[Expr]) -> Result<Got, Fault> {
