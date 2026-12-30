@@ -10,14 +10,19 @@ pub struct Sign<'a> {
     pub emoji: bool,
     pub font: FontId,
     pub id: GlyphId,
-    #[expect(dead_code, reason = "a PDF needs it")]
     pub says: &'a str,
+    /// How far it is to the next one.
+    pub advance: Pixels,
+    pub link: Option<&'a Arc<str>>,
+    pub heavy: bool,
 }
+
+/// The slot of what stands before a list's words.
+pub const LABEL: usize = usize::MAX;
 
 /// A picture as it is on the screen, and the file it was made from.
 pub struct Picture<'a> {
     pub drawn: &'a Arc<RenderImage>,
-    #[expect(dead_code, reason = "a PDF needs it")]
     pub file: &'a Arc<Vec<u8>>,
 }
 

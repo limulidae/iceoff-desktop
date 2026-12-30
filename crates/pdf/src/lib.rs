@@ -358,7 +358,7 @@ pub fn write(all: &Pages, seconds: u64) -> anyhow::Result<Vec<u8>> {
 mod tests {
     use super::*;
 
-    const INTER: &[u8] = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
+    const INTER: &[u8] = include_bytes!("../../../assets/fonts/IceoffText-Regular.ttf");
 
     fn words(text: &str, y: f32) -> Mark {
         let signs = text.char_indices().map(|(i, c)| Sign { id: 40 + i as u32, says: i..i + c.len_utf8(), x: 100. + 10. * i as f32 }).collect();

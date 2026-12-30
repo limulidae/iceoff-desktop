@@ -8,6 +8,7 @@ mod clip;
 mod desk;
 mod field;
 mod find;
+mod leaves;
 mod look;
 mod note;
 mod outline;
@@ -51,26 +52,13 @@ macro_rules! icons {
 
 icons!("plus" "down" "bold" "italic" "underline" "strike" "marker" "bullet" "number" "task" "undo" "redo" "moon" "sun" "table" "picture" "quote" "row-add" "column-add" "row-remove" "column-remove" "head" "trash" "close" "minimize" "maximize" "check" "find" "up" "out" "link" "page" "folder" "drop");
 
-macro_rules! fonts {
-    ($($name:literal)*) => { vec![$(Cow::Borrowed(include_bytes!(concat!("../../../assets/fonts/Inter-", $name, ".ttf")).as_slice())),*] };
-}
-
 fn main() {
     let named: Vec<PathBuf> = std::env::args_os().skip(1).map(Into::into).collect();
     let app = gpui_platform::application().with_assets(Icons);
     app.on_reopen(shelf::come_back);
     app.run(move |cx: &mut App| {
-        let fonts = fonts!("Regular" "Italic" "Medium" "SemiBold" "SemiBoldItalic");
-        // A Mac has a Chinese typeface that is as good. Windows' own is too thin beside Inter, and on Linux there may be none.
-        #[cfg(not(target_os = "macos"))]
-        let fonts = [
-            fonts,
-            vec![
-                Cow::Borrowed(include_bytes!("../../../assets/han/IceoffHan-Regular.otf").as_slice()),
-                Cow::Borrowed(include_bytes!("../../../assets/han/IceoffHan-Bold.otf").as_slice()),
-            ],
-        ]
-        .concat();
+        let fonts = look::INTERS.map(Cow::Borrowed).to_vec();
+        let fonts = [fonts, look::HANS.map(Cow::Borrowed).to_vec()].concat();
         if let Err(e) = cx.text_system().add_fonts(fonts) {
             eprintln!("iceoff: its letters could not be loaded: {e}");
         }

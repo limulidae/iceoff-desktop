@@ -14,11 +14,13 @@ workspace = true
 anyhow = "1"
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 dirs = "6"
+fontdb = "0.23"
 futures = "0.3"
 gpui = "0.3"
 gpui_platform = { version = "0.3", features = ["font-kit", "wayland", "x11"] }
 iceoff-ai = { path = "../ai" }
 iceoff-doc = { path = "../doc" }
+iceoff-pdf = { path = "../pdf" }
 iceoff-typeset = { path = "../typeset" }
 iceoff-web = { path = "../web" }
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
@@ -26,3 +28,4 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 smallvec = "1"
 sys-locale = "0.3"
+ttf-parser = "0.25"

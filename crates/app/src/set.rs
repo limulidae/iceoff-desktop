@@ -153,10 +153,24 @@ impl Words {
             let mut i = 0;
             while i < found.len() {
                 let (at, font, ..) = found[i];
-                let more = found[i..].iter().take_while(|g| g.0 == at).count();
-                let x = found[i].3.x;
-                let end = found.get(i + more).map_or(line.width, |g| g.3.x);
                 let c = rich.text()[at..].chars().next().unwrap_or(' ');
+                let back = |g: &(usize, FontId, GlyphId, Point<Pixels>, bool)| rich.text()[g.0..].starts_with(is_backward);
+                // A word that is written from the right is one piece: its first letter is not its leftmost.
+                let more = if is_backward(c) {
+                    found[i..].iter().take_while(|g| back(g)).count()
+                } else {
+                    found[i..].iter().take_while(|g| g.0 == at).count()
+                };
+                let (x, end) = if is_backward(c) {
+                    let word = &found[i..i + more];
+                    let (from, to) = word.iter().fold((line.width, px(0.)), |(a, b), g| (a.min(g.3.x), b.max(g.3.x)));
+                    (from, found.iter().map(|g| g.3.x).filter(|x| *x > to).fold(line.width, |a, b| a.min(b)))
+                } else {
+                    // The next one to the right: where a word written from the right follows, that is not the one that comes next.
+                    let x = found[i].3.x;
+                    let next = found.get(i + more).filter(|g| !back(g) && g.3.x >= x).map(|g| g.3.x);
+                    (x, next.unwrap_or_else(|| found.iter().map(|g| g.3.x).filter(|n| *n > x).fold(line.width, |a, b| a.min(b))))
+                };
                 let kind = Kind::of(c);
                 let size = if at < hung {
                     NUMBER
@@ -305,7 +319,10 @@ impl Words {
             let end = self.letters.get(g.letter + 1).map_or(self.rich.len(), |n| n.at);
             let says = if before == Some(g.letter) { "" } else { &self.rich.text()[l.at..end] };
             before = Some(g.letter);
-            canvas.sign(foot, em * g.size, ink, &Sign { emoji: g.emoji, font: g.font, id: g.id, says });
+            let advance = at.len(self.lines.spots[g.letter].advance) - g.off.x * at.zoom;
+            let link = run.as_ref().filter(|r| r.0.start <= l.at).and_then(|r| r.1.link.as_ref());
+            let heavy = self.setting.weight.0 >= 550. || run.as_ref().is_some_and(|r| r.1.bold);
+            canvas.sign(foot, em * g.size, ink, &Sign { advance, heavy, emoji: g.emoji, font: g.font, id: g.id, link, says });
         }
         self.paint_lines(at, color, light, canvas);
     }
@@ -373,6 +390,11 @@ impl Words {
             canvas.quad(fill(at.area(Area { h: 1.5, y, ..a }), light.accent));
         }
     }
+}
+
+/// Hebrew, Arabic and their like.
+fn is_backward(c: char) -> bool {
+    matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{fefc}')
 }
 
 /// A number in the margin, beside the size of the name it belongs to, and the room between them.

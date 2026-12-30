@@ -65,6 +65,17 @@ impl Row {
     }
 }
 
+/// Where a new page begins.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Turn {
+    pub from: f32,
+    /// The table that goes on there, whose first row stands above it once more, and how high that is.
+    pub head: Option<(usize, f32)>,
+}
+
+/// From where to where, and the table it is a later row of.
+type Whole = (f32, f32, Option<(usize, f32)>);
+
 /// Where a table's edge or a cell's words begin inside it.
 pub const PAD: (f32, f32) = (12., 8.);
 
@@ -81,8 +92,10 @@ pub struct Sheet {
     pictures: HashMap<usize, Drawn>,
     /// Rows before this one are laid out.
     done: usize,
-    /// Where each page after the first begins.
-    pub pages: Vec<f32>,
+    /// The pages after the first.
+    pub pages: Vec<Turn>,
+    /// How the pages are made to hold a little more than usual.
+    pub fit: look::Fit,
     paged: bool,
     /// The paragraph that is being written, which is set finely only once it is left.
     live: Option<usize>,
@@ -241,34 +254,103 @@ impl Sheet {
         self.done == self.rows.len()
     }
 
-    /// Cuts the sheet into pages, at the last line that still fits on each.
+    /// Cuts the sheet into pages the way a careful person would: no heading at a page's foot, no single line of a paragraph alone on
+    /// either side, no picture or row of a table cut through.
     pub fn paginate(&mut self) {
-        let mut pages = vec![];
-        let mut start = 0.;
-        for r in &self.rows {
-            let Some(shown) = &r.shown else { continue };
-            if r.bottom() - start <= look::PAGE {
-                continue;
+        // What may not be parted, from where to where, and the table each belongs to unless it is its beginning.
+        let mut whole: Vec<Whole> = vec![];
+        let mut held = false;
+        let mut put = |from: f32, to: f32, head, holds| {
+            match whole.last_mut().filter(|_| held) {
+                Some(last) => last.1 = to,
+                None => whole.push((from, to, head)),
             }
-            let cuts: Vec<f32> = match &shown.body {
+            held = holds;
+        };
+        for (i, r) in self.rows.iter().enumerate() {
+            let Some(shown) = &r.shown else { continue };
+            match &shown.body {
                 Body::Para => {
-                    let w = &shown.slots[0].2;
-                    // A heading stays whole.
-                    if r.role().is_heading() { vec![0.] } else { (0..w.lines.lines.len()).map(|k| k as f32 * w.line_height()).collect() }
+                    let words = &shown.slots[0].2;
+                    let (n, high) = (words.lines.lines.len(), words.line_height());
+                    let heading = r.role().is_heading();
+                    // What a paragraph with a colon at its end speaks of comes right after it.
+                    let leads = words.rich.text().trim_end().ends_with([':', '：'])
+                        && self.rows.get(i + 1).is_some_and(|n| n.role().is_list() || n.block.as_para().is_none());
+                    for k in 0..n {
+                        let last = k + 1 == n;
+                        let holds = if last { heading || leads } else { heading || k == 0 || k + 2 == n };
+                        put(r.top + k as f32 * high, r.top + (k + 1) as f32 * high, None, holds);
+                    }
                 }
-                Body::Picture(..) => vec![0.],
-                Body::Table(g) => g.rows.iter().map(|r| r.0).collect(),
-            };
-            for (k, c) in cuts.iter().enumerate() {
-                let end = cuts.get(k + 1).map_or(shown.height, |n| *n);
-                if r.top + end - start > look::PAGE && r.top + c > start {
-                    start = r.top + c;
-                    pages.push(start);
+                Body::Picture(..) => put(r.top, r.bottom(), None, false),
+                Body::Table(g) => {
+                    let head = (g.head && g.rows.len() > 2).then_some((i, g.rows[0].1));
+                    // One that is not long stays in one piece.
+                    let short = shown.height < 300.;
+                    for (k, (y, h)) in g.rows.iter().enumerate() {
+                        let holds = short || (g.head && k == 0) || g.sums.get(k + 1) == Some(&true);
+                        put(r.top + y, r.top + y + h, head.filter(|_| k > 0), holds && k + 1 < g.rows.len());
+                    }
                 }
             }
         }
-        self.pages = pages;
+        let leaf = look::Leaf::here();
+        let cut = |fit: look::Fit| (self.cut(&whole, leaf.holds(fit)), fit);
+        let mut best = cut(look::Fit::default());
+        // Little on a last page, a signature for one, is taken onto the one before, if a bit less margin, or in a short document letters
+        // a bit smaller, are all that takes.
+        let last = |pages: &[Turn]| pages.last().map_or(f32::MAX, |p| self.height() - p.from);
+        let count = best.0.len();
+        if last(&best.0) < leaf.holds(look::Fit::default()) * 0.3 {
+            let less = (1..=7_u8).map(|k| look::Fit { less: f32::from(k) * 4., size: 1. });
+            let smaller = (1..=if count < 4 { 5_u8 } else { 0 }).map(|k| look::Fit { less: 28., size: 1. - f32::from(k) * 0.016 });
+            if let Some(better) = less.chain(smaller).map(cut).find(|(p, _)| p.len() < count) {
+                best = better;
+            }
+        }
+        (self.pages, self.fit) = best;
         self.paged = true;
+    }
+
+    fn cut(&self, whole: &[Whole], room: f32) -> Vec<Turn> {
+        let mut pages: Vec<Turn> = vec![];
+        for (from, to, head) in whole.iter().copied() {
+            let now = pages.last().copied().unwrap_or(Turn { from: 0., head: None });
+            if to - now.from + now.head.map_or(0., |h| h.1) > room && from > now.from {
+                pages.push(Turn { from, head });
+            }
+            // What is longer than a page is cut wherever it has to be.
+            loop {
+                let now = pages.last().copied().unwrap_or(Turn { from: 0., head: None });
+                let room = room - now.head.map_or(0., |h| h.1);
+                if to - now.from <= room {
+                    break;
+                }
+                let Some(cut) = self.cut_before(now.from, now.from + room) else { break };
+                pages.push(Turn { from: cut, head: None });
+            }
+        }
+        pages
+    }
+
+    /// The last place between two heights where a line or a row begins.
+    fn cut_before(&self, from: f32, to: f32) -> Option<f32> {
+        let mut found = None;
+        for r in self.rows[self.row_at(from)..].iter().take_while(|r| r.top <= to) {
+            let Some(shown) = &r.shown else { continue };
+            let mut try_at = |y: f32| {
+                if r.top + y > from + 1. && r.top + y <= to {
+                    found = Some(r.top + y);
+                }
+            };
+            match &shown.body {
+                Body::Para => (0..shown.slots[0].2.lines.lines.len()).for_each(|k| try_at(k as f32 * shown.slots[0].2.line_height())),
+                Body::Picture(..) => try_at(0.),
+                Body::Table(g) => g.rows.iter().for_each(|r| try_at(r.0)),
+            }
+        }
+        found
     }
 
     /// The first row whose bottom is below a height.
@@ -369,8 +451,10 @@ impl Sheet {
                 Shown { body: Body::Para, height: words.height(), slots: vec![(left, 0., words)] }
             }
             Block::Picture(p) => {
-                let w = (width * p.share).max(60.);
-                let area = Area { h: w * p.size.1 as f32 / p.size.0.max(1) as f32, w, x: (width - w) / 2., y: 0. };
+                let tall = p.size.1 as f32 / p.size.0.max(1) as f32;
+                // None is higher than what a page holds beside its caption.
+                let w = (width * p.share).max(60.).min((look::Leaf::here().holds(look::Fit::default()) - 60.) / tall);
+                let area = Area { h: w * tall, w, x: (width - w) / 2., y: 0. };
                 let words =
                     Words::new(&p.caption, CAPTION, &Way { balance: true, figures: false, fine: false, hang: true, margin: 0., width }, window);
                 let x = (width - words.end_of(0)) / 2.;

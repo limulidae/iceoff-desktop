@@ -43,6 +43,12 @@ pub fn size_of(file: &[u8]) -> Option<(u32, u32)> {
     Some(if lies { (h, w) } else { (w, h) }).filter(|s| s.0 > 0 && s.1 > 0)
 }
 
+/// Whether a picture's file has it the way it is to be seen.
+pub fn is_upright(file: &[u8]) -> bool {
+    let picture = image::ImageReader::new(Cursor::new(file)).with_guessed_format().ok().and_then(|r| r.into_decoder().ok());
+    picture.is_none_or(|mut p| matches!(p.orientation(), Ok(image::metadata::Orientation::NoTransforms)))
+}
+
 /// A picture's points, the way up it was taken: phones keep it lying and say so beside it.
 pub fn points_of(file: &[u8]) -> Option<image::RgbaImage> {
     let mut picture = image::ImageReader::new(Cursor::new(file)).with_guessed_format().ok()?.into_decoder().ok()?;

@@ -2359,11 +2359,13 @@ dependencies = [
  "anyhow",
  "arboard",
  "dirs",
+ "fontdb 0.23.0",
  "futures",
  "gpui",
  "gpui_platform",
  "iceoff-ai",
  "iceoff-doc",
+ "iceoff-pdf",
  "iceoff-typeset",
  "iceoff-web",
  "image",
@@ -2371,6 +2373,7 @@ dependencies = [
  "serde_json",
  "smallvec",
  "sys-locale",
+ "ttf-parser",
 ]
 
 [[package]]

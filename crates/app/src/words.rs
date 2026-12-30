@@ -66,6 +66,12 @@ words! {
     untitled: "Untitled", "未命名文件";
     start: "Write something", "從這裡開始寫";
     name_tip: "Press to change, drag to move", "按一下可以換，拖著可以搬";
+    make_pdf: "Make a PDF", "做成 PDF";
+    making_pdf: "Making the PDF…", "正在做 PDF…";
+    no_pdf: "The PDF couldn’t be made.", "PDF 做不出來。";
+    nothing_yet: "There’s nothing in it yet.", "裡面還沒有東西。";
+    open_it: "Open", "打開";
+    see_folder: "Show in folder", "在資料夾裡看";
     link: "Link", "連結";
     link_here: "Paste or type an address", "貼上或輸入網址";
     link_make: "Add", "加上";
@@ -166,6 +172,16 @@ pub fn wet_away(below: bool, places: usize) -> String {
         (true, false) => format!("上面有 {places} 處改動"),
         (false, true) => format!("{places} changed further down"),
         (false, false) => format!("{places} changed further up"),
+    }
+}
+
+/// A PDF is there. Changes nobody decided on are in it as if they were accepted.
+pub fn pdf_made(name: &str, open: usize) -> String {
+    match (is_chinese(), open) {
+        (true, 0) => format!("「{name}」做好了"),
+        (true, n) => format!("「{name}」做好了。有 {n} 處改動你還沒決定，裡面照改過的"),
+        (false, 0) => format!("“{name}” is ready"),
+        (false, n) => format!("“{name}” is ready. {n} changes you haven’t decided on are in it as accepted"),
     }
 }
 

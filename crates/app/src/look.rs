@@ -87,6 +87,12 @@ impl Light {
         }
     }
 
+    /// On paper nothing is still wet.
+    pub fn paper() -> Self {
+        let day = Self::day();
+        Self { damp: gpui::transparent_black(), gone: gpui::transparent_black(), wet: day.ink, ..day }
+    }
+
     pub fn marker(&self, m: Marker) -> Hsla {
         c(match (m, self.night) {
             (Marker::Yellow, false) => 0xffee_9cff,
@@ -101,9 +107,20 @@ impl Light {
     }
 }
 
-/// Inter comes with iceoff, and so does the Chinese that is set beside it, but for Macs, where the system's own is as good.
-pub const FAMILY: &str = "Inter";
-const HAN: &str = "Iceoff Han";
+/// Inter comes with iceoff, under a name of its own so that no other version of it is taken for it, and so does the Chinese that is set beside it: a document looks the same on every computer, and on paper.
+pub const FAMILY: &str = "Iceoff Text";
+pub const HAN: &str = "Iceoff Han";
+
+/// Upright, slanted, a little heavier, bold, and bold and slanted.
+pub const INTERS: [&[u8]; 5] = [
+    include_bytes!("../../../assets/fonts/IceoffText-Regular.ttf"),
+    include_bytes!("../../../assets/fonts/IceoffText-Italic.ttf"),
+    include_bytes!("../../../assets/fonts/IceoffText-Medium.ttf"),
+    include_bytes!("../../../assets/fonts/IceoffText-SemiBold.ttf"),
+    include_bytes!("../../../assets/fonts/IceoffText-SemiBoldItalic.ttf"),
+];
+/// Plain and bold.
+pub const HANS: [&[u8]; 2] = [include_bytes!("../../../assets/han/IceoffHan-Regular.otf"), include_bytes!("../../../assets/han/IceoffHan-Bold.otf")];
 
 pub fn face(weight: FontWeight, italic: bool, figures: bool) -> Font {
     // No arrows made of signs a person typed on purpose. Figures in tables are all of one width.
@@ -152,7 +169,7 @@ fn chinese() -> Vec<String> {
         places.sort_by_key(|p| *p != mine);
         let of = |place: &str| -> &[&str] {
             match (std::env::consts::OS, place) {
-                ("macos", "TC") => &["PingFang TC"],
+                ("macos", "TC") => &[HAN, "PingFang TC"],
                 ("macos", "SC") => &["PingFang SC"],
                 ("macos", "JP") => &["Hiragino Sans"],
                 ("macos", _) => &["Apple SD Gothic Neo"],
@@ -224,6 +241,47 @@ pub const QUOTE: f32 = 22.;
 pub const COLUMN: f32 = 646.;
 /// How far out of the words a heading's number may stand: a printed page has that much and a little more beside them.
 pub const MARGIN: f32 = 88.;
-/// How much of the words a printed page holds, at that width.
-pub const PAGE: f32 = 985.;
+
+/// A printed page. Its words are as large as on the screen beside each other: 17 of the sheet's own steps are 12 points.
+pub struct Leaf {
+    /// In points.
+    pub size: (f32, f32),
+    /// The points in one step of the sheet.
+    pub step: f32,
+}
+
+impl Leaf {
+    /// The paper people have where this computer is.
+    pub fn here() -> &'static Self {
+        static HERE: OnceLock<Leaf> = OnceLock::new();
+        HERE.get_or_init(|| {
+            let locale = crate::words::locale();
+            let letter = ["-US", "-CA", "-MX", "-PH", "-CO", "-CL"].iter().any(|p| locale.ends_with(p));
+            Self { size: if letter { (612., 792.) } else { (595.28, 841.89) }, step: 454.55 / COLUMN }
+        })
+    }
+
+    /// From the paper's edge to the words, at the side and above, in the sheet's steps.
+    pub fn margins(&self, fit: Fit) -> (f32, f32) {
+        ((self.size.0 / (self.step * fit.size) - COLUMN) / 2., (100. - fit.less) / fit.size)
+    }
+
+    /// How much of the sheet it holds.
+    pub fn holds(&self, fit: Fit) -> f32 {
+        (self.size.1 / (self.step * fit.size) - 2. * self.margins(fit).1).floor()
+    }
+}
+
+/// How a page holds a little more: by less margin above and below, and by letters that are smaller.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fit {
+    pub less: f32,
+    pub size: f32,
+}
+
+impl Default for Fit {
+    fn default() -> Self {
+        Self { less: 0., size: 1. }
+    }
+}
 pub const BAR: f32 = 48.;

@@ -15,7 +15,7 @@ use crate::store::{self, Store};
 use crate::words;
 use crate::writer::Do;
 
-actions!(iceoff, [New, Open, ShowFile, CloseWindow, Quit, Hide]);
+actions!(iceoff, [New, Open, ShowFile, MakePdf, CloseWindow, Quit, Hide]);
 
 /// How many are listed.
 const LISTED: usize = 7;
@@ -205,6 +205,7 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action(words::new_one(), New),
                 MenuItem::action(words::open_one(), Open),
                 MenuItem::separator(),
+                MenuItem::action(words::make_pdf(), MakePdf),
                 MenuItem::action(words::show_file(), ShowFile),
                 MenuItem::separator(),
                 MenuItem::action(words::close(), CloseWindow),

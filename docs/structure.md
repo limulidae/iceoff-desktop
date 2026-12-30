@@ -17,7 +17,7 @@ In `crates/app`:
 
 - `writer.rs` is the sheet a person writes on: what each key does and where it leaves the caret.
 - `sheet.rs` lays blocks out, each only once. A letter typed changes one block, so a long document costs no more than a short one. What is off the screen is laid out a little at a time afterwards.
-- `set.rs` turns words into painted lines, `paper.rs` paints the whole sheet, `rail.rs` is the scroll bar, cut into chapters. They paint on a `Canvas` (`canvas.rs`), which is the window.
+- `set.rs` turns words into painted lines, `paper.rs` paints the whole sheet, `rail.rs` is the scroll bar, cut into chapters. They paint on a `Canvas` (`canvas.rs`): the window, or in `leaves.rs` the pages of a PDF. So a page is what was on the screen, and the breaks shown beside the words are the ones on paper.
 - `outline.rs` is the list of chapters in the margin.
 - `ask.rs` is the AI at work in the document: what was asked where, and its answer taking the passage's place while it comes. `note.rs` draws the notes beside the paper.
 - `desk.rs` is the top of the window, the buttons above a selection, and the menus. `look.rs` holds every colour, size and gap. `words.rs` holds everything iceoff says, in each language.

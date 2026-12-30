@@ -87,12 +87,12 @@ impl Store {
         let path = match &self.path {
             Some(p) if !self.follows || p.file_stem().is_some_and(|s| s == name.as_str() || numbered(&s.to_string_lossy()) == name) => p.clone(),
             Some(p) => {
-                let new = free(&folder(), &name);
+                let new = free(&folder(), &name, ENDING, |_| false);
                 fs::rename(p, &new)?;
                 new
             }
             None if blocks.iter().all(|b| b.is_empty()) => return Ok(()),
-            None => free(&folder(), &name),
+            None => free(&folder(), &name, ENDING, |_| false),
         };
         if let Some(folder) = path.parent().filter(|p| *p != Path::new("")) {
             fs::create_dir_all(folder)?;
@@ -138,9 +138,31 @@ fn numbered(name: &str) -> &str {
 }
 
 /// A place in a folder where nothing is.
-pub fn free(folder: &Path, name: &str) -> PathBuf {
-    let of = |name: String| folder.join(format!("{name}.{ENDING}"));
-    std::iter::once(of(name.to_owned())).chain((2..).map(|n| of(format!("{name} {n}")))).find(|p| !p.exists()).unwrap_or_else(|| of(name.to_owned()))
+pub fn free(folder: &Path, name: &str, ending: &str, may: impl Fn(&Path) -> bool) -> PathBuf {
+    let of = |name: String| folder.join(format!("{name}.{ending}"));
+    let all = std::iter::once(of(name.to_owned())).chain((2..).map(|n| of(format!("{name} {n}"))));
+    all.into_iter().find(|p| !p.exists() || may(p)).unwrap_or_else(|| of(name.to_owned()))
+}
+
+/// Puts a PDF beside the document it was made from, in place of an older one of the same document but never of any other file.
+pub fn put_pdf(document: Option<&Path>, name: &str, id: &str, file: &[u8]) -> anyhow::Result<PathBuf> {
+    let folder = document.and_then(Path::parent).map_or_else(folder, Path::to_owned);
+    fs::create_dir_all(&folder)?;
+    let ours = |p: &Path| fs::read(p).is_ok_and(|f| f.windows(id.len()).any(|w| w == id.as_bytes()));
+    let path = free(&folder, &file_name(name), "pdf", ours);
+    let beside = path.with_extension("pdf.new");
+    // The last line of a PDF may be a remark, which nobody who reads it sees.
+    fs::write(&beside, [file, b"\n% ", id.as_bytes(), b"\n"].concat())?;
+    fs::rename(&beside, &path)?;
+    Ok(path)
+}
+
+/// What tells a document's PDF from other files, and says nothing about the document.
+pub fn id_of(document: Option<&Path>) -> String {
+    let path = document.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    // FNV-1a: the same tomorrow as today.
+    let sum = path.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    format!("iceoff-{sum:016x}")
 }
 
 #[cfg(test)]
@@ -190,6 +212,18 @@ mod tests {
     }
 
     #[test]
+    fn a_pdf_takes_the_place_of_its_own_older_one_only() {
+        let folder = place("pdf");
+        let document = folder.join("Letter.iceoff");
+        let put = |id: &str| put_pdf(Some(&document), "Letter", id, b"%PDF-").unwrap().file_name().unwrap().to_owned();
+        let id = id_of(Some(&document));
+        assert_eq!((put(&id), put(&id)), ("Letter.pdf".into(), "Letter.pdf".into()));
+        assert_eq!(put(&id_of(Some(&folder.join("Other.iceoff")))), "Letter 2.pdf");
+        fs::write(folder.join("Letter.pdf"), "somebody else's").unwrap();
+        assert_eq!(put(&id), "Letter 3.pdf");
+    }
+
+    #[test]
     fn a_title_becomes_a_name_any_computer_takes() {
         let names = ["  冬天/的湖: 為什麼？ ", "a\\b", "...", "", "CON", "Com1", "report 2026"].map(file_name);
         assert_eq!(names[..2], ["冬天 的湖 為什麼？", "a b"]);
@@ -197,6 +231,6 @@ mod tests {
         assert_eq!((numbered("Letter 2"), numbered("Letter"), numbered("Letter two")), ("Letter", "Letter", "Letter two"));
         let folder = place("free");
         fs::write(folder.join("Letter.iceoff"), "").unwrap();
-        assert_eq!(free(&folder, "Letter").file_name().unwrap(), "Letter 2.iceoff");
+        assert_eq!(free(&folder, "Letter", ENDING, |_| false).file_name().unwrap(), "Letter 2.iceoff");
     }
 }

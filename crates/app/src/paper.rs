@@ -10,7 +10,7 @@ use gpui::{
 };
 use iceoff_doc::{Block, Extent, Role};
 
-use crate::canvas::{Canvas, Picture};
+use crate::canvas::{Canvas, LABEL, Picture};
 use crate::look::{BAR, Light, QUOTE, STEP};
 use crate::note;
 use crate::outline;
@@ -388,10 +388,10 @@ fn paint_sheet(w: &Writer, focused: bool, window: &mut Window) {
     window.paint_quad(fill(f.view, light.sheet));
 
     let (top, bottom) = (w.scroll - DESK - HEAD - 60., w.scroll - DESK - HEAD + f.high() + 60.);
-    for (k, y) in w.sheet.pages.iter().enumerate().filter(|(_, y)| **y > top && **y < bottom) {
+    for (k, y) in w.sheet.pages.iter().enumerate().map(|(k, p)| (k, p.from)).filter(|(_, y)| *y > top && *y < bottom) {
         let words = small(&(k + 2).to_string(), 11., FontWeight::NORMAL, window);
         let right = f32::from(f.view.size.width) / f.zoom - f.left - 40.;
-        let y = *y - 6.;
+        let y = y - 6.;
         window.paint_quad(fill(origin.area(Area { h: 1., w: 22., x: right - 22., y }), light.line));
         words.paint(origin.to(right - 29. - words.end_of(0), y - words.line_height() / 2.), light.faint, light, window);
     }
@@ -665,7 +665,9 @@ pub fn paint_block((rows, i): (&[Row], usize), shown: &Shown, wide: f32, at: At,
                 );
             }
             if role.is_list() {
+                canvas.slot(LABEL);
                 paint_sign(r, at.to(*x, *y), words.base(), words.size(), light, canvas);
+                canvas.slot(0);
             }
             words.paint_new(at.to(*x, *y), color, light, new, canvas);
         }
@@ -695,6 +697,15 @@ pub fn paint_block((rows, i): (&[Row], usize), shown: &Shown, wide: f32, at: At,
                 words.paint_new(at.to(*x, *y), if g.head && s < g.columns.len() { light.soft } else { light.ink }, light, new, canvas);
             }
         }
+    }
+}
+
+/// The names of a table's columns alone, as they stand again above what goes on on the next page.
+pub fn paint_head(shown: &Shown, wide: f32, at: At, light: &Light, canvas: &mut dyn Canvas) {
+    let Body::Table(g) = &shown.body else { return };
+    canvas.quad(fill(at.area(Area { h: 1., w: wide, x: 0., y: g.rows[0].1.round() - 1. }), light.soft));
+    for (x, y, words) in &shown.slots[..g.columns.len()] {
+        words.paint(at.to(*x, *y), light.soft, light, canvas);
     }
 }
 

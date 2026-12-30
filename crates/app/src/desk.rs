@@ -1,6 +1,6 @@
 //! The window: one slim bar with everything on it, and the sheet.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{
@@ -14,7 +14,7 @@ use crate::bar::{button, hint, pressable};
 use crate::field::{Field, Said};
 use crate::look::{BAR, Light, face, setting_of};
 use crate::paper::name_of;
-use crate::shelf::{self, CloseWindow, ShowFile};
+use crate::shelf::{self, CloseWindow, MakePdf, ShowFile};
 use crate::store::Store;
 use crate::words::{self, keys};
 use crate::writer::{Do, Told, Writer, address};
@@ -44,6 +44,8 @@ pub struct Desk {
     finding: Option<Entity<Field>>,
     linking: Option<Entity<Field>>,
     sorry: Option<&'static str>,
+    /// A PDF that was just made, and how many changes in it nobody has decided on.
+    made: Option<(PathBuf, usize)>,
     saving: Option<Task<()>>,
     leaving: Option<Task<()>>,
     /// The person chose this light over the computer's.
@@ -79,8 +81,19 @@ impl Desk {
                 }
             }),
         ];
-        let mut desk =
-            Self { _heard: heard, chosen: false, finding: None, leaving: None, linking: None, open: None, saving: None, sorry: None, store, writer };
+        let mut desk = Self {
+            _heard: heard,
+            chosen: false,
+            finding: None,
+            leaving: None,
+            linking: None,
+            made: None,
+            open: None,
+            saving: None,
+            sorry: None,
+            store,
+            writer,
+        };
         if let Some(what) = sorry {
             desk.say(what, cx);
         }
@@ -207,6 +220,7 @@ impl Desk {
     }
 
     fn say(&mut self, what: &'static str, cx: &mut Context<Self>) {
+        self.made = None;
         self.sorry = Some(what);
         self.leaving = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(6)).await;
@@ -504,6 +518,9 @@ impl Desk {
                 d.open = None;
                 window.dispatch_action(Box::new(shelf::Open), cx);
             })));
+        list = list
+            .child(line())
+            .child(one("pdf", "page", words::make_pdf(), String::new()).on_click(cx.listener(|d, _, window, cx| d.make_pdf(&MakePdf, window, cx))));
         if self.store.path().is_some() {
             list = list.child(
                 one("show", "out", words::show_file(), String::new()).on_click(cx.listener(|d, _, window, cx| d.show_file(&ShowFile, window, cx))),
@@ -533,6 +550,96 @@ impl Desk {
             );
         }
         list
+    }
+
+    /// Makes a PDF of the document as it is now, beside the document itself.
+    fn make_pdf(&mut self, _: &MakePdf, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = None;
+        self.save(cx);
+        let w = self.writer.read(cx);
+        let (blocks, undecided) = (crate::store::settled(w.editor.blocks()), w.editor.wet().len());
+        if blocks.iter().all(|b| b.is_empty()) {
+            return self.say(words::nothing_yet(), cx);
+        }
+        self.say(words::making_pdf(), cx);
+        self.leaving = Some(cx.spawn_in(window, async move |this, cx| {
+            // First it says so, and only then is it busy.
+            cx.background_executor().timer(Duration::from_millis(60)).await;
+            let Ok(Some((draft, name, document, id))) = this.update_in(cx, |d, window, _| {
+                let document = d.store.path().map(Path::to_owned);
+                let id = crate::store::id_of(document.as_deref());
+                let name = crate::store::title(blocks.iter());
+                Some((crate::leaves::Draft::of(blocks, id.clone(), window), name, document, id))
+            }) else {
+                return;
+            };
+            let made = cx.background_spawn(async move { crate::store::put_pdf(document.as_deref(), &name, &id, &draft.write()?) }).await;
+            let _ = this.update(cx, |d, cx| match made {
+                Ok(path) => d.tell(path, undecided, cx),
+                Err(e) => {
+                    eprintln!("iceoff: no PDF: {e}");
+                    d.say(words::no_pdf(), cx);
+                }
+            });
+        }));
+    }
+
+    fn tell(&mut self, path: PathBuf, undecided: usize, cx: &mut Context<Self>) {
+        self.sorry = None;
+        self.made = Some((path, undecided));
+        self.leaving = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(15)).await;
+            let _ = this.update(cx, |d, cx| {
+                d.made = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// What was just made, and the way to it.
+    fn made(&self, light: Light, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let (path, undecided) = self.made.as_ref()?;
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let (a, b) = (path.clone(), path.clone());
+        let one = |id: &'static str, name: &'static str| {
+            pressable(id, false, light).h(px(28.)).px(px(10.)).rounded(px(8.)).font_weight(FontWeight::MEDIUM).text_color(light.accent).child(name)
+        };
+        let gone = |d: &mut Self, cx: &mut Context<Self>| {
+            d.made = None;
+            cx.notify();
+        };
+        Some(
+            div()
+                .occlude()
+                .max_w(px(620.))
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .pl(px(16.))
+                .pr(px(8.))
+                .py(px(8.))
+                .rounded(px(12.))
+                .bg(light.raised)
+                .border_1()
+                .border_color(light.line)
+                .shadow(vec![BoxShadow {
+                    blur_radius: px(24.),
+                    color: light.shadow,
+                    inset: false,
+                    offset: point(px(0.), px(6.)),
+                    spread_radius: px(0.),
+                }])
+                .child(div().min_w_0().mr(px(8.)).child(words::pdf_made(&name, *undecided)))
+                .child(one("open-made", words::open_it()).on_click(cx.listener(move |d, _, _, cx| {
+                    cx.open_with_system(&a);
+                    gone(d, cx);
+                })))
+                .child(one("show-made", words::see_folder()).on_click(cx.listener(move |d, _, _, cx| {
+                    cx.reveal_path(&b);
+                    gone(d, cx);
+                }))),
+        )
     }
 
     fn show_file(&mut self, _: &ShowFile, _: &mut Window, cx: &mut Context<Self>) {
@@ -750,6 +857,7 @@ impl Render for Desk {
         let bar = self.bar(window, cx);
         let above = self.tools_above(window, cx);
         let menu = self.menu(cx);
+        let made = self.made(light, cx);
         let edited = self.saving.is_some();
         window.set_window_edited(edited);
         let round =
@@ -769,9 +877,11 @@ impl Render for Desk {
             .child(div().absolute().top_0().left_0().w_full().child(bar))
             .on_action(cx.listener(Self::asked))
             .on_action(cx.listener(Self::show_file))
+            .on_action(cx.listener(Self::make_pdf))
             .on_action(cx.listener(Self::close_window))
             .children(above)
             .children(menu)
+            .children(made.map(|m| div().absolute().bottom(px(26.)).left_0().right_0().flex().justify_center().child(m)))
             .children(self.sorry.map(|s| {
                 div()
                     .absolute()

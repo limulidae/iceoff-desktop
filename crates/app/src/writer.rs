@@ -515,7 +515,7 @@ impl Writer {
     /// The page the view is on, and how many there are.
     pub fn page(&self) -> (usize, usize) {
         let middle = self.scroll + self.frame.high() / 2. - DESK - HEAD;
-        (self.sheet.pages.partition_point(|p| *p <= middle) + 1, self.sheet.pages.len() + 1)
+        (self.sheet.pages.partition_point(|p| p.from <= middle) + 1, self.sheet.pages.len() + 1)
     }
 
     // The mouse
