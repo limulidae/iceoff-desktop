@@ -628,7 +628,13 @@ impl Writer {
                     let near = |i: &usize| rows.get(*i).map_or_else(|| (rows[rows.len() - 1].bottom() - y).abs(), |r| (r.top - y).abs());
                     let may = (0..=rows.len()).filter(|i| self.editor.may_stand(blocks.start, *i));
                     let to = may.min_by(|a, b| near(a).total_cmp(&near(b))).unwrap_or(blocks.start);
+                    // Where it would come to stand is always to be seen.
+                    let line = rows.get(to).map_or_else(|| rows[rows.len() - 1].bottom(), |r| r.top) + DESK + HEAD - self.target;
+                    let out = (line - 64.).min(0.) + (line - self.frame.high() + 48.).max(0.);
                     self.hold = Some(Hold::Blocks { blocks, from, to: Some(to) });
+                    if out != 0. {
+                        self.scroll_by(out, true, cx);
+                    }
                     self.come_along(at, window, cx);
                     cx.notify();
                 }
