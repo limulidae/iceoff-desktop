@@ -212,7 +212,7 @@ impl Shift<'_> {
 }
 
 /// At the commas that are in no bracket and no quotation marks.
-fn split(text: &str) -> Vec<&str> {
+pub fn split(text: &str) -> Vec<&str> {
     let (mut made, mut from, mut deep, mut quote) = (vec![], 0, 0, None);
     for (i, c) in text.char_indices() {
         match (quote, c) {

@@ -170,6 +170,20 @@ impl Canvas for Leaves<'_> {
         self.put(page, part, Mark::Line { ink: ink(color), points, wide: wide.into() });
     }
 
+    fn path(&mut self, steps: &[iceoff_chart::Step], wide: Option<Pixels>, color: Hsla) {
+        use iceoff_chart::Step;
+        let y = steps.iter().find_map(|s| if let Step::Go(_, y) = s { Some(*y) } else { None });
+        let (page, down) = self.spot(y.unwrap_or_default());
+        let steps = steps.iter().map(|s| match *s {
+            Step::Go(x, y) => pdf::Step::Go(x, y + down),
+            Step::Line(x, y) => pdf::Step::Line(x, y + down),
+            Step::Curve([a, b, c, d, e, f]) => pdf::Step::Curve([a, b + down, c, d + down, e, f + down]),
+            Step::Close => pdf::Step::Close,
+        });
+        let mark = Mark::Shape { ink: ink(color), steps: steps.collect(), wide: wide.map(f32::from) };
+        self.put(page, self.part(None), mark);
+    }
+
     fn picture(&mut self, b: Bounds<Pixels>, round: Pixels, picture: &Picture) {
         let made = &mut self.made.pictures;
         let k = *self.pictures.entry(Arc::as_ptr(picture.file) as usize).or_insert_with(|| {

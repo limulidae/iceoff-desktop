@@ -240,6 +240,7 @@ impl Excel {
         };
         let mut formulas_moved = self.since_1904;
         let mut entries: Vec<(u32, String)> = vec![];
+        let mut new_parts: HashMap<u32, String> = HashMap::new();
         let mut number = self.leaves.iter().filter_map(|l| Tags::new(&l.raw).next()?.number::<u32>("sheetId")).max().unwrap_or(0);
         let mut part_number = (1..).find(|i| !self.package.has(&format!("{CHANGED}{i}.xml"))).unwrap_or(1);
         for s in book.sheets() {
@@ -271,9 +272,18 @@ impl Excel {
                     .and_then(|l| Tags::new(&l.raw).next()?.each().find(|e| e.0 == "id").map(|e| e.2.split('=').next().unwrap_or("r:id").to_owned()));
                 entries.push((s.id, state(&format!("<sheet name=\"\" sheetId=\"{number}\" {}=\"{id}\"/>", link.unwrap_or_else(|| "r:id".into())))));
                 let mut pen = Pen { dynamic, forced: &forced, looks: &looks, marks: &marks, of: String::new(), strings: &mut strings };
+                new_parts.insert(s.id, part.clone());
                 changes.insert(part, sheet(&bare_sheet(), s, None, book, &mut pen, None, false).into_bytes());
                 formulas_moved = true;
             }
+        }
+
+        // Charts and pictures
+        for s in book.sheets().iter().filter(|s| !s.is_other) {
+            let leaf = self.leaves.iter().find(|l| l.id == s.id);
+            let Some(part) = leaf.map(|l| l.part.clone()).or_else(|| new_parts.get(&s.id).cloned()) else { continue };
+            let mut desk = crate::drawn::Desk { book, changes: &mut changes, gone: &mut gone, package: &self.package, types: &mut types };
+            desk.sheet(&part, s, leaf.map_or(&[], |l| &l.was.drawings));
         }
 
         // Sheets that are no longer there
@@ -352,7 +362,6 @@ impl Excel {
                 "comments" | "threadedComment" => note(&r.to, &|x| shift.xml(sheet, x)),
                 "vmlDrawing" => note(&r.to, &|x| shift.anchors(sheet, x)),
                 "drawing" => {
-                    note(&r.to, &|x| shift.anchors(sheet, x));
                     for c in self.package.relations(&r.to).all.iter().filter(|r| !r.outside && r.kind.contains("chart")) {
                         // A chart names its sheets, so whose it is makes no difference.
                         note(&c.to, &|x| shift.xml(u32::MAX, x));
@@ -481,6 +490,16 @@ impl Excel {
         // As it came, with what stands between the elements, if there is nothing new.
         if parts.iter().map(|p| (p.0.as_str(), p.1.as_str())).eq(tops(&self.xml)) { self.xml.clone() } else { put_together(&self.xml, &parts) }
     }
+}
+
+/// A sheet with one element more, where it belongs.
+pub fn put_in(xml: &str, name: &str, says: &str) -> String {
+    let of = if is_named_apart(xml) { format!(" xmlns=\"{MAIN}\"") } else { String::new() };
+    let rank = |n: &str| ORDER.iter().position(|o| *o == n).unwrap_or(ORDER.len());
+    let mut parts: Vec<(String, String)> = tops(xml).into_iter().map(|(n, x)| (n.to_owned(), x.to_owned())).collect();
+    let at = parts.iter().position(|p| rank(&p.0) > rank(name)).unwrap_or(parts.len());
+    parts.insert(at, (name.to_owned(), format!("<{name}{of}{says}/>")));
+    put_together(xml, &parts)
 }
 
 /// A part with other pieces right inside its outermost element.

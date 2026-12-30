@@ -2,6 +2,7 @@
 
 mod around;
 mod book;
+mod chart;
 mod date;
 mod edit;
 mod format;
@@ -27,6 +28,8 @@ mod worry;
 
 pub use around::{Said, Sum};
 pub use book::{Book, Cell, Columns, Id, Kept, Name, Row, Sheet, Table, What, Worked, is_known, set_zone};
+pub use chart::{Drawing, Feed, Graph, Reach, Seen, Sketch, Source, Spot};
+pub use date::{date, serial};
 pub use edit::{Clip, Move, Way};
 pub use format::{Color, Format, Shown, general};
 pub use formula::{Expr, Formula, Named, Sign, Why, Wrong, read, sheet_name};

@@ -912,7 +912,7 @@ fn paint_over(c: &Cells, focused: bool, window: &mut Window) {
         if let Some((clip, _)) = c.clip.as_ref().filter(|(k, _)| k.sheet == c.sheet) {
             dashes(grown(c.spot(clip.area), 1.), light.accent, window);
         }
-        if c.typing.is_none() {
+        if c.typing.is_none() && c.figure().is_none() {
             let b = grown(c.spot(whole), 1.);
             frame(b, 2., if focused { light.accent } else { light.faint }, window);
             if c.others.is_empty() {
@@ -940,6 +940,7 @@ fn paint_over(c: &Cells, focused: bool, window: &mut Window) {
             clipped(out, window, |window| paint_words(c, &w, at, focused && c.typing.as_ref().is_some_and(|t| !t.in_line), window));
         }
     });
+    clipped(inner, window, |window| c.paint_held(window));
     // Where the frozen part ends
     let (rows, columns) = c.s().frozen;
     let (fw, fh) = c.frozen();
@@ -1026,13 +1027,26 @@ impl Element for Grid {
             let c = self.cells.read(cx);
             for (area, clip) in panes(c) {
                 if clip.size.width > px(0.) && clip.size.height > px(0.) {
-                    clipped(clip, window, |window| paint_pane(c, area, clip, window));
+                    clipped(clip, window, |window| {
+                        paint_pane(c, area, clip, window);
+                        c.paint_figures(area, clip, window);
+                    });
                 }
             }
             paint_over(c, focused, window);
             paint_heads(c, window);
         });
         self.hear(hitbox, window, cx);
+    }
+}
+
+fn gripped(grip: super::figure::Grip) -> CursorStyle {
+    match grip {
+        (0, 0) => CursorStyle::Arrow,
+        (_, 0) => CursorStyle::ResizeLeftRight,
+        (0, _) => CursorStyle::ResizeUpDown,
+        (a, b) if a == b => CursorStyle::ResizeUpLeftDownRight,
+        _ => CursorStyle::ResizeUpRightDownLeft,
     }
 }
 
@@ -1053,12 +1067,14 @@ impl Grid {
             Some(Hold::Corner) => CursorStyle::Crosshair,
             Some(Hold::Edge(..)) => CursorStyle::ClosedHand,
             Some(Hold::Letters) => CursorStyle::IBeam,
+            Some(Hold::Figure { grip, .. }) => gripped(grip),
             Some(_) => CursorStyle::Arrow,
             None => match border_at(c, x, y) {
                 _ if bar_at(c, x, y).is_some() => CursorStyle::Arrow,
                 Some((true, _)) => CursorStyle::ResizeUpDown,
                 Some((false, _)) => CursorStyle::ResizeLeftRight,
                 None if is_in_editor(c, p) => CursorStyle::IBeam,
+                None if x > c.side() && y > HEAD && c.figure_at(p).is_some() => gripped(c.figure_at(p).map_or((0, 0), |f| f.1)),
                 None if is_on_corner(c, p) => CursorStyle::Crosshair,
                 None if x > c.side() && y > HEAD && is_on_edge(c, p) => CursorStyle::OpenHand,
                 None => CursorStyle::Arrow,
@@ -1077,6 +1093,10 @@ impl Grid {
                 }
                 MouseButton::Right => {
                     window.focus(&c.focus, cx);
+                    if let Some((id, _)) = c.figure_at(e.position) {
+                        c.figure = Some(id);
+                        return cx.notify();
+                    }
                     let q = e.position - c.view.origin;
                     let at = c.at(e.position);
                     let (rows, columns) = (f32::from(q.x) < c.side(), f32::from(q.y) < HEAD);

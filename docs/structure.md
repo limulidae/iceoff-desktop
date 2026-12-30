@@ -13,7 +13,8 @@ Twelve crates, each knowing nothing of the ones below it in this list:
 | `crates/press` | How to hand a PDF to a printer: by CUPS on Mac and Linux, by drawing its pages on Windows. The one crate that may be unsafe, in one file, because Windows' printers can only be spoken to that way. |
 | `crates/office` | What the files of Word, Excel and PowerPoint have in common: a zip of XML whose pieces go back as they came. |
 | `crates/word` | Word files. What nobody touched goes back letter by letter; what iceoff cannot change is shown and stays in its place; tracked changes are wet ink. `cargo run -p iceoff-word --example round FILE…` opens files, changes every paragraph in five ways, and says what does not come back. |
-| `crates/excel` | Excel files. Rows nobody touched, charts, pictures and all that is not known here are copied from the file; what says where it belongs goes along when rows and columns do. `ICEOFF_SHEETS=FOLDER cargo test -p iceoff-excel -- --nocapture` tries every workbook in a folder. |
+| `crates/chart` | Charts: what is in one, and where each line, bar and word of it goes. It knows of no window and no page; whoever has something to draw on draws its shapes. |
+| `crates/excel` | Excel files. Rows nobody touched, charts and pictures nobody changed and all that is not known here are copied from the file; what says where it belongs goes along when rows and columns do. `ICEOFF_SHEETS=FOLDER cargo test -p iceoff-excel -- --nocapture` tries every workbook in a folder. |
 | `crates/settle` | How iceoff comes onto a computer, is kept new there, and leaves it again. What people download is iceoff itself, and there is one place for it. |
 | `crates/app` | The window. It measures letters, paints the sheet, and hears the keyboard and the mouse. |
 

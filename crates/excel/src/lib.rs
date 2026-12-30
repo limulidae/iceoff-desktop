@@ -3,6 +3,8 @@
 //! What a person changes is written into the file they opened: rows nobody touched, charts, pictures, notes and all that is not known here are
 //! copied from it to the letter.
 
+mod charts;
+mod drawn;
 mod looks;
 mod names;
 mod read;
@@ -227,6 +229,13 @@ impl Excel {
                     book.add_table(was.clone());
                     tables.push(TablePart { part: r.to.clone(), was });
                 }
+            }
+        }
+        for leaf in leaves.iter().filter(|l| !l.part.is_empty()) {
+            let Some(part) = package.relations(&leaf.part).all.iter().find(|r| r.kind.ends_with("/drawing")).map(|r| r.to.clone()) else { continue };
+            let all = charts::read(&package, &part, &looks.colours);
+            if let Some(s) = book.sheet_mut(leaf.id) {
+                s.drawings = all;
             }
         }
         read::note_foreign(&mut book);

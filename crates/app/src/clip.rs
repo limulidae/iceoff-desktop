@@ -59,3 +59,15 @@ pub fn points_of(file: &[u8]) -> Option<image::RgbaImage> {
     }
     Some(points.into_rgba8())
 }
+
+/// A picture as Office can show it, the way it is to be seen, and how large it is.
+pub fn for_office(file: &[u8]) -> Option<(Vec<u8>, (u32, u32))> {
+    use image::ImageFormat::{Gif, Jpeg, Png};
+    let size = size_of(file)?;
+    if matches!(image::guess_format(file), Ok(Gif | Jpeg | Png)) && is_upright(file) {
+        return Some((file.to_vec(), size));
+    }
+    let mut made = Cursor::new(vec![]);
+    points_of(file)?.write_to(&mut made, Png).ok()?;
+    Some((made.into_inner(), size))
+}

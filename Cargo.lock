@@ -2443,6 +2443,7 @@ dependencies = [
  "gpui_platform",
  "iceoff-ai",
  "iceoff-calc",
+ "iceoff-chart",
  "iceoff-doc",
  "iceoff-excel",
  "iceoff-pdf",
@@ -2475,8 +2476,13 @@ dependencies = [
 name = "iceoff-calc"
 version = "0.0.0"
 dependencies = [
+ "iceoff-chart",
  "serde",
 ]
+
+[[package]]
+name = "iceoff-chart"
+version = "0.0.0"
 
 [[package]]
 name = "iceoff-doc"
@@ -2494,6 +2500,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "iceoff-calc",
+ "iceoff-chart",
  "iceoff-office",
  "roxmltree",
 ]

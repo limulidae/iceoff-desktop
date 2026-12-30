@@ -161,6 +161,12 @@ impl Book {
                     }
                 }
             }
+            if place.is_none()
+                && let Some(d) =
+                    s.drawings.iter().find(|d| !old.drawings.contains(d)).or_else(|| old.drawings.iter().find(|d| !s.drawings.contains(d)))
+            {
+                place = Some((s.id, d.from.at.into()));
+            }
         }
         if same {
             all.into_iter().for_each(|id| self.tie(id));
@@ -370,6 +376,7 @@ impl Book {
             r.areas = r.areas.iter().filter_map(|a| m.area(*a)).collect();
         }
         s.rules.retain(|r| !r.areas.is_empty());
+        s.drawings.iter_mut().for_each(|d| m.drawing(d));
         let mut named: Vec<(At, Arc<str>)> = vec![];
         for t in self.now.tables.iter_mut().filter(|t| t.sheet == m.sheet) {
             if !m.rows {
@@ -467,6 +474,14 @@ impl Book {
                 let own = s.id;
                 Arc::make_mut(s).rules.iter_mut().for_each(|r| r.with(|f| new(f, own, None)));
             }
+            let (own, graph) = (s.id, |d: &crate::chart::Drawing| if let crate::chart::Sketch::Chart(g) = &d.what { Some(g.clone()) } else { None });
+            let other = |f: &Formula| new(f, own, None);
+            for i in 0..s.drawings.len() {
+                if let Some(mut g) = graph(&s.drawings[i]).filter(|g| g.is_other_by(&other)) {
+                    Arc::make_mut(&mut g).with(other);
+                    Arc::make_mut(s).drawings[i].what = crate::chart::Sketch::Chart(g);
+                }
+            }
             if rows.is_empty() {
                 continue;
             }
@@ -537,6 +552,18 @@ impl Book {
             new.filters.iter_mut().for_each(|f| f.only.clear());
         }
         new.filters.retain(|f| f.table.is_none());
+        // Its charts look at the new one's cells.
+        let (old, own) = (self.now.sheets[i].name.to_lowercase(), new.name.clone());
+        for d in &mut new.drawings {
+            d.nth = None;
+            if let crate::chart::Sketch::Chart(g) = &mut d.what {
+                let here = |n: &Named| n.sheet.as_ref().is_some_and(|s| s.to_lowercase() == old);
+                Arc::make_mut(g).with(|f| {
+                    let any = f.places.iter().any(|(_, n)| here(n));
+                    any.then(|| f.with(|n| Some(if here(n) { Named { sheet: Some(own.clone()), ..n.clone() } } else { n.clone() }))).flatten()
+                });
+            }
+        }
         self.next_id += 1;
         self.version += 1;
         let made = new.id;

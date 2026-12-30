@@ -20,6 +20,23 @@ pub struct Colours {
 const OFFICE: [u32; 12] =
     [0xff_ffff, 0, 0xe7_e6e6, 0x44_546a, 0x44_72c4, 0xed_7d31, 0xa5_a5a5, 0xff_c000, 0x5b_9bd5, 0x70_ad47, 0x05_63c1, 0x95_4f72];
 
+/// The six that are for charts, as Office has had them since 2007.
+pub const OFFICE_ACCENTS: [(usize, Ink); 24] = {
+    const ALL: [[u32; 6]; 4] = [
+        [0x44_72c4, 0xed_7d31, 0xa5_a5a5, 0xff_c000, 0x5b_9bd5, 0x70_ad47],
+        [0x5b_9bd5, 0xed_7d31, 0xa5_a5a5, 0xff_c000, 0x44_72c4, 0x70_ad47],
+        [0x4f_81bd, 0xc0_504d, 0x9b_bb59, 0x80_64a2, 0x4b_acc6, 0xf7_9646],
+        [0x15_6082, 0xe9_7132, 0x19_6b24, 0x0f_9ed5, 0xa0_2b93, 0x4e_a72e],
+    ];
+    let mut made = [(0, [0; 3]); 24];
+    let mut i = 0;
+    while i < 24 {
+        made[i] = (i % 6, ink(ALL[i / 6][i % 6]));
+        i += 1;
+    }
+    made
+};
+
 const NUMBERED: [u32; 56] = [
     0x00_0000, 0xff_ffff, 0xff_0000, 0x00_ff00, 0x00_00ff, 0xff_ff00, 0xff_00ff, 0x00_ffff, 0x80_0000, 0x00_8000, 0x00_0080, 0x80_8000, 0x80_0080,
     0x00_8080, 0xc0_c0c0, 0x80_8080, 0x99_99ff, 0x99_3366, 0xff_ffcc, 0xcc_ffff, 0x66_0066, 0xff_8080, 0x00_66cc, 0xcc_ccff, 0x00_0080, 0xff_00ff,
@@ -28,7 +45,7 @@ const NUMBERED: [u32; 56] = [
     0x99_3300, 0x99_3366, 0x33_3399, 0x33_3333,
 ];
 
-fn ink(n: u32) -> Ink {
+const fn ink(n: u32) -> Ink {
     [(n >> 16) as u8, (n >> 8) as u8, n as u8]
 }
 
@@ -38,7 +55,7 @@ fn hex(text: &str) -> Option<Ink> {
 }
 
 /// Lighter or darker by a part of what is left to white or black.
-fn tinted(c: Ink, tint: f64) -> Ink {
+pub fn tinted(c: Ink, tint: f64) -> Ink {
     if tint == 0. {
         return c;
     }
@@ -87,6 +104,15 @@ impl Colours {
         let own = styles.and_then(|s| child(s, "colors")).and_then(|c| child(c, "indexedColors"));
         let own: Vec<Ink> = own.map(|o| o.children().filter_map(|n| said(n, "rgb").and_then(hex)).collect()).unwrap_or_default();
         Self { numbered: if own.is_empty() { NUMBERED[..8].iter().chain(&NUMBERED).copied().map(ink).collect() } else { own }, theme: made }
+    }
+
+    pub fn hex(text: &str) -> Option<Ink> {
+        hex(text)
+    }
+
+    /// Light, dark, light and dark once more, and the six that are for charts.
+    pub fn theme(&self, i: usize) -> Option<Ink> {
+        self.theme.get(i).copied()
     }
 
     pub fn of(&self, n: Node) -> Option<Ink> {

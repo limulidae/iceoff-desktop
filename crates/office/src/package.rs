@@ -60,6 +60,17 @@ impl Package {
         let mut zip = ZipArchive::new(Cursor::new(&self.file[..]))?;
         let mut made = ZipWriter::new(Cursor::new(Vec::with_capacity(self.file.len())));
         let mut left = changes.clone();
+        // Some files say of each list of ties alone what it is, and of a new one nobody would know.
+        if changes.keys().any(|k| k.ends_with(".rels")) {
+            const TYPES: &str = "[Content_Types].xml";
+            let types = left.get(TYPES).map(|t| String::from_utf8_lossy(t).into_owned()).or_else(|| self.text(TYPES)).unwrap_or_default();
+            let knows = Document::parse(&types)
+                .is_ok_and(|d| d.root_element().children().any(|n| said(n, "Extension").is_some_and(|e| e.eq_ignore_ascii_case("rels"))));
+            if let Some(at) = types.find("<Types").and_then(|i| types[i..].find('>').map(|j| i + j + 1)).filter(|_| !knows) {
+                let new = "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>";
+                left.insert(TYPES.into(), format!("{}{new}{}", &types[..at], &types[at..]).into_bytes());
+            }
+        }
         let how = SimpleFileOptions::default().large_file(false);
         for i in 0..zip.len() {
             let entry = zip.by_index_raw(i)?;

@@ -2,6 +2,9 @@
 
 mod cells;
 mod clip;
+mod draw;
+mod drawer;
+mod figure;
 mod keep;
 mod mark;
 mod names;
@@ -45,6 +48,8 @@ enum Open {
     /// For cells, where the mouse was pressed.
     Cells,
     Document,
+    /// Charts to choose from.
+    Draw,
     Edges,
     Fill,
     Format,
@@ -94,6 +99,8 @@ pub struct Board {
     finding: Option<Entity<Field>>,
     sieve: Option<Sieve>,
     marker: Option<Marker>,
+    drawer: Option<drawer::Drawer>,
+    title: Option<drawer::Titled>,
     found: (Vec<Id>, usize),
     sorry: Option<SharedString>,
     saving: Option<Task<()>>,
@@ -170,6 +177,8 @@ impl Board {
                     }
                 }
                 Told::Mark(area) => d.marks(*area, window, cx),
+                Told::Draw(table) => d.draws(table, window, cx),
+                Told::Title(id) => d.titles(*id, window, cx),
                 Told::Sheet => {
                     d.open = None;
                     cx.notify();
@@ -191,6 +200,8 @@ impl Board {
             finding: None,
             sieve: None,
             marker: None,
+            drawer: None,
+            title: None,
             found: (vec![], 0),
             going: None,
             keep: Arc::new(Mutex::new(keep)),
@@ -331,6 +342,7 @@ impl Board {
             .chain(self.naming.iter().map(|n| &n.1))
             .chain(self.sieve.iter().map(|s| &s.field))
             .chain(self.marker.iter().map(|m| &m.field))
+            .chain(self.title.iter().map(|t| &t.field))
         {
             f.update(cx, |f, _| f.light = light);
         }
@@ -562,6 +574,7 @@ impl Board {
             (3, 11., gap()),
             (0, 32., self.tool("sum", format!("{}  {}", words::total(), keys("⌥⇧=", "Alt+=")), Cell::Sum, false, light, cx)),
             (1, 32., self.tool("table", words::dress().to_owned(), Cell::Dress, false, light, cx)),
+            (1, 32., self.tool("chart", words::charts().to_owned(), Cell::Draw, self.open.is_some_and(|o| o.0 == Open::Draw), light, cx)),
             (4, 32., self.tool("marker", words::mark_out().to_owned(), Cell::Mark, self.open.is_some_and(|o| o.0 == Open::Mark), light, cx)),
             (
                 4,
@@ -606,7 +619,7 @@ impl Board {
             - if newer.is_some() { 130. } else { 0. }
             - 60.
             - if cfg!(target_os = "macos") { 78. } else { 8. };
-        let named = (room - 689.).clamp(72., 230.);
+        let named = (room - 722.).clamp(72., 230.);
         let (tools, others) = self.sorted(room - named, light, cx);
         let does = |icon: &'static str, tip: &str, key: String, what: Do, can: bool| {
             let b = button(icon, format!("{tip}  {key}"), false, light).on_click(cx.listener(move |d, _, window, cx| d.act(&what, window, cx)));
@@ -1098,6 +1111,7 @@ impl Board {
             Open::Sheet(id) => self.sheet_menu(id, light, cx),
             Open::Sieve => self.sieve_card(light, cx)?,
             Open::Mark => self.mark_card(light, cx)?,
+            Open::Draw => self.draw_card(light, cx)?,
             Open::Document => self.documents(light, cx),
             Open::Ink => self.colours(false, light, cx),
             Open::Fill => self.colours(true, light, cx),
@@ -1221,7 +1235,7 @@ impl Board {
     fn room_now(&self) -> f32 {
         let wide = self.place.map_or(1240., |p| f32::from(p.get_bounds().size.width));
         let room = wide - 5. * 33. - if cfg!(target_os = "macos") { 10. } else { 140. } - 60. - if cfg!(target_os = "macos") { 78. } else { 8. };
-        room - (room - 689.).clamp(72., 230.)
+        room - (room - 722.).clamp(72., 230.)
     }
 
     fn documents(&self, light: Light, cx: &mut Context<Self>) -> Div {
@@ -1768,7 +1782,8 @@ impl Board {
             all.extend(f.only.iter().map(|o| (f.area, At::new(f.area.from.row, o.0), true)));
         }
         let (x, y) = c.inside(c.mouse);
-        let over = (x >= 0. && y >= 0. && c.view.contains(&c.mouse) && c.hold.is_none() && c.typing.is_none()).then(|| c.at(c.mouse));
+        let over = (x >= 0. && y >= 0. && c.view.contains(&c.mouse) && c.hold.is_none() && c.typing.is_none() && c.figure_at(c.mouse).is_none())
+            .then(|| c.at(c.mouse));
         let mine = self.sieve.as_ref().filter(|_| self.open.is_some_and(|o| o.0 == Open::Sieve)).map(|s| At::new(s.table.from.row, s.column));
         for at in over.into_iter().chain(mine) {
             // Most cells are no headings, and most of those are not under the mouse.
@@ -1888,7 +1903,7 @@ impl Board {
     /// What is likely wrong with the cell that is chosen, and the way to put it right.
     fn worry(&self, light: Light, cx: &mut Context<Self>) -> Option<AnyElement> {
         let c = self.cells.read(cx);
-        if c.typing.is_some() || c.hold.is_some() || !c.chosen().is_one() || self.open.is_some() {
+        if c.typing.is_some() || c.hold.is_some() || !c.chosen().is_one() || self.open.is_some() || c.figure().is_some() {
             return None;
         }
         let id = c.here();
@@ -1969,6 +1984,8 @@ impl Render for Board {
         let finder = self.finder(light, cx);
         let heads = self.heads(light, cx);
         let worry = self.worry(light, cx);
+        let figure = self.figure_bar(light, cx);
+        let title = self.title_field(light, cx);
         let still = renew::the(cx).read(cx).is_still();
         window.set_window_edited(self.unsaved);
         let inner = div()
@@ -1983,7 +2000,18 @@ impl Render for Board {
             .text_color(light.ink)
             .child(bar)
             .child(line)
-            .child(div().flex_1().min_h_0().w_full().relative().child(self.cells.clone()).children(heads).children(finder))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .relative()
+                    .child(self.cells.clone())
+                    .children(heads)
+                    .children(figure)
+                    .children(title)
+                    .children(finder),
+            )
             .child(foot)
             .on_action(cx.listener(Self::asked))
             .on_action(cx.listener(Self::show_file))

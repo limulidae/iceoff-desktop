@@ -1,6 +1,7 @@
 use std::io::Read;
 
-use iceoff_calc::{At, Move, Value, at};
+use iceoff_calc::{At, Drawing, Move, Reach, Sketch, Value, at};
+use iceoff_chart::{Kind, Stack};
 
 use super::*;
 
@@ -64,6 +65,90 @@ fn all(folder: &std::path::Path, into: &mut Vec<std::path::PathBuf>) {
             into.push(e.path());
         }
     }
+}
+
+/// A small picture, as a file.
+fn dot() -> std::sync::Arc<Vec<u8>> {
+    let hex = "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63fcffff3f030005fe02fea72d1c800000000049454e44ae426082";
+    (0..hex.len() / 2).map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap()).collect::<Vec<u8>>().into()
+}
+
+/// Everything that a person can do with charts and pictures, done in one workbook.
+fn draw_about(b: &mut Book, first: u32) {
+    let ids: Vec<u32> = b.sheets().iter().filter(|s| !s.is_other).map(|s| s.id).collect();
+    for id in ids {
+        let s = b.sheet_mut(id).unwrap();
+        let n = s.drawings.len();
+        for (i, d) in s.drawings.iter_mut().enumerate() {
+            if i % 3 == 0 {
+                d.from.at.row += 1;
+                d.from.by = (3., 5.);
+            }
+            if let Sketch::Chart(g) = &mut d.what
+                && i % 2 == 0
+            {
+                let g = std::sync::Arc::make_mut(g);
+                (g.title, g.chart.title) = (vec![], Some("新的 <標題> & 更多".into()));
+            }
+        }
+        if n > 2 {
+            s.drawings.pop();
+        }
+        if id == first {
+            let name = iceoff_calc::sheet_name(&s.name);
+            let place = |a: &str| vec![iceoff_calc::read(&format!("{name}!{a}")).unwrap()];
+            for (k, kind) in [Kind::Bars, Kind::Line, Kind::Area, Kind::Pie, Kind::Dots, Kind::Web].into_iter().enumerate() {
+                let one = |n: &str| iceoff_chart::Series { dots: true, kind, name: n.into(), ..Default::default() };
+                let feed = |c: &str| iceoff_calc::Feed {
+                    along: place("$A$3:$A$9"),
+                    labels: place("$A$3:$A$9"),
+                    name: place(&format!("${c}$2")),
+                    values: place(&format!("${c}$3:${c}$9")),
+                };
+                let is_pie = kind == Kind::Pie;
+                let chart = iceoff_chart::Chart {
+                    legend: true,
+                    lies: k == 0,
+                    names: (Some("橫".into()), Some("直".into())),
+                    series: if is_pie { vec![one("一")] } else { vec![one("一"), one("二")] },
+                    stack: if kind == Kind::Area { Stack::Up } else { Stack::Beside },
+                    title: Some("自己做的".into()),
+                    values: k == 0,
+                    ..Default::default()
+                };
+                let feeds = if is_pie { vec![feed("B")] } else { vec![feed("B"), feed("C")] };
+                let what = Sketch::Chart(iceoff_calc::Graph { chart, feeds, ..Default::default() }.into());
+                let from = iceoff_calc::Spot { at: At::new(3, 5 + k as u32), by: (4., 0.) };
+                s.drawings.push(Drawing { from, id: 1000 + k as u32, nth: None, to: Reach::Size(400., 240.), what });
+            }
+            let from = iceoff_calc::Spot { at: At::new(20, 2), by: (0., 2.) };
+            s.drawings.push(Drawing { from, id: 2000, nth: None, to: Reach::Size(50., 40.), what: Sketch::Picture(dot()) });
+        }
+    }
+}
+
+/// What of the charts and pictures on a sheet did not come back.
+fn other_drawings(a: &Sheet, b: &Sheet) -> Option<String> {
+    if a.drawings.len() != b.drawings.len() {
+        return Some(format!("{} things lay on it, now {}", a.drawings.len(), b.drawings.len()));
+    }
+    a.drawings.iter().zip(&b.drawings).find_map(|(x, y)| {
+        let near = |a: iceoff_calc::Spot, b: iceoff_calc::Spot| a.at == b.at && (a.by.0 - b.by.0).abs() < 0.01 && (a.by.1 - b.by.1).abs() < 0.01;
+        let same = match (&x.what, &y.what) {
+            (Sketch::Chart(g), Sketch::Chart(h)) => {
+                let series = |g: &iceoff_calc::Graph| g.chart.series.iter().map(|s| (s.kind, s.second)).collect::<Vec<_>>();
+                let feeds = |g: &iceoff_calc::Graph| {
+                    let text = |s: &iceoff_calc::Source| s.iter().map(|f| f.text.to_string()).collect::<Vec<_>>();
+                    g.feeds.iter().map(|f| [text(&f.name), text(&f.values)]).collect::<Vec<_>>()
+                };
+                let mut all = [series(g), series(h)];
+                all.iter_mut().for_each(|s| s.sort_by_key(|s| (s.0 as u8, s.1)));
+                all[0] == all[1] && (feeds(g) == feeds(h) || series(g) != series(h)) && (g.chart.lies, g.chart.stack) == (h.chart.lies, h.chart.stack)
+            }
+            (a, b) => a == b,
+        };
+        (!same || !near(x.from, y.from)).then(|| format!("{x:?}\n   has become {y:?}"))
+    })
 }
 
 /// Files that others made, if a folder with some is told: each opened, written as it is, changed, and opened again.
@@ -136,6 +221,7 @@ fn files_of_others_come_back_as_they_were() {
                 let only = iceoff_calc::Only::Like { all: true, tests: vec!["<>".into()] };
                 b.step(|b| b.filter(s, a, a.from.column, Some(only)));
             }
+            draw_about(&mut b, s);
             let new = excel.save(&b).unwrap();
             if let Some(out) = &out {
                 std::fs::write(out.join("before").join(format!("{i:04}-{name}")), excel.file()).unwrap();
@@ -162,6 +248,9 @@ fn files_of_others_come_back_as_they_were() {
                             bad += 1;
                         } else if x.rules.iter().map(|r| (&r.areas, &r.when)).ne(y.rules.iter().map(|r| (&r.areas, &r.when))) {
                             println!("{name} {}: {:?}\n   has become {:?}", x.name, x.rules, y.rules);
+                            bad += 1;
+                        } else if let Some(other) = other_drawings(x, y) {
+                            println!("{name} {}: {other}", x.name);
                             bad += 1;
                         } else if x.filters != y.filters {
                             println!("{name} {}: {:?} has become {:?}", x.name, x.filters, y.filters);

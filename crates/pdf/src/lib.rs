@@ -49,6 +49,15 @@ pub struct Sign {
     pub says: Range<usize>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Step {
+    Go(f32, f32),
+    Line(f32, f32),
+    /// Both places it leans to, and where it ends.
+    Curve([f32; 6]),
+    Close,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Mark {
     Area {
@@ -61,6 +70,12 @@ pub enum Mark {
     Line {
         points: Vec<(f32, f32)>,
         wide: f32,
+        ink: Ink,
+    },
+    /// Any shape: filled, or a line so wide.
+    Shape {
+        steps: Vec<Step>,
+        wide: Option<f32>,
         ink: Ink,
     },
     /// Signs of one typeface that stand on one line, up to `end`.
@@ -183,6 +198,11 @@ fn outline(a: Area, round: f32) -> Option<Path> {
     p.finish()
 }
 
+fn paint_with(s: &mut Surface, wide: Option<f32>, ink: Ink) {
+    s.set_fill(wide.is_none().then(|| fill(ink)));
+    s.set_stroke(wide.map(|w| stroke(ink, w)));
+}
+
 fn draw(mark: &Mark, faces: &[Font], pictures: &[Option<Image>], s: &mut Surface) {
     match mark {
         Mark::Area { area, round, fill: inside, edge } => {
@@ -209,6 +229,21 @@ fn draw(mark: &Mark, faces: &[Font], pictures: &[Option<Image>], s: &mut Surface
             if let Some(path) = p.finish() {
                 s.set_fill(None);
                 s.set_stroke(Some(stroke(*ink, *wide)));
+                s.draw_path(&path);
+            }
+        }
+        Mark::Shape { steps, wide, ink } => {
+            let mut p = PathBuilder::new();
+            for s in steps {
+                match *s {
+                    Step::Go(x, y) => p.move_to(x, y),
+                    Step::Line(x, y) => p.line_to(x, y),
+                    Step::Curve([a, b, c, d, e, f]) => p.cubic_to(a, b, c, d, e, f),
+                    Step::Close => p.close(),
+                }
+            }
+            if let Some(path) = p.finish() {
+                paint_with(s, *wide, *ink);
                 s.draw_path(&path);
             }
         }

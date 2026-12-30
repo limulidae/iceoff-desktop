@@ -69,6 +69,8 @@ pub enum Cell {
     Sieve,
     /// Asks what is to be marked.
     Mark,
+    /// Offers charts.
+    Draw,
     /// Only rows with what is in this cell, or all of them again.
     Alike,
     Every,
@@ -100,6 +102,10 @@ pub enum Told {
     Sieve(Area, u32),
     /// What in these cells is to be marked.
     Mark(Area),
+    /// Which charts could be made of a table.
+    Draw(super::draw::Table),
+    /// The title of a chart is to be typed.
+    Title(u32),
     /// The name of a sheet, or which one is shown, is another.
     Sheet,
 }
@@ -124,10 +130,22 @@ pub enum Hold {
     /// Cells for the formula that is being typed.
     Pick,
     Letters,
+    /// A chart or a picture, by which corner, where the mouse took it and where it was.
+    Figure {
+        grip: super::figure::Grip,
+        from: (f64, f64),
+        was: [f64; 4],
+    },
     Bar {
         rows: bool,
         off: f32,
     },
+}
+
+/// What is written into a cell for a chart, with the number of its style.
+enum Note {
+    Text(String, u32),
+    Formula(String, u32),
 }
 
 type Worries = HashMap<Id, Option<Rc<Worry>>>;
@@ -180,6 +198,13 @@ pub struct Cells {
     summed: RefCell<Option<Summed>>,
     /// Those a person has looked at and left as they are.
     pub fine: HashSet<Id>,
+    /// The chart or picture that is chosen.
+    pub figure: Option<u32>,
+    /// Where it is while the mouse has it.
+    pub moving: Option<(u32, [f64; 4])>,
+    pub figures: RefCell<super::figure::Figures>,
+    /// One that was copied, and the words that lie on the clipboard for it.
+    figure_clip: Option<(iceoff_calc::Drawing, String)>,
 }
 
 impl EventEmitter<Told> for Cells {}
@@ -223,7 +248,11 @@ impl Cells {
             typing: None,
             view: Bounds::default(),
             worries: RefCell::default(),
+            figure: None,
+            figure_clip: None,
+            figures: RefCell::default(),
             fine: HashSet::new(),
+            moving: None,
             used: std::cell::Cell::default(),
             said: RefCell::default(),
             summed: RefCell::default(),
@@ -405,6 +434,11 @@ impl Cells {
         let (fw, fh) = self.frozen();
         let x = p.left((used.column.max(self.head.column).min(COLUMNS - 3) + 3).min(COLUMNS)) + 80.;
         let y = p.top((used.row.max(self.head.row).min(ROWS - 12) + 12).min(ROWS)) + 40.;
+        // What lies over the cells is to be reached too.
+        let (mut x, mut y) = (x, y);
+        for r in self.s().drawings.iter().map(|d| self.rect(d)) {
+            (x, y) = (x.max(r[0] + r[2] + 60.), y.max(r[1] + r[3] + 60.));
+        }
         ((x - fw - (w - fw)).max(0.), (y - fh - (h - fh)).max(0.))
     }
 
@@ -869,6 +903,18 @@ impl Cells {
         if self.typing.is_some() {
             return self.act_in_words(what, window, cx);
         }
+        if self.figure().is_some() {
+            match what {
+                Do::Erase { .. } => return self.remove_figure(cx),
+                Do::Leave => {
+                    self.figure = None;
+                    return cx.notify();
+                }
+                Do::Undo | Do::Redo | Do::Zoom(_) | Do::Paste | Do::PasteWords => {}
+                Do::Copy | Do::Cut => return self.copy_figure(*what == Do::Cut, cx),
+                _ => self.figure = None,
+            }
+        }
         let (sheet, areas) = (self.sheet, self.all_chosen());
         match *what {
             Do::Enter => {
@@ -1188,6 +1234,10 @@ impl Cells {
             Cell::Mark => match self.to_mark() {
                 Some(a) => cx.emit(Told::Mark(a)),
                 None => cx.emit(Told::Say(say::no_table().to_owned())),
+            },
+            Cell::Draw => match self.to_draw() {
+                Some(t) => cx.emit(Told::Draw(t)),
+                None => cx.emit(Told::Say(say::no_chart().to_owned())),
             },
             Cell::Alike => {
                 let at = self.anchor;
@@ -1510,6 +1560,251 @@ impl Cells {
         Some(Area { from: At::new(t.from.row + 1, a.from.column), to: At::new(t.to.row, a.from.column) })
     }
 
+    /// The table a chart would be of: what is chosen, with the names beside and above it, or the table one is in.
+    fn to_draw(&self) -> Option<super::draw::Table> {
+        let (a, used, sheet) = (self.chosen(), self.used()?, self.sheet);
+        let read = |area: Area, head: bool, some: Option<(u32, u32)>| {
+            super::draw::read(&self.book, sheet, area, head, some).filter(|t| !t.numbers.is_empty())
+        };
+        let table = self.table_at(a.from).or_else(|| self.table_at(At::new(a.from.row, a.to.column)));
+        let some = |a: Area| (a.columns() < COLUMNS).then_some((a.from.column, a.to.column));
+        if let Some(t) = table {
+            let is_part = a.rows() > 1 && a.from.row > t.from.row && a.to.row <= t.to.row && a.rows() < t.rows() - 1;
+            if a.rows() == 1 && a.columns() == 1 || !is_part {
+                return read(t, true, some(a).filter(|_| a.rows() > 1));
+            }
+            // Only some of its rows
+            let mut made = read(t, true, some(a))?;
+            made.rows = (a.from.row, a.to.row);
+            return Some(made);
+        }
+        let area = if a.is_one() { self.s().block(a.from) } else { a.within(&used)? };
+        let head = self.s().heading_row(area);
+        read(Area { from: At::new(head.unwrap_or(area.from.row), area.from.column), to: area.to }, head.is_some(), None)
+    }
+
+    /// Makes a chart, and the sums it needs, beside its table.
+    pub fn draw(&mut self, t: &super::draw::Table, offer: &super::draw::Offer, cx: &mut Context<Self>) {
+        const SIZE: (f64, f64) = (480., 290.);
+        let (sheet, plan) = (t.sheet, self.plan());
+        let mut top = t.head.unwrap_or(t.rows.0);
+        let table = self.s().block(At::new(t.rows.0, t.label.or(t.numbers.first().copied()).unwrap_or(0)));
+        let mut graph = offer.graph.clone();
+        let mut column = table.to.column + 1;
+        let mut cells: Vec<(At, Note)> = vec![];
+        // Beside rows that a filter hides nothing could be seen. Under the table there are none.
+        let hides = (t.rows.0..=t.rows.1).any(|r| plan.high(r) == 0.);
+        if hides && offer.sums.is_some() {
+            (top, column) = (table.to.row + 2, table.from.column);
+        }
+        if let Some(s) = &offer.sums {
+            // The first place to the right that is free for a small table
+            let long = s.each.len() as u32;
+            let free = |c: u32| {
+                let a = Area { from: At::new(top, c.saturating_sub(1)), to: At::new(top + long + 1, c + 2) };
+                let (x, y, w, h) = plan.area(a);
+                super::figure::is_free(&self.book, sheet, &plan, [x + 1., y, w, h])
+            };
+            let from = if hides { table.from.column } else { table.to.column + 2 };
+            let c = (from..from + 60).find(|c| free(*c)).unwrap_or(from);
+            let place = |c: u32| format!("${0}${1}:${0}${2}", iceoff_calc::letters(c), s.rows.0 + 1, s.rows.1 + 1);
+            let style = |c: u32, r: u32| self.s().style_at(At::new(r, c));
+            let head = t.head.unwrap_or(t.rows.0);
+            cells.push((At::new(top, c), Note::Text(s.heads.0.clone(), style(s.by, head))));
+            cells.push((At::new(top, c + 1), Note::Text(s.heads.1.clone(), style(s.of.unwrap_or(s.by), head))));
+            for (i, (name, span)) in s.each.iter().enumerate() {
+                let r = top + 1 + i as u32;
+                let day = |d: f64| {
+                    let (y, m, d) = iceoff_calc::date(d as i64);
+                    format!("DATE({y},{m},{d})")
+                };
+                let by = place(s.by);
+                let formula = match (span, s.of) {
+                    (Some((a, b)), Some(of)) => format!("=SUMIFS({},{by},\">=\"&{},{by},\"<\"&{})", place(of), day(*a), day(*b)),
+                    (Some((a, b)), None) => format!("=COUNTIFS({by},\">=\"&{},{by},\"<\"&{})", day(*a), day(*b)),
+                    (None, Some(of)) => format!("=SUMIF({by},{}{},{})", iceoff_calc::letters(c), r + 1, place(of)),
+                    (None, None) => format!("=COUNTIF({by},{}{})", iceoff_calc::letters(c), r + 1),
+                };
+                cells.push((At::new(r, c), Note::Text(name.clone(), if span.is_some() { 0 } else { style(s.by, s.rows.0) })));
+                cells.push((At::new(r, c + 1), Note::Formula(formula, s.of.map_or(0, |of| style(of, s.rows.0)))));
+            }
+            let name = iceoff_calc::sheet_name(&self.s().name);
+            let own = |c: u32, from: u32, to: u32| {
+                let c = iceoff_calc::letters(c);
+                let text = if from == to { format!("{name}!${c}${}", from + 1) } else { format!("{name}!${c}${}:${c}${}", from + 1, to + 1) };
+                iceoff_calc::read(&text).map(|f| vec![f]).unwrap_or_default()
+            };
+            graph.feeds = vec![iceoff_calc::Feed {
+                labels: own(c, top + 1, top + long),
+                name: own(c + 1, top, top),
+                values: own(c + 1, top + 1, top + long),
+                ..Default::default()
+            }];
+            column = c + 2;
+        }
+        // Beside it, or under what already lies there
+        let mut y = plan.top(if self.s().frozen.0 > top { self.s().frozen.0 } else { top }) + 8.;
+        let mut x = plan.left(column) + 26.;
+        for _ in 0..24 {
+            let r = [x - 8., y, SIZE.0 + 16., SIZE.1 + 8.];
+            if super::figure::is_free(&self.book, sheet, &plan, r) {
+                break;
+            }
+            // Under the others as long as nothing is in the cells there, and else further to the right.
+            let below = self
+                .s()
+                .drawings
+                .iter()
+                .map(|d| self.rect(d))
+                .filter(|d| d[0] < x + SIZE.0 && d[0] + d[2] > x && d[1] < y + SIZE.1 && d[1] + d[3] > y);
+            match below.map(|d| d[1] + d[3]).reduce(f64::max) {
+                Some(b) => y = b + 18.,
+                None => x += 80.,
+            }
+        }
+        let id = self.s().drawings.iter().map(|d| d.id).max().unwrap_or(0) + 1;
+        let drawing = iceoff_calc::Drawing {
+            from: super::figure::spot_of(&plan, x, y),
+            id,
+            nth: None,
+            to: iceoff_calc::Reach::Size(SIZE.0 as f32, SIZE.1 as f32),
+            what: iceoff_calc::Sketch::Chart(graph.into()),
+        };
+        let new: Vec<At> = cells.iter().map(|c| c.0).collect();
+        let is_month = offer.sums.as_ref().is_some_and(|s| s.each.iter().any(|e| e.1.is_some()));
+        self.change(cx, |b| {
+            let mut changed = vec![];
+            for (i, (at, c)) in cells.into_iter().enumerate() {
+                match c {
+                    // Over months, which are words, a heading stands where those of words do.
+                    Note::Text(text, style) if i == 0 && is_month => {
+                        let style = Style { across: Across::ByKind, ..b.style_of(style).clone() };
+                        let style = b.style(style);
+                        b.set((sheet, at), iceoff_calc::Cell { style, value: Value::Text(text.into()), what: What::Plain });
+                    }
+                    Note::Text(text, style) => b.set((sheet, at), iceoff_calc::Cell { style, value: Value::Text(text.into()), what: What::Plain }),
+                    Note::Formula(text, style) => {
+                        b.set((sheet, at), iceoff_calc::Cell { style, ..Default::default() });
+                        b.put((sheet, at), &text);
+                    }
+                }
+                changed.push((sheet, at));
+            }
+            if let Some(s) = b.sheet_mut(sheet) {
+                s.drawings.push(drawing);
+            }
+            changed
+        });
+        for at in new {
+            self.fit((sheet, at));
+        }
+        self.figure = Some(id);
+        // It comes into sight, as far as there is room.
+        let (rw, rh) = self.room();
+        let (sx, sy) = self.scroll();
+        let (fw, fh) = self.frozen();
+        let to = |from: f64, long: f64, at: f64, room: f64, stays: f64| {
+            if from + long + 24. > at + room { (from + long + 24. - room).min(from - stays - 24.).max(at) } else { at.min((from - stays).max(0.)) }
+        };
+        self.scroll_to(to(x, SIZE.0, sx, rw, fw), to(y, SIZE.1, sy, rh, fh));
+    }
+
+    /// Takes a chart or a picture along. Elsewhere, a chart is the table it is of.
+    fn copy_figure(&mut self, cut: bool, cx: &mut Context<Self>) {
+        use iceoff_calc::Sketch;
+        let Some(d) = self.figure().cloned() else { return };
+        let mut text = String::new();
+        let mut item = None;
+        match &d.what {
+            Sketch::Chart(g) => {
+                let c = self.book.seen(self.sheet, g).chart;
+                let names: Vec<&str> = c.series.iter().map(|s| &s.name[..]).collect();
+                text = format!("\t{}\n", names.join("\t"));
+                for (i, l) in c.labels.iter().enumerate() {
+                    let values = c.series.iter().map(|s| s.values.get(i).copied().flatten().map_or(String::new(), |v| iceoff_calc::general(v, 15)));
+                    text += &format!("{l}\t{}\n", values.collect::<Vec<_>>().join("\t"));
+                }
+            }
+            Sketch::Picture(file) => {
+                let format = match file.get(..2) {
+                    Some([0xff, 0xd8]) => gpui::ImageFormat::Jpeg,
+                    Some(b"GI") => gpui::ImageFormat::Gif,
+                    Some(b"BM") => gpui::ImageFormat::Bmp,
+                    _ => gpui::ImageFormat::Png,
+                };
+                item = Some(ClipboardItem::new_image(&gpui::Image::from_bytes(format, file.to_vec())));
+            }
+            Sketch::Other(_) => return,
+        }
+        cx.write_to_clipboard(item.unwrap_or_else(|| ClipboardItem::new_string(text.clone())));
+        self.figure_clip = Some((d, text));
+        self.clip = None;
+        if cut {
+            self.remove_figure(cx);
+        }
+        cx.notify();
+    }
+
+    fn paste_figure(&mut self, d: iceoff_calc::Drawing, cx: &mut Context<Self>) {
+        let (sheet, plan) = (self.sheet, self.plan());
+        let id = self.s().drawings.iter().map(|d| d.id).max().unwrap_or(0) + 1;
+        let [mut x, mut y, w, h] = super::figure::rect(&self.book, sheet, &plan, &d);
+        // Over one that is chosen or was there it would not be seen.
+        while self.s().drawings.iter().any(|o| {
+            let r = self.rect(o);
+            (r[0] - x).abs() < 4. && (r[1] - y).abs() < 4.
+        }) {
+            (x, y) = (x + 24., y + 24.);
+        }
+        let new = iceoff_calc::Drawing {
+            from: super::figure::spot_of(&plan, x, y),
+            id,
+            nth: None,
+            to: iceoff_calc::Reach::Size(w as f32, h as f32),
+            what: d.what,
+        };
+        self.change(cx, |b| {
+            if let Some(s) = b.sheet_mut(sheet) {
+                s.drawings.push(new);
+            }
+            vec![]
+        });
+        self.figure = Some(id);
+        cx.notify();
+    }
+
+    /// Puts a picture where the cell is that is chosen.
+    pub fn put_picture(&mut self, file: &[u8], cx: &mut Context<Self>) {
+        let Some((file, (w, h))) = crate::clip::for_office(file) else {
+            return cx.emit(Told::Say(say::not_a_picture().to_owned()));
+        };
+        let less = (480. / w as f32).min(360. / h as f32).min(1.);
+        let a = self.chosen().from;
+        self.paste_figure(
+            iceoff_calc::Drawing {
+                from: iceoff_calc::Spot { at: a, by: (0., 0.) },
+                id: 0,
+                nth: None,
+                to: iceoff_calc::Reach::Size(w as f32 * less, h as f32 * less),
+                what: iceoff_calc::Sketch::Picture(Arc::new(file)),
+            },
+            cx,
+        );
+    }
+
+    /// Changes the chart that is chosen.
+    pub fn redraw(&mut self, cx: &mut Context<Self>, does: impl FnOnce(&mut iceoff_calc::Graph)) {
+        let (sheet, Some(id)) = (self.sheet, self.figure) else { return };
+        self.change(cx, |b| {
+            if let Some(d) = b.sheet_mut(sheet).and_then(|s| s.drawings.iter_mut().find(|d| d.id == id))
+                && let iceoff_calc::Sketch::Chart(g) = &mut d.what
+            {
+                does(Arc::make_mut(g));
+            }
+            vec![]
+        });
+    }
+
     /// The rules that are for all of an area.
     pub fn marks(&self, area: Area) -> Vec<Rule> {
         self.s().rules.iter().filter(|r| r.areas.iter().any(|a| a.within(&area) == Some(area))).cloned().collect()
@@ -1765,7 +2060,23 @@ impl Cells {
     }
 
     pub fn paste(&mut self, values: bool, cx: &mut Context<Self>) {
-        let there = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
+        let item = cx.read_from_clipboard();
+        let there = item.as_ref().and_then(|c| c.text()).unwrap_or_default();
+        let picture =
+            item.iter().flat_map(|i| i.entries()).find_map(|e| if let gpui::ClipboardEntry::Image(i) = e { Some(i.bytes.clone()) } else { None });
+        if let Some((d, text)) = &self.figure_clip {
+            let same = match &d.what {
+                iceoff_calc::Sketch::Picture(p) => picture.as_ref() == Some(p),
+                _ => there == *text,
+            };
+            if same {
+                return self.paste_figure(d.clone(), cx);
+            }
+        }
+        if let Some(p) = picture.filter(|_| there.is_empty()) {
+            return self.put_picture(&p, cx);
+        }
+        self.figure = None;
         let (sheet, to) = (self.sheet, self.chosen());
         let same = |a: &str, b: &str| a.replace("\r\n", "\n").trim_end_matches('\n') == b.trim_end_matches('\n');
         if let Some((clip, _)) = self.clip.clone().filter(|(_, t)| same(&there, t)) {
@@ -1900,6 +2211,21 @@ impl Cells {
             self.hold = Some(Hold::Size { from: if rows { y } else { x }, rows, was, which });
             return;
         }
+        if let Some((id, grip)) = self.figure_at(p).filter(|_| !picks && x >= side && y >= head) {
+            if self.typing.is_some() && !self.enter(cx) {
+                return;
+            }
+            if count == 2 && self.figure == Some(id) && matches!(self.figure().map(|d| &d.what), Some(iceoff_calc::Sketch::Chart(_))) {
+                self.hold = None;
+                return cx.emit(Told::Title(id));
+            }
+            self.figure = Some(id);
+            if let Some(was) = self.figure().map(|d| self.rect(d)) {
+                self.hold = Some(Hold::Figure { from: self.inside(p), grip, was });
+            }
+            return cx.notify();
+        }
+        self.figure = None;
         let at = self.at(p);
         if x < side || y < head {
             let (rows, columns) = (x < side, y < head);
@@ -1982,6 +2308,16 @@ impl Cells {
                 let to = super::paint::scroll_of(self, rows, if rows { y } else { x } - off);
                 let (sx, sy) = self.scroll();
                 if rows { self.scroll_to(sx, to) } else { self.scroll_to(to, sy) }
+            }
+            Some(Hold::Figure { grip, from, was }) => {
+                let to = self.inside(p);
+                let by = (to.0 - from.0, to.1 - from.1);
+                let is_picture = self.figure().is_some_and(|d| matches!(d.what, iceoff_calc::Sketch::Picture(_)));
+                // A hand that trembles while it presses moves nothing.
+                if self.moving.is_some() || by.0.abs() + by.1.abs() > 4. {
+                    self.moving = self.figure.map(|id| (id, self.pulled(grip, was, by, is_picture)));
+                }
+                self.keep_scrolling(window, cx);
             }
             Some(Hold::Size { rows, which, from, was }) => {
                 let new = (was + (if rows { y } else { x } - from) / self.zoom).max(0.);
@@ -2128,9 +2464,41 @@ impl Cells {
             }
             (Some(Hold::Edge(at, _)), None) => self.choose(at, false, cx),
             (Some(Hold::Size { .. }), _) => cx.emit(Told::Changed),
+            (Some(Hold::Figure { grip, .. }), _) => {
+                if let Some((id, r)) = self.moving.take() {
+                    self.place_figure(id, r, grip != (0, 0), cx);
+                }
+            }
             _ => {}
         }
         cx.notify();
+    }
+
+    /// Puts a chart or a picture somewhere else.
+    pub fn place_figure(&mut self, id: u32, [x, y, w, h]: [f64; 4], is_new_size: bool, cx: &mut Context<Self>) {
+        let (sheet, plan) = (self.sheet, self.plan());
+        self.change(cx, |b| {
+            let was = b.sheet(sheet).and_then(|s| s.drawings.iter().find(|d| d.id == id)).map(|d| super::figure::rect(b, sheet, &plan, d));
+            if let Some(d) = b.sheet_mut(sheet).and_then(|s| s.drawings.iter_mut().find(|d| d.id == id)) {
+                d.from = super::figure::spot_of(&plan, x, y);
+                let (w, h) = if is_new_size { (w, h) } else { was.map_or((w, h), |r| (r[2], r[3])) };
+                d.to = match d.to {
+                    iceoff_calc::Reach::Spot(_) => iceoff_calc::Reach::Spot(super::figure::spot_of(&plan, x + w, y + h)),
+                    iceoff_calc::Reach::Size(..) => iceoff_calc::Reach::Size(w as f32, h as f32),
+                };
+            }
+            vec![]
+        });
+    }
+
+    pub fn remove_figure(&mut self, cx: &mut Context<Self>) {
+        let (sheet, Some(id)) = (self.sheet, self.figure.take()) else { return };
+        self.change(cx, |b| {
+            if let Some(s) = b.sheet_mut(sheet) {
+                s.drawings.retain(|d| d.id != id);
+            }
+            vec![]
+        });
     }
 
     /// A double press on the corner: down as far as the column beside goes.

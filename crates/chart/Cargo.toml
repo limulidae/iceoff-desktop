@@ -1,0 +1,11 @@
+[package]
+name = "iceoff-chart"
+description = "Charts: what is in one, and where each line, bar and word of it goes."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

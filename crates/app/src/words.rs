@@ -32,6 +32,26 @@ macro_rules! words {
 }
 
 words! {
+    charts: "Chart", "圖表";
+    a_line: "Line", "折線";
+    columns: "Columns", "直條";
+    beside: "Side by side", "並排";
+    lying: "Bars", "橫條";
+    stacked: "Stacked", "疊起來";
+    whole: "Share of each", "佔比";
+    an_area: "Area", "面積";
+    shares: "Shares", "各佔多少";
+    a_pie: "Pie", "圓餅";
+    a_ring: "Ring", "圓環";
+    other_way: "The other way", "換個方向";
+    together: "Together", "有沒有關係";
+    month: "Month", "月份";
+    how_many_rows: "Count", "筆數";
+    with_values: "Show the numbers", "顯示數字";
+    take_away: "Remove", "拿掉";
+    chart_title: "Title", "標題";
+    no_chart: "There are no numbers here to draw", "這裡沒有數字可以畫成圖表";
+    makes_sums: "Adds a small table beside it", "旁邊會多一張小表";
     bold: "Bold", "粗體";
     chapters: "Contents", "目錄";
     italic: "Emphasis", "強調";
@@ -769,5 +789,18 @@ pub fn worry(w: &iceoff_calc::Worry, name: impl Fn(iceoff_calc::Id) -> String, s
             };
             (why, does)
         }
+    }
+}
+
+/// What a chart of sums is called.
+pub fn each(by: &str, of: &str) -> String {
+    if is_chinese() { format!("每個{by}的{of}").replace("每個月份的", "每個月的") } else { format!("{of} by {}", by.to_lowercase()) }
+}
+
+pub fn a_month(year: Option<i32>, month: u32) -> String {
+    match (year, is_chinese()) {
+        (Some(y), _) => format!("{y}/{month}"),
+        (None, true) => format!("{month} 月"),
+        (None, false) => ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][(month as usize - 1) % 12].to_owned(),
     }
 }

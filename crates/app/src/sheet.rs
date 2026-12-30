@@ -551,7 +551,7 @@ fn table(t: &Table, width: f32, window: &Window) -> Shown {
 }
 
 /// A picture's file made into points, ready to be painted.
-fn drawn(file: &[u8]) -> Option<Arc<RenderImage>> {
+pub fn drawn(file: &[u8]) -> Option<Arc<RenderImage>> {
     let mut points = crate::clip::points_of(file)?;
     // The window wants blue first.
     points.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2));
