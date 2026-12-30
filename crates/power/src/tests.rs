@@ -145,7 +145,7 @@ fn anew(t: &Thing, next: &mut u32) -> Thing {
     t
 }
 
-const WAYS: usize = 8;
+const WAYS: usize = 9;
 
 type Goes<'a> = &'a dyn Fn(&Option<Arc<Link>>) -> Option<Arc<Link>>;
 
@@ -273,6 +273,12 @@ fn change(deck: &mut Deck, how: usize) {
             let cue = |(i, t): (usize, &Arc<Thing>)| Cue { goes: i == 2, para: None, press: 1 + i / 2, thing: t.id };
             p.steps = p.things.iter().take(4).enumerate().map(cue).collect();
         }),
+        // Charts as if no file had them yet.
+        8 => each(deck, &|p| {
+            for t in p.things.iter_mut().filter(|t| matches!(t.what, What::Chart(_))) {
+                *t = Arc::new(t.alone());
+            }
+        }),
         // Everything as if no file had it yet.
         _ => each(deck, &|p| {
             for t in &mut p.things {
@@ -348,7 +354,8 @@ fn walk(folder: &std::path::Path) -> Vec<std::path::PathBuf> {
 /// Nothing for a file that can't be opened at all, or has no page.
 fn tried(file: &[u8], how: usize) -> Option<anyhow::Result<Vec<u8>>> {
     let (power, was) = Power::open(file.to_vec()).ok()?;
-    if was.pages.is_empty() {
+    let is_chart = |t: &Arc<Thing>| matches!(t.what, What::Chart(_));
+    if was.pages.is_empty() || how == 8 && !was.pages.iter().any(|p| p.things.iter().any(is_chart)) {
         return None;
     }
     let go = || {
@@ -388,6 +395,21 @@ fn tried(file: &[u8], how: usize) -> Option<anyhow::Result<Vec<u8>>> {
                     a.steps,
                     a.notes
                 );
+            }
+            if how == 8 {
+                // How somebody else has dressed it is not written, but all its numbers are.
+                let numbers = |p: &Page| {
+                    let of = |t: &Arc<Thing>| {
+                        if let What::Chart(f) = &t.what {
+                            Some(f.graph.chart.series.iter().map(|s| s.values.clone()).collect::<Vec<_>>())
+                        } else {
+                            None
+                        }
+                    };
+                    p.things.iter().filter_map(of).collect::<Vec<_>>()
+                };
+                anyhow::ensure!(numbers(a) == numbers(b), "page {}: other numbers", i + 1);
+                continue;
             }
             if let Some(d) = difference(a, b) {
                 anyhow::bail!("page {}: {d}", i + 1);
@@ -510,4 +532,48 @@ fn only_what_was_changed_is_written() {
     assert_eq!(again.pages.len(), 3);
     assert_ne!(again.pages[0].part, again.pages[2].part);
     assert_eq!(difference(&Page { id: 0, ..(*again.pages[0]).clone() }, &Page { id: 0, ..(*again.pages[2]).clone() }), None);
+}
+
+#[test]
+fn a_new_chart_can_be_read_again() {
+    use iceoff_chart::{Chart, Kind, Series};
+    let (power, mut deck) = new_one();
+    deck.pages.push(page(&deck, 256, 1, &["重點", "一"]));
+    let some = |all: &[f64]| all.iter().map(|v| Some(*v)).collect::<Vec<_>>();
+    for (i, kind) in [Kind::Bars, Kind::Line, Kind::Pie, Kind::Dots].into_iter().enumerate() {
+        let one = |name: &str, all: &[f64]| Series {
+            along: if kind == Kind::Dots { some(&[1., 2.5, 4.]) } else { vec![] },
+            kind,
+            name: name.into(),
+            values: some(all),
+            ..Series::default()
+        };
+        let series =
+            if kind == Kind::Pie { vec![one("一", &[3., 2., 1.])] } else { vec![one("一 & <二>", &[3., 2.5, -1.]), one("三", &[1., 2., 3.])] };
+        let labels = if kind == Kind::Dots { vec![] } else { ["甲", "乙", "丙"].map(str::to_owned).to_vec() };
+        let graph = iceoff_calc::Graph {
+            chart: Chart { labels, legend: true, series, title: Some("標題 & 字".into()), ..Chart::default() },
+            ..Default::default()
+        };
+        let f = iceoff_slides::Figure { book: None, dress: None, face: None, graph, ink: None, over: None, size: 14. };
+        let t = Thing { name: "圖".into(), ..Thing::new(20 + i as u32, Place::new(50., 60., 400., 300.), What::Chart(Arc::new(f))) };
+        Arc::make_mut(&mut deck.pages[0]).things.push(Arc::new(t));
+    }
+    let file = power.save(&deck).unwrap();
+    let (_, again) = Power::open(file).unwrap();
+    let charts = |d: &Deck| -> Vec<Arc<iceoff_slides::Figure>> {
+        d.pages[0].things.iter().filter_map(|t| if let What::Chart(f) = &t.what { Some(f.clone()) } else { None }).collect()
+    };
+    let (was, now) = (charts(&deck), charts(&again));
+    assert_eq!((was.len(), now.len()), (4, 4));
+    for (a, b) in was.iter().zip(&now) {
+        let (x, y) = (&a.graph.chart, &b.graph.chart);
+        assert_eq!((&x.title, &x.labels), (&y.title, &y.labels));
+        for (s, t) in x.series.iter().zip(&y.series) {
+            assert_eq!((&s.name, s.kind, &s.values, &s.along), (&t.name, t.kind, &t.values, &t.along));
+        }
+        // The numbers behind it can be changed in a workbook of their own.
+        let (_, book) = iceoff_excel::Excel::open(b.book.clone().unwrap().to_vec()).unwrap();
+        assert!(book.sheets()[0].used().is_some());
+    }
 }

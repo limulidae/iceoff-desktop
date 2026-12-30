@@ -42,7 +42,7 @@ pub use sieve::{Among, FILTERED, Filter, Only, Span};
 pub use style::{Across, Down, Edge, Ink, Stroke, Style};
 pub use times::now;
 pub use times::this_year;
-pub use typed::{Typed, narrow, read as typed};
+pub use typed::{Typed, narrow, number_in, read as typed};
 pub use value::{Fault, Grid, Value};
 pub use worry::Worry;
 pub use worry::far;

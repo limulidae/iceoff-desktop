@@ -611,20 +611,82 @@ impl Stage {
         self.put(Thing { name: words::a_shape().into(), ..Thing::new(0, place, What::Shape(shape)) }, cx);
     }
 
+    /// Goes to a new page if something of this size, or down to `least` of it, would lie over what is on this one.
+    fn make_room(&mut self, (w, h): (f32, f32), least: f32, cx: &mut Context<Self>) {
+        let place = self.free_place(w, h, least);
+        let covers = |t: &Arc<Thing>| {
+            let o = scene::covered(t);
+            place.x < o[0] + o[2] && o[0] < place.x + place.w && place.y < o[1] + o[3] && o[1] < place.y + place.h
+        };
+        let there = |t: &&Arc<Thing>| !t.hidden && !t.is_waiting() && !is_wide(t.at, self.deck.size);
+        if self.now().is_some_and(|p| p.things.iter().filter(there).any(covers)) {
+            self.new_page(cx);
+        }
+    }
+
+    /// Puts a chart on the page that stays one: with its numbers, to be changed in PowerPoint too.
+    pub fn put_chart(&mut self, mut graph: iceoff_calc::Graph, cx: &mut Context<Self>) {
+        let (w, h) = self.deck.size;
+        let waits = |t: &&Arc<Thing>| t.is_waiting() && t.holder.is_some_and(|h| matches!(h.role, Role::Any | Role::Chart | Role::Words));
+        if self.now().is_none_or(|p| !p.things.iter().any(|t| waits(&t))) {
+            self.make_room((w * 0.72, h * 0.66), 0.7, cx);
+        }
+        let empty = self.now().and_then(|p| p.things.iter().find(waits)).map(|t| (t.id, t.at));
+        let title = self.now().and_then(|p| p.things.iter().find(|t| t.is_waiting() && super::wish::is_title(t))).map(|t| t.id);
+        let name = graph.chart.title.clone().filter(|t| !t.trim().is_empty());
+        // Its title becomes that of the page, if that has none.
+        let titled = title.zip(name);
+        if titled.is_some() {
+            graph.chart.title = None;
+        }
+        let place = empty.map_or_else(|| self.free_place(w * 0.72, h * 0.66, 0.7), |e| e.1);
+        let figure = iceoff_slides::Figure { book: None, dress: None, face: None, graph, ink: None, over: None, size: 14. * w / 960. };
+        self.put(Thing { name: words::charts().into(), ..Thing::new(0, place, What::Chart(Arc::new(figure))) }, cx);
+        let n = self.page;
+        let page = Arc::make_mut(&mut self.deck.pages[n]);
+        if let Some((id, _)) = empty {
+            page.things.retain(|t| t.id != id);
+        }
+        if let Some((id, name)) = titled
+            && let Some(b) = page.things.iter_mut().find(|t| t.id == id).and_then(|t| Arc::make_mut(t).body_mut())
+        {
+            super::wish::say(b, &name);
+        }
+        self.changed(cx);
+    }
+
     fn put_table(&mut self, says: &[Vec<String>], cx: &mut Context<Self>) {
         const STYLE: &str = "{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}";
         let (columns, rows) = (says.iter().map(Vec::len).max().unwrap_or(3).max(1), says.len().max(1));
-        let wide = (self.deck.size.0 * 0.875).min(columns as f32 * 200.);
-        let cell = |r: usize, c: usize| {
-            let text = says.get(r).and_then(|r| r.get(c)).map_or("", String::as_str);
-            let room = Room { anchor: Anchor::Middle, ..Room::default() };
-            let body = Body::new(vec![Para::with(text, Look { size: Some(16.), ..Look::default() })], room, self.deck.usual.clone());
-            Arc::new(Cell { body, over: (1, 1), ..Cell::default() })
-        };
+        let k = self.deck.size.0 / 960.;
+        let wide = (self.deck.size.0 * 0.875).min(columns as f32 * 200. * k);
+        let is_empty = says.iter().flatten().all(|t| t.is_empty());
+        // Where there is no room for it, it gets a page of its own.
+        if !is_empty && self.now().is_some_and(|p| !p.things.is_empty() && !p.things.iter().any(|t| t.is_waiting())) {
+            self.make_room((wide * 0.6, (32. * k * rows as f32).min(self.deck.size.1 * 0.8)), 1., cx);
+        }
         // A place that waits for something takes the table, and goes.
         let waits = |t: &&Arc<Thing>| t.is_waiting() && t.holder.is_some_and(|h| matches!(h.role, Role::Any | Role::Table | Role::Words));
         let empty = self.now().and_then(|p| p.things.iter().find(waits)).map(|t| (t.id, t.at));
-        let high = 32. * rows as f32;
+        // All of it is on the page, with smaller words if it has to be.
+        let each = (empty.map_or(self.deck.size.1 * 0.8, |e| e.1.h) / rows as f32).min(32. * k);
+        // Numbers stand under each other, and their heading over them.
+        let is_number = |t: &str| t.chars().any(|c| c.is_ascii_digit()) && iceoff_calc::number_in(t.trim()).is_some();
+        let numbers: Vec<bool> = (0..columns)
+            .map(|c| {
+                let mut all = says.iter().skip(1).filter_map(|r| r.get(c)).filter(|t| !t.trim().is_empty()).peekable();
+                all.peek().is_some() && all.all(|t| is_number(t))
+            })
+            .collect();
+        let cell = |r: usize, c: usize| {
+            let text = says.get(r).and_then(|r| r.get(c)).map_or("", String::as_str);
+            let room = Room { anchor: Anchor::Middle, ..Room::default() };
+            let mut words = Para::with(text, Look { size: Some((each / k * 0.5).clamp(8., 16.) * k), ..Look::default() });
+            words.set.align = numbers[c].then_some(Align::Right);
+            let body = Body::new(vec![words], room, self.deck.usual.clone());
+            Arc::new(Cell { body, over: (1, 1), ..Cell::default() })
+        };
+        let high = each * rows as f32;
         let place = match empty {
             Some((_, at)) => Place::new(at.x, at.y, at.w, high),
             None => Place { h: high, ..self.free_place(wide, high, (columns as f32 * 90. / wide).min(1.)) },
@@ -634,7 +696,7 @@ impl Stage {
             columns: vec![wide / columns as f32; columns],
             flags: Flags { first_row: true, rows: true, ..Flags::default() },
             look: iceoff_power::table_look(STYLE),
-            rows: (0..rows).map(|r| Row { cells: (0..columns).map(|c| cell(r, c)).collect(), high: 32., raw: None }).collect(),
+            rows: (0..rows).map(|r| Row { cells: (0..columns).map(|c| cell(r, c)).collect(), high: each, raw: None }).collect(),
             style: Some(STYLE.into()),
         };
         self.put(Thing { name: words::table().into(), ..Thing::new(0, place, What::Table(Arc::new(table))) }, cx);
@@ -1451,6 +1513,9 @@ impl Stage {
         if let Some(file) = picture.filter(|_| !only_words) {
             self.leave_words(cx);
             return self.put_picture(&file, cx);
+        }
+        if let Some(g) = crate::clip::chart(&text, cx).filter(|_| self.typing.is_none() && !only_words) {
+            return self.put_chart(g, cx);
         }
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
         let text = text.trim_end_matches('\n');

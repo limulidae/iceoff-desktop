@@ -94,14 +94,17 @@ fn figures(text: &str, made: &mut Vec<Fact>) {
             let end = rest.find(|c: char| !(is_digit(c) || ",.:/-".contains(c))).unwrap_or(rest.len());
             let written = rest[..end].trim_end_matches([',', '.', ':', '/', '-']);
             let (mut unit, long) = unit(&rest[written.len()..]);
+            let mut end = written.len().max(1);
             let mut is = written.replace(',', "").trim_start_matches('0').to_owned();
             // 4,820 萬 is 48.2 million, and neither gets lost when one becomes the other.
             if let (Some(times), Ok(n)) = (times(&unit), is.parse::<f64>()) {
                 (is, unit) = (((n * times * 100.).round() / 100.).to_string(), String::new());
+                // The unit is part of the number, and none of its own after it.
+                end = written.len() + long;
             }
             let name = if long == 0 { before(&text[..at]) } else { String::new() };
             made.push((format!("{the}{is}{unit}"), format!("{the}{name}{}", &rest[..written.len() + long])));
-            at += written.len().max(1);
+            at += end;
         } else if is_chinese_count(c) {
             let end = rest.find(|c: char| !is_chinese_count(c)).unwrap_or(rest.len());
             let (written, after) = rest.split_at(end);
@@ -206,7 +209,12 @@ pub fn unknown(text: &str, known: &str) -> Vec<String> {
     for (is, written) in of(text) {
         let Some(n) = size(&is) else { continue };
         let small = n <= 10. && n.fract() == 0. && !is.contains(['%', '元', '倍', '年', '/', '分']);
-        if small || there.iter().any(|t| t.0 == is || t.1 == Some(n)) || made.contains(&written) {
+        // In a table the unit stands over the figures.
+        let bare: String = written.chars().filter(char::is_ascii_digit).collect();
+        let by_heading = bare.len() > 2
+            && ["萬", "億", "万", "亿"].iter().any(|u| written.ends_with(u) && ["（", "("].iter().any(|b| known.contains(&format!("{b}{u}"))))
+            && there.iter().any(|t| t.0.chars().filter(char::is_ascii_digit).eq(bare.chars()));
+        if small || by_heading || there.iter().any(|t| t.0 == is || t.1 == Some(n)) || made.contains(&written) {
             continue;
         }
         made.push(written);
@@ -384,5 +392,7 @@ mod tests {
         assert!(of("revenue 48.2 million, 5 million").is_empty());
         assert_eq!(of("成長 32%，省下 1.8 萬元，2027 年底前"), ["32%", "1.8 萬", "2027 年"]);
         assert_eq!(of("本季營收 4,820 萬美元"), ["美元"]);
+        assert!(unknown("企業方案 2,735 萬元", "方案（萬元） | 本季\n企業 | 2,735").is_empty());
+        assert_eq!(unknown("企業方案 2,735 萬元", "方案（元） | 本季\n企業 | 2,735"), ["2,735 萬"]);
     }
 }

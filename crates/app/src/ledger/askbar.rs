@@ -14,10 +14,17 @@ use crate::words;
 
 pub fn line(cells: &Entity<Cells>, light: Light, cx: &App) -> Option<AnyElement> {
     let c = cells.read(cx);
-    let a = c.asking.as_ref()?;
+    let Some(a) = c.asking.as_ref() else {
+        // An empty workbook says that all of it can be asked for.
+        if c.typing.is_some() || !c.is_blank() {
+            return None;
+        }
+        let ask = small("ask", words::ask_for_table(), light, true).h(px(34.)).px(px(14.)).rounded(px(17.));
+        return Some(place(div().pb(px(18.)).child(does(cells, ask, |c, window, cx| c.wish(window, cx)))));
+    };
     let card = card(c.wish_wide(), light);
     Some(place(match &a.state {
-        State::Wishing => wishing(cells, a, card, light, cx),
+        State::Wishing => wishing(cells, c, a, card, light, cx),
         State::Told(text) if text.is_empty() => told(cells, c, a, card, light),
         s => {
             let working = if matches!(s, State::Working(0)) { words::thinking() } else { words::working() };
@@ -26,7 +33,7 @@ pub fn line(cells: &Entity<Cells>, light: Light, cx: &App) -> Option<AnyElement>
     }))
 }
 
-fn wishing(cells: &Entity<Cells>, a: &Ask, card: Stateful<Div>, light: Light, cx: &App) -> AnyElement {
+fn wishing(cells: &Entity<Cells>, c: &Cells, a: &Ask, card: Stateful<Div>, light: Light, cx: &App) -> AnyElement {
     let empty = a.field.read(cx).text().trim().is_empty();
     let typed = div()
         .flex()
@@ -37,8 +44,13 @@ fn wishing(cells: &Entity<Cells>, a: &Ask, card: Stateful<Div>, light: Light, cx
         .child(div().pt(px(2.)).child(drop(light.wet)))
         .child(div().flex_1().min_w_0().py(px(1.)).child(a.field.clone()))
         .child(does(cells, send(empty, light), |c, window, cx| c.send_wish(None, window, cx)));
-    let mut foot = row().px(px(10.)).pt(px(7.)).pb(px(10.)).overflow_hidden();
-    for r in [words::ready_stands_out(), words::ready_chart(), words::ready_check()] {
+    let mut foot = row().flex_wrap().px(px(10.)).pt(px(7.)).pb(px(10.));
+    let ready = if c.is_blank() {
+        [words::ready_budget(), words::ready_quote(), words::ready_plan()]
+    } else {
+        [words::ready_stands_out(), words::ready_chart(), words::ready_check()]
+    };
+    for r in ready {
         foot = foot.child(does(cells, small(r, r, light, false), move |c, window, cx| c.send_wish(Some(r), window, cx)));
     }
     card.child(typed).child(foot).into_any_element()

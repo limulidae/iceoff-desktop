@@ -263,8 +263,12 @@ impl Owl {
     /// Asks, and tells everything that happens, to the end. It waits for AnyOwl to be there and for the person to allow it, so it can take
     /// long: it is not for the thread the window is drawn on.
     pub fn ask(&self, system: &str, text: &str, title: &str, mut tell: impl FnMut(Event)) {
-        let end = match self.go(system, text, title, &mut tell) {
-            Ok(text) => Event::Done(text),
+        // The whole of the question is looked at: what is asked about, and the wish.
+        let strict = crate::script::is_strict(text, title);
+        let mend = |t: String| if strict { crate::script::mended(t) } else { t };
+        let mut hear = |e| tell(if let Event::Text(t) = e { Event::Text(mend(t)) } else { e });
+        let end = match self.go(system, text, title, &mut hear) {
+            Ok(text) => Event::Done(mend(text)),
             Err(_) if self.is_stopped() => Event::Failed(Trouble::new(Why::Stopped, "")),
             Err(t) => Event::Failed(t),
         };

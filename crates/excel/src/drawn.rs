@@ -3,7 +3,8 @@
 use std::fmt::Write;
 use std::sync::Arc;
 
-use iceoff_calc::{Book, Drawing, Feed, Graph, Reach, Seen, Sheet, Sketch, Source, Spot};
+use anyhow::Context as _;
+use iceoff_calc::{At, Book, Cell, Drawing, Feed, Graph, Reach, Seen, Sheet, Sketch, Source, Spot, Value};
 use iceoff_chart::{Colour, DAY, Kind, Series, Stack};
 use iceoff_office::package::{Changes, Package, Relations, before_end, with_part};
 use iceoff_office::raw::escaped;
@@ -382,6 +383,73 @@ fn labels(value: bool, share: bool) -> String {
         u8::from(share),
         if share { "<c:showLeaderLines val=\"0\"/>" } else { "" }
     )
+}
+
+/// A chart by itself, for a page of a presentation: as a part of a file, and the workbook its numbers are in. It is drawn in the colours of
+/// that presentation, on nothing, with letters of this many points.
+pub fn chart_alone(g: &Graph, size: f32) -> anyhow::Result<(String, Vec<u8>)> {
+    let (excel, mut book) = crate::Excel::fresh()?;
+    let sheet = book.sheets()[0].id;
+    let name = iceoff_calc::sheet_name(&book.sheets()[0].name.clone());
+    let c = &g.chart;
+    let of = |column: u32, from: u32, to: u32| {
+        let l = iceoff_calc::letters(column);
+        let to = if from == to { String::new() } else { format!(":${l}${}", to + 1) };
+        iceoff_calc::read(&format!("{name}!${l}${}{to}", from + 1)).map(|f| vec![f]).unwrap_or_default()
+    };
+    let mut cells: Vec<(At, Value)> = vec![];
+    let mut own = g.clone();
+    (own.title, own.feeds) = (vec![], vec![]);
+    let long = |n: usize| (n as u32).max(1);
+    for (i, l) in c.labels.iter().enumerate() {
+        cells.push((At::new(i as u32 + 1, 0), Value::Text(l.as_str().into())));
+    }
+    for (i, s) in c.series.iter().enumerate() {
+        // Dots have a place of their own each, in two directions.
+        let is_dots = s.kind == Kind::Dots;
+        let column = if is_dots { i as u32 * 2 + 1 } else { i as u32 + 1 };
+        cells.push((At::new(0, column), Value::Text(s.name.as_str().into())));
+        let mut put = |column: u32, all: &[Option<f64>]| {
+            cells.extend(all.iter().enumerate().filter_map(|(k, v)| v.map(|v| (At::new(k as u32 + 1, column), Value::Number(v)))));
+        };
+        put(column, &s.values);
+        put(column - 1, if is_dots { &s.along } else { &[] });
+        own.feeds.push(iceoff_calc::Feed {
+            along: if is_dots { of(column - 1, 1, long(s.along.len())) } else { vec![] },
+            labels: if is_dots || c.labels.is_empty() { vec![] } else { of(0, 1, long(c.labels.len())) },
+            name: of(column, 0, 0),
+            values: of(column, 1, long(s.values.len())),
+        });
+    }
+    book.step(|b| cells.into_iter().map(|(at, value)| (b.set((sheet, at), Cell { value, ..Cell::default() }), (sheet, at)).1).collect());
+    let xml = chart(&book, sheet, &own);
+    // The colours of the presentation, and its letters.
+    let mut xml = xml;
+    for (i, [r, g, b]) in DAY.iter().enumerate() {
+        let new = match i / 6 {
+            0 => format!("<a:schemeClr val=\"accent{}\"/>", i + 1),
+            _ => format!("<a:schemeClr val=\"accent{}\"><a:lumMod val=\"65000\"/></a:schemeClr>", i % 6 + 1),
+        };
+        xml = xml.replace(&format!("<a:srgbClr val=\"{r:02X}{g:02X}{b:02X}\"/>"), &new);
+    }
+    let shade =
+        |part: u32| format!("<a:schemeClr val=\"tx1\"><a:lumMod val=\"{}\"/><a:lumOff val=\"{}\"/></a:schemeClr>", part * 1000, (100 - part) * 1000);
+    for (was, new) in [
+        ("1A2027", "<a:schemeClr val=\"tx1\"/>".to_owned()),
+        ("404B57", shade(75)),
+        ("5C6875", shade(65)),
+        ("E3E8ED", shade(15)),
+        ("A9B3BD", shade(35)),
+    ] {
+        xml = xml.replace(&format!("<a:srgbClr val=\"{was}\"/>"), &new);
+    }
+    let points = |k: f32| format!("sz=\"{}\"", (size * k * 100.).round());
+    xml = xml.replace("sz=\"900\"", &points(1.)).replace("sz=\"1200\"", &points(1.3));
+    let ground = xml.rfind("<c:spPr>").context("a chart has a ground")?;
+    xml.truncate(ground);
+    xml +=
+        "<c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr><c:externalData r:id=\"rId1\"><c:autoUpdate val=\"0\"/></c:externalData></c:chartSpace>";
+    Ok((xml, excel.save(&book)?))
 }
 
 /// A whole chart as Excel keeps it, with what the cells hold now for those who can't look at them.

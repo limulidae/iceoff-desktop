@@ -8,7 +8,7 @@ use futures::StreamExt;
 use futures::channel::mpsc;
 use gpui::{AppContext, Context, Entity, Focusable, Window};
 use iceoff_ai::{Deed, Event, Owl, Piece, Why, deeds, pieces, table_question};
-use iceoff_calc::{Area, At, Book, Fault, Format, Held, Id, Style, Value, What, letters};
+use iceoff_calc::{Area, At, Book, Fault, Format, Held, Id, Style, Value, What, Worry, letters};
 
 use super::cells::{Cells, Told};
 use super::{draw, mark, sieve};
@@ -81,13 +81,19 @@ pub fn describe(book: &Book, here: u32) -> String {
             made.push_str(&format!("Sheet '{}'{}: empty\n\n", s.name, if s.id == here { ", which is open" } else { "" }));
             continue;
         };
-        let last_column = used.to.column.min(used.from.column + 39);
+        // Of the others it is enough to know what they are about: small AIs have little room.
+        let last_column = used.to.column.min(used.from.column + if i == 0 { 25 } else { 9 });
         made.push_str(&format!("Sheet '{}'{}, cells {used}\n", s.name, if s.id == here { ", which is open" } else { "" }));
         let columns = used.from.column..=last_column;
         made.push_str(&format!("row | {}\n", columns.clone().map(letters).collect::<Vec<_>>().join(" | ")));
         let filled: Vec<u32> = s.rows.iter().filter(|(_, r)| r.cells.iter().any(|c| !c.1.value.is_empty())).map(|r| *r.0).collect();
-        let (first, last) = if i == 0 { (40, 5) } else { (8, 2) };
-        let small = filled.len() <= if i == 0 { 80 } else { 14 };
+        let (first, last) = if i == 0 { (14, 3) } else { (4, 1) };
+        let small = filled.len() * columns.clone().count() <= if i == 0 { 360 } else { 60 };
+        if last_column < used.to.column {
+            let head = filled.first().map_or(0, |r| *r);
+            let ends = text_of(book, (s.id, At::new(head, used.to.column)));
+            made.push_str(&format!("(and {} more columns, the last one is {} {ends})\n", used.to.column - last_column, letters(used.to.column)));
+        }
         let mut left_out = false;
         for (k, r) in filled.iter().enumerate() {
             if !small && k >= first && k + last < filled.len() {
@@ -108,9 +114,8 @@ pub fn describe(book: &Book, here: u32) -> String {
             };
             made.push_str(&format!("{} | {}\n", r + 1, columns.clone().map(of).collect::<Vec<_>>().join(" | ")));
         }
-        if let Some((head, last, right)) =
-            rows_of(book, s.id, used.from).or_else(|| rows_of(book, s.id, At::new(*filled.get(filled.len() / 2)?, used.from.column)))
-        {
+        let table = rows_of(book, s.id, used.from).or_else(|| rows_of(book, s.id, At::new(*filled.get(filled.len() / 2)?, used.from.column)));
+        if let Some((head, last, right)) = table {
             made.push_str(&format!("The headings are in row {}, the data in rows {} to {}.", head + 1, head + 2, last + 1));
             let (row, column) = (s.used().is_some_and(|u| u.to.row > last), right.is_some());
             if row && filled.contains(&(last + 1)) && is_total(book, s.id, last + 1, used) {
@@ -121,13 +126,14 @@ pub fn describe(book: &Book, here: u32) -> String {
             }
             made.push('\n');
         }
-        if !small {
+        if !small && (i == 0 || filled.len() > 14) {
             made.push_str("What the columns have in them:\n");
             for c in columns {
                 let mut texts: Vec<String> = vec![];
                 let (mut least, mut most, mut numbers) = (f64::MAX, f64::MIN, 0);
                 let mut ends = (String::new(), String::new());
-                for r in filled.iter().skip(1) {
+                let data = |r: &&u32| table.map_or(**r > filled[0], |(head, last, _)| **r > head && **r <= last);
+                for r in filled.iter().filter(data) {
                     let id = (s.id, At::new(*r, c));
                     match book.see(id) {
                         Value::Number(n) => {
@@ -147,16 +153,47 @@ pub fn describe(book: &Book, here: u32) -> String {
                 if numbers > 0 {
                     told.push(format!("{numbers} numbers from {} to {}", ends.0, ends.1));
                 }
-                if !texts.is_empty() {
+                if texts.len() > 25 && texts.len() * 10 > filled.len() * 8 {
+                    told.push(format!("other words in almost every row, such as {}", texts[0]));
+                } else if !texts.is_empty() {
                     let some: Vec<String> = texts.iter().take(25).map(|t| t.chars().take(24).collect()).collect();
                     told.push(format!("{} different words: {}{}", texts.len(), some.join(", "), if texts.len() > 25 { ", …" } else { "" }));
                 }
                 made.push_str(&format!("{}: {}\n", letters(c), if told.is_empty() { "nothing".into() } else { told.join("; ") }));
             }
         }
+        if i == 0 {
+            made.push_str(&noticed(book, s.id));
+        }
         made.push('\n');
     }
     made
+}
+
+/// What iceoff itself finds odd about a sheet, for an AI that sees only some of it.
+fn noticed(book: &Book, sheet: u32) -> String {
+    const MOST: usize = 12;
+    let mut all = vec![];
+    let cells = book.sheet(sheet).into_iter().flat_map(|s| s.rows.iter().flat_map(|(r, row)| row.cells.iter().map(|c| At::new(*r, c.0))));
+    for at in cells.take(30_000) {
+        all.extend(book.worry((sheet, at)).map(|w| {
+            let what = match w {
+                Worry::Fault { fault, .. } => format!("shows {}", fault.code()),
+                Worry::Words(_) => "is a number written as text, and is not added up".into(),
+                Worry::Unlike(f) => format!("has another formula than the cells around it, which have ={}", f.text),
+                Worry::Typed(_) => "has a typed number where the cells around it have a formula".into(),
+                Worry::Unlisted(_) => "has something that is not on its list".into(),
+                Worry::Short(..) => "leaves out rows right beside those it adds up".into(),
+            };
+            format!("{at} {what}")
+        }));
+        if all.len() > MOST {
+            break;
+        }
+    }
+    let more = if all.len() > MOST { "; and more" } else { "" };
+    all.truncate(MOST);
+    if all.is_empty() { String::new() } else { format!("What iceoff finds odd: {}{more}\n", all.join("; ")) }
 }
 
 /// Whether a row says of itself that it has totals.
@@ -523,7 +560,7 @@ impl Cells {
         }
         let light = self.light;
         let wide = self.wish_wide() - 92.;
-        let field = cx.new(|cx| Field::new("", words::wish_table(), light, cx).wrapped(wide));
+        let field = cx.new(|cx| Field::new("", if self.is_blank() { words::wish_new_table() } else { words::wish_table() }, light, cx).wrapped(wide));
         window.focus(&field.focus_handle(cx), cx);
         cx.subscribe_in(&field, window, |c, _, said: &Said, window, cx| match said {
             Said::Changed => cx.notify(),
@@ -546,6 +583,11 @@ impl Cells {
             wish: String::new(),
         });
         cx.notify();
+    }
+
+    /// Whether nothing is in the whole workbook yet.
+    pub fn is_blank(&self) -> bool {
+        self.book.sheets().iter().all(|s| s.used().is_none() && s.drawings.is_empty())
     }
 
     pub fn wish_wide(&self) -> f32 {
@@ -572,7 +614,7 @@ impl Cells {
         let today = Format::read("yyyy-mm-dd").show(&Value::Number(iceoff_calc::now()), 10).text;
         let Some(a) = &mut self.asking else { return };
         let (system, text) = table_question(&workbook, &chosen, &today, &a.wish, wrong);
-        a.known = format!("{workbook}\n{}\n{today}\n{} 年", a.wish, &today[..4.min(today.len())]);
+        a.known = format!("{workbook}\n{}\n{today}\n{}", a.wish, super::day_in_words(&today));
         let owl = Owl::new(token(), "iceoff", words::about_iceoff());
         a.owl = Some(owl.clone());
         a.since = Instant::now();
@@ -644,7 +686,7 @@ impl Cells {
             if done.sheet != self.sheet {
                 self.open_sheet(done.sheet, cx);
             }
-            let is_new = was.sheet(done.sheet).is_none();
+            let is_new = was.sheet(done.sheet).is_none_or(|s| s.used().is_none());
             if is_new && let Some(first) = done.cells.iter().find(|c| c.0 == self.sheet) {
                 // A table on a sheet of its own looks like one.
                 self.choose(first.1, false, cx);

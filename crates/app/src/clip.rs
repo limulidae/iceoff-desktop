@@ -19,6 +19,19 @@ fn with<R>(what: impl FnOnce(&mut arboard::Clipboard) -> Option<R>) -> Option<R>
 }
 
 /// Puts blocks there for any program, and says whether it could.
+/// A chart that was copied, for windows of another kind. What the computer has of it are its numbers as words.
+pub struct ChartClip {
+    pub graph: iceoff_calc::Graph,
+    pub text: String,
+}
+
+impl gpui::Global for ChartClip {}
+
+/// The chart that was copied last, if it is still what the computer has.
+pub fn chart(text: &str, cx: &gpui::App) -> Option<iceoff_calc::Graph> {
+    cx.try_global::<ChartClip>().filter(|c| !c.text.is_empty() && c.text == text).map(|c| c.graph.clone())
+}
+
 pub fn put(blocks: &[Block], text: &str) -> bool {
     // Under Wayland only the window that has the keyboard may, and that is GPUI's to do.
     if cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty()) {

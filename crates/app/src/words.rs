@@ -315,6 +315,11 @@ words! {
     from_a_file: "Make it from a file…", "用一份檔案來做…";
     wish_deck: "What are you going to talk about, and to whom?", "你要講什麼？講給誰聽？";
     wish_table: "Ask something about your numbers, or say what to do with them", "問這些數字，或說要怎麼改，例如「哪個客戶買最多」";
+    wish_new_table: "What table do you need?", "你要做什麼表？例如「記錄每個月的水電費」";
+    ask_for_table: "Say what table you need, and get all of it", "說你要什麼表，整張幫你做好";
+    ready_budget: "Income and expenses by month", "每個月的收入和支出";
+    ready_quote: "A quote with tax", "含稅的報價單";
+    ready_plan: "Who does what by when", "誰在什麼時候做完什麼";
     did_not_work: "The AI’s answer couldn’t be worked out, twice. Nothing was changed. Try saying it another way.", "AI 兩次給的算法都算不出來，什麼都沒有動到。換個說法再試一次。";
     ready_stands_out: "What stands out?", "有什麼值得注意？";
     ready_chart: "Draw the most important", "把最重要的畫成圖";

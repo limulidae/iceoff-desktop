@@ -204,7 +204,7 @@ pub fn covered(t: &Thing) -> [f32; 4] {
             iceoff_slides::Anchor::Bottom => 1.,
         },
     );
-    [x + left, y + top, wide, high]
+    [t.at.x + x + left, t.at.y + y + top, wide, high]
 }
 
 /// Where a box of a size covers least of what is there, and how much of it. 0 is nothing.
@@ -319,6 +319,18 @@ mod tests {
         let ((x, _), guides) = snap([103., 300., 50., 50.], &[page, [100., 40., 200., 100.]], [[true; 3]; 2], 4.);
         assert_eq!((x, guides[0]), (-3., Guide { at: 100., from: 40., to: 350., upright: true }));
         assert_eq!(snap([20., 20., 10., 10.], &[page], [[true; 3]; 2], 4.), ((0., 0.), vec![]));
+    }
+
+    #[test]
+    fn words_cover_the_place_where_they_stand() {
+        let body = Body::new(
+            vec![iceoff_slides::Para::with("四個字吧", iceoff_slides::Look { size: Some(20.), ..Default::default() })],
+            Default::default(),
+            Default::default(),
+        );
+        let t = Thing::new(1, Place::new(80., 150., 800., 130.), What::Shape(iceoff_slides::Shape { body: Some(body), ..Default::default() }));
+        let [x, y, w, h] = covered(&t);
+        assert!((80. ..100.).contains(&x) && (150. ..200.).contains(&y) && w < 200. && h < 60., "{x} {y} {w} {h}");
     }
 
     #[test]

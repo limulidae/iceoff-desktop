@@ -59,3 +59,5 @@ jobs:
           else
             timeout 3000 target/debug/examples/try .github/look "$WHAT"
           fi
+      - if: always()
+        run: tail -n 60 ollama.log || sudo journalctl -u ollama --no-pager | tail -n 60

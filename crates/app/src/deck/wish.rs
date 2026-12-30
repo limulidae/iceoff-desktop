@@ -99,7 +99,7 @@ fn is_blank(deck: &Deck) -> bool {
     !any
 }
 
-fn is_title(t: &Thing) -> bool {
+pub(super) fn is_title(t: &Thing) -> bool {
     t.holder.is_some_and(|h| h.role.is_title())
 }
 
@@ -189,7 +189,7 @@ fn reword(b: &mut Body, para: usize, text: &str) {
     }
 }
 
-fn say(b: &mut Body, text: &str) {
+pub(super) fn say(b: &mut Body, text: &str) {
     if b.text().replace('\n', " ") == text {
         return;
     }
@@ -344,7 +344,7 @@ impl Stage {
         let from = a.from.as_ref().map(|f| &*f.text);
         let (system, text) = talk_question(&Matter { from, only, pages: &pages, today: &today }, &wish);
         // What year it is needs no source.
-        let year = format!("{} 年", &today[..4.min(today.len())]);
+        let year = crate::ledger::day_in_words(&today);
         // Figures the AI has made up are no source for the next ones.
         let sure = pages.iter().zip(&sure).filter(|p| *p.1).map(|p| p.0.text());
         let known = sure.chain(a.from.iter().map(|f| f.text.to_string())).chain([wish.clone(), year]);

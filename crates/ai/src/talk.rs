@@ -259,7 +259,11 @@ pub fn talk(text: &str, whole: bool) -> Talk {
         if let Some(title) = title {
             leaf.title = Some(title).filter(|t| !t.is_empty());
         } else if let Some(said) = t.strip_prefix('>') {
-            leaf.notes.extend(Some(bare(said)).filter(|s| !s.is_empty()));
+            // It is what somebody says anyway.
+            let said = bare(said);
+            let quoted = [('"', '"'), ('“', '”'), ('「', '」')].iter().find_map(|(a, b)| said.strip_prefix(*a)?.strip_suffix(*b));
+            let said = quoted.filter(|q| !q.contains(['「', '“', '"'])).unwrap_or(&said);
+            leaf.notes.extend(Some(said.to_owned()).filter(|s| !s.is_empty()));
         } else if let Some((n, said)) = t.strip_prefix('[').and_then(|t| t.split_once(']')).and_then(|(n, t)| Some((n.trim().parse().ok()?, t))) {
             leaf.others.push((n, bare(said)));
         } else if let Some((counted, said)) = point(line) {

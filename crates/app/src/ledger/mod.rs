@@ -2013,6 +2013,12 @@ impl Board {
     }
 }
 
+/// `2026-12-30` as it is written in Chinese, so that nobody asks where it is from.
+pub fn day_in_words(day: &str) -> String {
+    let mut parts = day.split('-').map(|p| p.trim_start_matches('0'));
+    ["年", "月", "日"].iter().filter_map(|u| Some(format!("{} {u} ", parts.next()?))).collect()
+}
+
 /// With a comma after each thousand, as no pattern says it.
 fn grouped(n: f64) -> String {
     let text = iceoff_calc::general(n, 15);

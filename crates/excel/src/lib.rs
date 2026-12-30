@@ -18,6 +18,8 @@ mod tags;
 mod tests;
 mod write;
 
+pub use drawn::chart_alone;
+
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;

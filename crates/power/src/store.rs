@@ -155,6 +155,23 @@ impl<'a> Store<'a> {
         name
     }
 
+    /// A new chart, with the workbook that has its numbers. Gives its part.
+    pub fn chart(&mut self, f: &iceoff_slides::Figure) -> anyhow::Result<String> {
+        let (xml, book) = iceoff_excel::chart_alone(&f.graph, f.size)?;
+        let part = self.free("ppt/charts/chart1.xml");
+        let numbers = self.free("ppt/embeddings/Microsoft_Excel_Sheet1.xlsx");
+        self.ending_is("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+        self.put(&numbers, book);
+        self.put(&part, xml.into_bytes());
+        self.is(&part, "application/vnd.openxmlformats-officedocument.drawingml.chart+xml");
+        let ties = format!(
+            "{HEAD}<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/package\" Target=\"{}\"/></Relationships>",
+            way(&part, &numbers)
+        );
+        self.put(&ties_of(&part), ties.into_bytes());
+        Ok(part)
+    }
+
     /// A copy of a part and of all that is its own. What people have said to each other about it stays with the first.
     pub fn copy(&mut self, part: &str) -> Option<String> {
         self.copied(part, &mut HashMap::new())

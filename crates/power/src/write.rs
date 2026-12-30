@@ -493,7 +493,19 @@ impl Sheet<'_, '_, '_> {
                 self.tree(&mut el, &[], &all.iter().collect::<Vec<_>>())?;
                 el
             }
-            What::Chart(_) | What::Other(..) => bail!("{} can't be written anew", t.name),
+            What::Chart(f) => {
+                let part = self.pen.store.chart(f)?;
+                let id = self.pen.tie("chart", &part);
+                let own = El::new("p:cNvGraphicFramePr").holding([El::new("a:graphicFrameLocks").saying("noGrp", "1")]);
+                let uri = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+                let chart = El::new("c:chart").saying("xmlns:c", uri).saying("r:id", id);
+                El::new("p:graphicFrame").holding([
+                    named("p:nvGraphicFramePr", own, t.holder.as_ref()),
+                    El::new("p:xfrm"),
+                    El::new("a:graphic").holding([El::new("a:graphicData").saying("uri", uri).holding([chart])]),
+                ])
+            }
+            What::Other(..) => bail!("{} can't be written anew", t.name),
         };
         self.named(&mut el, &bare, t);
         if !t.follows {

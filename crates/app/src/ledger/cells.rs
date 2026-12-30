@@ -1753,12 +1753,14 @@ impl Cells {
         match &d.what {
             Sketch::Chart(g) => {
                 let c = self.book.seen(self.sheet, g).chart;
+                let graph = iceoff_calc::Graph { chart: c.clone(), format: self.book.seen(self.sheet, g).code, ..Default::default() };
                 let names: Vec<&str> = c.series.iter().map(|s| &s.name[..]).collect();
                 text = format!("\t{}\n", names.join("\t"));
                 for (i, l) in c.labels.iter().enumerate() {
                     let values = c.series.iter().map(|s| s.values.get(i).copied().flatten().map_or(String::new(), |v| iceoff_calc::general(v, 15)));
                     text += &format!("{l}\t{}\n", values.collect::<Vec<_>>().join("\t"));
                 }
+                cx.set_global(crate::clip::ChartClip { graph, text: text.clone() });
             }
             Sketch::Picture(file) => {
                 let format = match file.get(..2) {

@@ -32,6 +32,7 @@ in them unless the wish asks for just that.
 - Use the ranges of the workbook exactly as they are, without the row of headings and without rows of totals. Functions have their English \
 names and commas between what is in them. Use only functions that Excel has.
 - After changing something, say in one short SAY what you did.
+- On an empty sheet you make the table: headings in row 1, a few rows to be filled in, and totals under them where they make sense. Leave the rows empty, or write names into the first column that anybody would need, but no figures. Formulas over rows that are not filled in yet show nothing: =IF(C2=\"\",\"\",C2*D2).
 - Never make up facts or figures. If what is asked for is not in the workbook, say so with SAY.
 - Speak the language of the wish. For Chinese keep to the script it is written in.
 - Answer with these lines only. No explanation around them, no code fence.

@@ -3,6 +3,7 @@
 
 mod owl;
 mod plain;
+mod script;
 mod table;
 mod talk;
 mod wish;
