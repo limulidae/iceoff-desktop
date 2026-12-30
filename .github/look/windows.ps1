@@ -48,7 +48,7 @@ if ($app.HasExited) { Get-Content look\errors.txt; throw "iceoff closed by itsel
 Stop-Process $app
 
 # The same for a workbook, with its pages before they are printed.
-$app = Start-Process target\debug\iceoff.exe -ArgumentList .github\look\orders.xlsx -PassThru -RedirectStandardError look\errors2.txt
+$app = Start-Process target\debug\iceoff.exe -ArgumentList .github\look\orders.xlsx -NoNewWindow -PassThru -RedirectStandardError look\errors2.txt
 Start-Sleep 8
 $shell.AppActivate($app.Id) | Out-Null
 Start-Sleep 1
