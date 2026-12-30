@@ -460,7 +460,7 @@ impl Text {
         let mut m = Measured::new(text, range.clone(), runs, lead, scale, page, window);
         tabs(&mut m, text, set, left, scale);
         let align = set.align.unwrap_or_default();
-        let balance = page.fine && align != Align::Both && em > 25.;
+        let balance = page.fine && align != Align::Both;
         let part = &text[range.clone()];
         // Places are told from the beginning of this part.
         let mut own = m.letters.clone();

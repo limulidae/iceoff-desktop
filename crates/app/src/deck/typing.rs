@@ -7,6 +7,7 @@ use gpui::{Bounds, ClipboardItem, Context, EntityInputHandler, Pixels, Point, UT
 use iceoff_doc::Trait;
 use iceoff_slides::{Affine, Align, Anchor, Body, Dot, Fit, Look, Para, Place, Role, Spot, TURN, Table, Thing, What};
 
+use super::drawn::{SOURCE, Stale, source};
 use super::scene::{self, Target, Wording};
 use super::stage::{Act, Kind, Stage, thing_mut};
 use crate::writer::{Do, Way};
@@ -20,13 +21,15 @@ pub struct Typing {
     pub making: Option<(usize, Range<usize>)>,
     /// Where on the line the caret wants to be, going up and down.
     x: Option<f32>,
+    /// Something was written since the caret came here.
+    pub is_new: bool,
     /// How the next letters will look, if that was said before they were written.
     look: Option<Arc<Look>>,
 }
 
 impl Typing {
     pub fn at(target: Target, spot: Spot) -> Self {
-        Self { anchor: spot, head: spot, look: None, making: None, target, x: None }
+        Self { anchor: spot, head: spot, is_new: false, look: None, making: None, target, x: None }
     }
 
     pub fn range(&self) -> Range<Spot> {
@@ -79,6 +82,9 @@ fn bytes(text: &str, unit: usize) -> usize {
 
 impl Stage {
     pub fn body_at(&self, target: &Target) -> Option<&Body> {
+        if target.path == [SOURCE] {
+            return self.now()?.source.as_ref().map(|s| &s.body);
+        }
         let seen = scene::find(self.now()?, &target.path, Affine::default())?;
         match (&seen.thing.what, target.cell) {
             (What::Shape(s), None) => s.body.as_ref(),
@@ -91,14 +97,33 @@ impl Stage {
         self.body_at(&self.typing.as_ref()?.target)
     }
 
+    /// The words the caret is in, and the place in them that is asked for.
     pub fn wording<'a>(&'a self, brush: &super::paint::Brush, window: &Window) -> Option<Wording<'a>> {
-        scene::wording(brush, self.now()?, &self.typing.as_ref()?.target, self.to(), window)
+        self.seated(brush, self.typing.as_ref()?.head, window).map(|s| s.0)
+    }
+
+    /// Whether somebody writes in this already.
+    pub fn is_in(&self, target: &Target) -> bool {
+        self.typing.as_ref().is_some_and(|t| t.target == *target)
+            || self.writes_source() && target.path.len() == 1 && self.is_of_source(target.path[0])
     }
 
     /// Changes the words somebody is in.
     fn edit(&mut self, kind: Kind, cx: &mut Context<Self>, f: impl FnOnce(&mut Body)) {
         let Some(target) = self.typing.as_ref().map(|t| t.target.clone()) else { return };
+        if let Some(t) = &mut self.typing {
+            t.is_new = true;
+        }
+        if target.path == [SOURCE] {
+            self.stale = self.stale.or(Some(Stale::Same));
+        }
         self.change(kind, cx, |p| {
+            if target.path == [SOURCE] {
+                if let Some(s) = &mut p.source {
+                    f(&mut Arc::make_mut(s).body);
+                }
+                return;
+            }
             let Some(t) = thing_mut(p, &target.path) else { return };
             match (&mut t.what, target.cell) {
                 (What::Shape(s), None) => {
@@ -113,17 +138,38 @@ impl Stage {
     }
 
     fn letters(&self) -> Kind {
-        self.typing.as_ref().map_or(Kind::One, |t| Kind::Letters(t.target.clone()))
+        self.typing.as_ref().map_or(Kind::One, |t| Kind::Letters(t.target.clone(), t.head.para))
     }
 
     /// Begins to write somewhere: where the mouse is, or after the last letter.
     pub fn write_in(&mut self, target: Target, at: Option<Point<Pixels>>, window: &Window, cx: &mut Context<Self>) {
+        self.freshen(window);
+        let target = self.meant(target);
+        if target.path.len() == 1 && self.is_of_source(target.path[0]) {
+            let id = target.path[0];
+            let Some(p) = self.now().and_then(|p| p.thing(id)).and_then(|t| t.part.clone()) else { return };
+            if !self.writes_source() {
+                self.quit_words(cx);
+                self.freshen(window);
+            }
+            self.typing = Some(Typing::at(source(), Spot::new(p.para, p.range.end)));
+            self.picked.clear();
+            self.on_strip = false;
+            if let Some(p) = at {
+                self.place_caret(p, 1, false, window, cx);
+            }
+            return cx.notify();
+        }
         let mut target = target;
         let Some(seen) = self.now().and_then(|p| scene::find(p, &target.path, Affine::default())) else { return };
         if matches!(seen.thing.what, What::Table(_)) {
             target.cell = target.cell.or(Some((0, 0)));
         }
         let Some(end) = self.body_at(&target).map(Body::end) else { return };
+        if !self.is_in(&target) {
+            self.quit_words(cx);
+            self.freshen(window);
+        }
         self.typing = Some(Typing::at(target, end));
         self.picked.clear();
         self.on_strip = false;
@@ -135,7 +181,14 @@ impl Stage {
 
     fn spot_at(&self, p: Point<Pixels>, window: &Window) -> Option<Spot> {
         let brush = self.brush(window)?;
-        let w = self.wording(&brush, window)?;
+        if self.writes_source() {
+            let id = self.nearest(p)?;
+            let w = scene::wording(&brush, self.now()?, &Target { cell: None, path: vec![id] }, self.to(), window)?;
+            let (x, y) = w.by.back().at(p.x.into(), p.y.into());
+            let s = Some(w.text.place(x, y)).filter(|s| w.body.is_in(*s))?;
+            return Some(self.in_source(id, s));
+        }
+        let w = scene::wording(&brush, self.now()?, &self.typing.as_ref()?.target, self.to(), window)?;
         let (x, y) = w.by.back().at(p.x.into(), p.y.into());
         Some(w.text.place(x, y)).filter(|s| w.body.is_in(*s))
     }
@@ -168,7 +221,11 @@ impl Stage {
     /// From the words to the thing they are in.
     pub fn leave_words(&mut self, cx: &mut Context<Self>) {
         self.settle(cx);
-        if let Some(t) = self.typing.take() {
+        if self.writes_source() {
+            return self.quit_words(cx);
+        }
+        if let Some(t) = self.typing.clone() {
+            self.quit_words(cx);
             let id = t.target.path[0];
             // A box nobody wrote anything in is of no use to anybody.
             let is_left = self.now().and_then(|p| p.thing(id)).is_some_and(|t| {
@@ -177,7 +234,7 @@ impl Stage {
             });
             if is_left {
                 self.change(Kind::One, cx, |p| p.things.retain(|t| t.id != id));
-            } else {
+            } else if self.now().is_some_and(|p| p.thing(id).is_some()) {
                 self.picked = vec![id];
             }
             cx.notify();
@@ -186,6 +243,7 @@ impl Stage {
 
     pub fn go_in_words(&mut self, way: Way, keep: bool, window: &Window, cx: &mut Context<Self>) {
         self.settle(cx);
+        self.freshen(window);
         let Some((range, head, wish)) = self.typing.as_ref().map(|t| (t.range(), t.head, t.x)) else { return };
         let Some(b) = self.body() else { return };
         let is_caret = range.start == range.end;
@@ -207,16 +265,50 @@ impl Stage {
             Way::Start | Way::PageUp => Spot::default(),
             Way::End | Way::PageDown => b.end(),
             Way::Up | Way::Down | Way::LineStart | Way::LineEnd => {
-                let Some(brush) = self.brush(window) else { return };
-                let Some(w) = self.wording(&brush, window) else { return };
+                let (Some(brush), Some(page)) = (self.brush(window), self.now()) else { return };
+                let Some((w, own)) = self.seated(&brush, head, window) else { return };
+                let seat = self.seat().unwrap_or(0);
                 match way {
-                    Way::LineStart => w.text.end(head, false),
-                    Way::LineEnd => w.text.end(head, true),
+                    Way::LineStart => self.in_source(seat, w.text.end(own, false)),
+                    Way::LineEnd => {
+                        let end = self.in_source(seat, w.text.end(own, true));
+                        // A number shown apart from the words before it is still the end of what is written.
+                        let is_whole =
+                            self.now().and_then(|p| p.thing(seat)).and_then(|t| t.part.as_ref()).is_some_and(|p| !p.twice && p.range.end == end.at);
+                        let after = b.paras.get(end.para).and_then(|p| Some((p, p.text.get(end.at..)?)));
+                        match after {
+                            Some((p, rest))
+                                if is_whole
+                                    && rest.starts_with(' ')
+                                    && rest.trim_start().starts_with(|c: char| c.is_ascii_digit() || "$+NUH€£¥".contains(c)) =>
+                            {
+                                Spot::new(end.para, p.text.len())
+                            }
+                            _ => end,
+                        }
+                    }
                     _ => {
-                        let x = wish.unwrap_or_else(|| w.text.caret(head).0);
-                        wanted = Some(x);
                         let by = if way == Way::Up { -1 } else { 1 };
-                        w.text.step(head, by, x).unwrap_or(if by < 0 { Spot::default() } else { w.body.end() })
+                        if self.writes_source() {
+                            // From box to box, as they lie on the page.
+                            let (cx, cy, high) = w.text.caret(own);
+                            if let Some(s) = w.text.step(own, by, cx) {
+                                self.in_source(seat, s)
+                            } else {
+                                let at = w.by.then(self.to().back()).at(cx, if by < 0 { cy } else { cy + high });
+                                let Some(next) = self.next_seat(by > 0, at) else { return };
+                                let Some(n) = scene::wording(&brush, page, &Target { cell: None, path: vec![next] }, self.to(), window) else {
+                                    return;
+                                };
+                                let p = self.to().at(at.0, at.1);
+                                let (x, _) = n.by.back().at(p.0, p.1);
+                                self.in_source(next, n.text.place(x, if by > 0 { 0. } else { 1e5 }))
+                            }
+                        } else {
+                            let x = wish.unwrap_or_else(|| w.text.caret(own).0);
+                            wanted = Some(x);
+                            w.text.step(own, by, x).unwrap_or(if by < 0 { Spot::default() } else { w.body.end() })
+                        }
                     }
                 }
             }
@@ -228,7 +320,7 @@ impl Stage {
         cx.notify();
     }
 
-    fn put_letters(&mut self, range: &Range<Spot>, text: &str, kind: Kind, cx: &mut Context<Self>) {
+    pub fn put_letters(&mut self, range: &Range<Spot>, text: &str, kind: Kind, cx: &mut Context<Self>) {
         let look = self.typing.as_ref().and_then(|t| t.look.clone());
         let mut end = range.start;
         self.edit(kind, cx, |b| {
@@ -255,6 +347,9 @@ impl Stage {
         self.settle(cx);
         let Some((range, target)) = self.typing.as_ref().map(|t| (t.range(), t.target.clone())) else { return };
         let is_caret = range.start == range.end;
+        if self.act_in_source(what, cx) {
+            return;
+        }
         // A title is one line: after it comes what stands under it.
         let went = match what {
             Do::Enter if is_caret && self.body().is_some_and(|b| b.end() == range.start) => self.next_place(false, true, cx),
@@ -266,7 +361,7 @@ impl Stage {
         }
         let Some(b) = self.body() else { return };
         let p = b.paras[range.start.para].clone();
-        let is_point = Self::is_point(b, &p);
+        let is_point = !self.writes_source() && Self::is_point(b, &p);
         match *what {
             Do::Enter if is_point && is_caret && p.text.is_empty() => {
                 // An empty point goes one step back, and then is none any more.
@@ -404,6 +499,9 @@ impl Stage {
 
     /// After every letter: a box grows with its words, and where they have to fit they get smaller or larger again.
     pub fn fit(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.writes_source() {
+            return cx.notify();
+        }
         let Some(target) = self.typing.as_ref().map(|t| t.target.clone()) else { return };
         let n = self.page;
         let Some(fit) = self.body().map(|b| b.room.fit) else { return };
@@ -478,7 +576,9 @@ impl Stage {
         let to = if back { now.checked_sub(1) } else { Some(now + 1) }.and_then(|n| all.get(n)).filter(|t| !only_empty || t.is_waiting());
         let Some((to, end)) = to.and_then(|t| Some((t.id, t.body()?.end()))) else { return false };
         self.settle(cx);
-        self.typing = Some(Typing::at(Target { cell: None, path: vec![to] }, end));
+        self.quit_words(cx);
+        let to = Target { cell: None, path: vec![to] };
+        self.typing = Some(if self.is_of_source(to.path[0]) { Typing::at(source(), Spot::default()) } else { Typing::at(to, end) });
         cx.notify();
         true
     }
@@ -674,7 +774,7 @@ impl EntityInputHandler for Stage {
         let (n, text) = self.para()?;
         let at = Spot::new(n, bytes(text, range.start));
         let brush = self.brush(window)?;
-        let w = self.wording(&brush, window)?;
+        let (w, at) = self.seated(&brush, at, window)?;
         let (x, y, h) = w.text.caret(at);
         Some(super::paint::bounds(w.by, Place::new(x, y, 1., h)))
     }

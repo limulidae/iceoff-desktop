@@ -949,6 +949,7 @@ impl<'a> Reader<'a> {
             notes,
             palette,
             part: Some(part.into()),
+            source: None,
             steps: steps(root),
             things: things.into_iter().map(Arc::new).collect(),
         })

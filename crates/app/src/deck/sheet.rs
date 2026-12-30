@@ -91,7 +91,7 @@ fn pointer((x, y): Grip, turn: f32) -> CursorStyle {
 impl Sheet {
     fn ghosts(s: &Stage, page: &Page, to: Affine, window: &mut Window) {
         let Some(brush) = s.brush(window) else { return };
-        let writing = s.typing.as_ref().map(|t| t.target.path[0]);
+        let writing = s.seat();
         for t in page.things.iter().filter(|t| t.is_waiting() && Some(t.id) != writing) {
             let (Some(h), Some(b)) = (t.holder, t.body()) else { continue };
             if h.role.is_foot() {
@@ -123,27 +123,29 @@ impl Sheet {
         // What the mouse is over, unless it is chosen already.
         if let Some(h) = s.hover.as_ref().filter(|_| s.hold.is_none()) {
             let id = h.target.path[0];
-            let writes = s.typing.as_ref().is_some_and(|t| t.target.path[0] == id);
+            let writes = s.seat() == Some(id);
             if let Some(t) = page.thing(id).filter(|t| !s.picked.contains(&id) && !writes && !scene_is_ground(t, s)) {
                 Self::outline(t.at, to, 1.5, light.accent.opacity(0.55), window);
             }
         }
         if let Some(t) = &s.typing {
-            if let Some(seen) = find(page, &t.target.path, to) {
+            let path = if s.writes_source() { s.seat().map(|id| vec![id]).unwrap_or_default() } else { t.target.path.clone() };
+            if let Some(seen) = find(page, &path, to).filter(|_| !path.is_empty()) {
                 Self::outline(seen.at, seen.to, 1., light.accent.opacity(0.75), window);
             }
             let words = s.brush(window).and_then(|b| {
-                let w = s.wording(&b, window)?;
+                let (w, at) = s.seated(&b, t.head, window)?;
                 let range = t.range();
-                let areas: Vec<Vec<Step>> = w.text.areas(&range).into_iter().map(|a| w.by.then_box(a)).collect();
+                let areas: Vec<Vec<Step>> = s.covered(&b, &range, window).into_iter().map(|(by, a)| by.then_box(a)).collect();
                 let caret = (range.start == range.end).then(|| {
-                    let (x, y, h) = w.text.caret(t.head);
+                    let (x, y, h) = w.text.caret(at);
                     let wide = 1.6 / w.by.size().max(1e-3);
                     w.by.then_box([x - wide / 2., y, wide, h])
                 });
                 let made = t.making.as_ref().map(|(p, r)| {
                     let line = |[x, y, w, h]: [f32; 4]| [x, y + h * 0.92, w, h * 0.05];
-                    w.text.areas(&(Spot::new(*p, r.start)..Spot::new(*p, r.end))).into_iter().map(|a| w.by.then_box(line(a))).collect::<Vec<_>>()
+                    let all = s.covered(&b, &(Spot::new(*p, r.start)..Spot::new(*p, r.end)), window);
+                    all.into_iter().map(|(by, a)| by.then_box(line(a))).collect::<Vec<_>>()
                 });
                 Some((areas, caret, made.unwrap_or_default()))
             });
@@ -158,6 +160,9 @@ impl Sheet {
                     window.path(&c, None, caret_ink(s).unwrap_or(light.accent));
                 }
             }
+        }
+        if s.has_looks() {
+            Self::looks(s, window);
         }
         let one = s.one().filter(|_| s.typing.is_none()).map(|t| t.id);
         for t in page.things.iter().filter(|t| s.picked.contains(&t.id)) {
@@ -188,6 +193,26 @@ impl Sheet {
             let (a, b) = (to.at(from.0.min(end.0), from.1.min(end.1)), to.at(from.0.max(end.0), from.1.max(end.1)));
             let area = Bounds::new(point(px(a.0), px(a.1)), size(px(b.0 - a.0), px(b.1 - a.1)));
             window.paint_quad(fill(area, light.selection.opacity(0.5)).border_widths(px(1.)).border_color(light.accent));
+        }
+    }
+
+    /// The other ways the page could be drawn, small, under it.
+    fn looks(s: &Stage, window: &mut Window) {
+        let all = s.looks(window);
+        let light = s.light;
+        for (b, l) in s.shelf(all.len()).into_iter().zip(&all) {
+            let over = b.contains(&s.mouse);
+            if l.is_now || over {
+                let ring = Bounds::new(b.origin - point(px(4.), px(4.)), b.size + size(px(8.), px(8.)));
+                let ink = if l.is_now { light.accent } else { light.accent.opacity(0.4) };
+                window.paint_quad(fill(ring, gpui::transparent_black()).corner_radii(px(6.)).border_widths(px(2.)).border_color(ink));
+            }
+            window.paint_quad(fill(Bounds::new(b.origin - point(px(1.), px(1.)), b.size + size(px(2.), px(2.))), light.line));
+            let k = f32::from(b.size.width) / s.deck.size.0.max(1.);
+            let to = Affine::scaled(k, k).then(Affine::moved(b.origin.x.into(), b.origin.y.into()));
+            window.with_content_mask(Some(ContentMask { bounds: b }), |window| {
+                super::leaf::brush(&s.easel, &s.deck, &l.page, s.page, window.scale_factor()).page(&s.deck, &l.page, to, window);
+            });
         }
     }
 
@@ -229,7 +254,7 @@ impl Sheet {
                 MouseButton::Right => {
                     window.focus(&s.focus.clone(), cx);
                     let hit = s.hit(e.position, window);
-                    let writes = |h: &scene::Hit| s.typing.as_ref().is_some_and(|t| t.target == h.target);
+                    let writes = |h: &scene::Hit| s.is_in(&h.target);
                     match hit {
                         Some(h) if writes(&h) => {}
                         Some(h) if s.picked.contains(&h.target.path[0]) => {}
@@ -259,8 +284,10 @@ impl Sheet {
                     return;
                 }
                 let hover = if own.is_hovered(window) { s.hit(e.position, window) } else { None };
+                let near = |p: Point<Pixels>| p.y > s.view.bottom() - px(90.) && s.view.contains(&p);
+                let shelf = near(e.position) || near(s.mouse);
                 s.mouse = e.position;
-                if hover != s.hover || !s.picked.is_empty() {
+                if hover != s.hover || !s.picked.is_empty() || shelf {
                     s.hover = hover;
                     cx.notify();
                 }

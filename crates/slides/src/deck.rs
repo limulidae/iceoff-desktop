@@ -207,6 +207,27 @@ pub struct Thing {
     pub link: Option<Arc<Link>>,
     pub what: What,
     pub origin: Option<Arc<Origin>>,
+    /// Which words of the page's source it shows. A file doesn't say so: it is found out.
+    pub part: Option<Portion>,
+}
+
+/// Some of the words a page was drawn from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Portion {
+    pub para: usize,
+    pub range: std::ops::Range<usize>,
+    /// They stand somewhere else as well, and that is where they are written.
+    pub twice: bool,
+}
+
+/// What a page was drawn from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Source {
+    pub body: Body,
+    /// How, by the name of it.
+    pub how: Arc<str>,
+    /// Somebody has chosen that. Otherwise it is what suits the words best.
+    pub chosen: bool,
 }
 
 impl PartialEq for Thing {
@@ -225,7 +246,7 @@ impl PartialEq for Thing {
 
 impl Thing {
     pub fn new(id: u32, at: Place, what: What) -> Self {
-        Self { at, follows: false, hidden: false, holder: None, id, link: None, name: "".into(), origin: None, told: "".into(), what }
+        Self { at, follows: false, hidden: false, holder: None, id, link: None, name: "".into(), origin: None, part: None, told: "".into(), what }
     }
 
     pub fn body(&self) -> Option<&Body> {
@@ -336,6 +357,8 @@ pub struct Page {
     pub notes: Vec<Arc<str>>,
     /// Its part in the file.
     pub part: Option<Arc<str>>,
+    /// What was written, where the page was drawn from it.
+    pub source: Option<Arc<Source>>,
 }
 
 /// Something comes or goes at a press.

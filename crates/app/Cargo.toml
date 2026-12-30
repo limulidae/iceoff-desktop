@@ -29,6 +29,7 @@ iceoff-power = { path = "../power" }
 iceoff-press = { path = "../press" }
 iceoff-settle = { path = "../settle" }
 iceoff-slides = { path = "../slides" }
+iceoff-sketch = { path = "../sketch" }
 iceoff-typeset = { path = "../typeset" }
 iceoff-web = { path = "../web" }
 iceoff-word = { path = "../word" }

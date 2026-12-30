@@ -12,6 +12,7 @@ use iceoff_slides::{
     Shape, Slot, Spot, Table, Thing, Tile, What,
 };
 
+use super::drawn::{Looks, Stale};
 use super::leaf;
 use super::paint::{Brush, Easel};
 use super::scene::{self, Guide, Hit, Target};
@@ -117,7 +118,8 @@ struct Step {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
     One,
-    Letters(Target),
+    /// Letters of one paragraph.
+    Letters(Target, usize),
     Nudge(Vec<u32>),
     Dress(Vec<u32>, &'static str),
 }
@@ -160,6 +162,11 @@ pub struct Stage {
     undo: Vec<Step>,
     redo: Vec<Step>,
     last: Option<(Kind, Instant)>,
+    /// The page is to be drawn from its words again.
+    pub stale: Option<Stale>,
+    /// Pages that stay as they were written, because somebody wanted it so.
+    pub left_alone: std::collections::HashSet<u32>,
+    pub looks: Looks,
     /// How far the wheel was turned towards another page, and when.
     turned: (f32, Instant),
 }
@@ -216,6 +223,8 @@ impl Stage {
             hold: None,
             hover: None,
             last: None,
+            left_alone: std::collections::HashSet::new(),
+            looks: Looks::default(),
             light,
             mouse: Point::default(),
             off: (0., 0.),
@@ -223,6 +232,7 @@ impl Stage {
             page: 0,
             picked: vec![],
             redo: vec![],
+            stale: None,
             strip: Bounds::default(),
             strip_at: 0.,
             turned: (0., Instant::now()),
@@ -242,6 +252,7 @@ impl Stage {
     pub fn to(&self) -> Affine {
         let (pw, ph) = self.deck.size;
         let (w, h) = (f32::from(self.view.size.width), f32::from(self.view.size.height));
+        let h = h - self.shelf_high();
         let k = ((w - 64.) / pw).min((h - 64.) / ph).max(0.05) * self.zoom;
         let (x, y) = (f32::from(self.view.origin.x) + (w - pw * k) / 2. + self.off.0, f32::from(self.view.origin.y) + (h - ph * k) / 2. + self.off.1);
         Affine::scaled(k, k).then(Affine::moved(x.round(), y.round()))
@@ -257,7 +268,7 @@ impl Stage {
     // Changing
 
     /// Notes how it is, so that what comes next can be taken back.
-    fn note(&mut self, kind: Kind) {
+    pub fn note(&mut self, kind: Kind) {
         let now = Instant::now();
         let goes_on = kind != Kind::One && self.last.as_ref().is_some_and(|(k, at)| *k == kind && now - *at < Duration::from_millis(1500));
         self.last = Some((kind, now));
@@ -272,7 +283,7 @@ impl Stage {
         }
     }
 
-    fn changed(&mut self, cx: &mut Context<Self>) {
+    pub fn changed(&mut self, cx: &mut Context<Self>) {
         self.version += 1;
         // While an input method is still making up its mind there is nothing to keep.
         if self.typing.as_ref().is_none_or(|t| t.making.is_none()) {
@@ -287,7 +298,14 @@ impl Stage {
             return;
         }
         self.note(kind);
+        let before: Vec<Arc<Thing>> = if self.deck.pages[n].source.is_some() { self.deck.pages[n].things.clone() } else { vec![] };
         f(Arc::make_mut(&mut self.deck.pages[n]));
+        // What was drawn and is changed by hand is not drawn again.
+        let touched = |t: &&Arc<Thing>| iceoff_sketch::is_drawn(t) && self.deck.pages[n].thing(t.id).is_none_or(|now| !Arc::ptr_eq(now, t));
+        if before.iter().any(|t| touched(&t)) {
+            iceoff_sketch::set_free(Arc::make_mut(&mut self.deck.pages[n]));
+            self.stale = None;
+        }
         self.changed(cx);
     }
 
@@ -307,6 +325,15 @@ impl Stage {
             picked: std::mem::replace(&mut self.picked, step.picked),
             typing: std::mem::replace(&mut self.typing, step.typing),
         };
+        // Whoever takes a drawing back wants what was written.
+        if let Some(p) = now.deck.pages.get(now.page).cloned() {
+            match (self.deck.pages.iter().find(|q| q.id == p.id), &p.source) {
+                (Some(q), Some(_)) if q.source.is_none() => _ = self.left_alone.insert(p.id),
+                (Some(q), None) if q.source.is_some() => _ = self.left_alone.remove(&p.id),
+                _ => {}
+            }
+        }
+        self.stale = self.now().is_some_and(|p| p.source.is_some()).then_some(Stale::Same);
         if back {
             self.redo.push(now)
         } else {
@@ -331,7 +358,7 @@ impl Stage {
 
     pub fn open(&mut self, page: usize, cx: &mut Context<Self>) {
         self.settle(cx);
-        self.typing = None;
+        self.quit_words(cx);
         self.picked.clear();
         self.hover = None;
         self.page = page.min(self.deck.pages.len().saturating_sub(1));
@@ -341,10 +368,10 @@ impl Stage {
     }
 
     pub fn pick(&mut self, id: u32, more: bool, cx: &mut Context<Self>) {
-        self.typing = None;
+        self.quit_words(cx);
         self.on_strip = false;
         if !more {
-            self.picked = vec![id];
+            self.picked = self.siblings(id);
         } else if let Some(i) = self.picked.iter().position(|p| *p == id) {
             self.picked.remove(i);
         } else {
@@ -659,6 +686,15 @@ impl Stage {
 
     pub fn press(&mut self, p: Point<Pixels>, clicks: usize, more: bool, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus.clone(), cx);
+        if self.has_looks() {
+            let looks = self.looks(window);
+            if let Some(i) = self.shelf(looks.len()).iter().position(|b| b.contains(&p)) {
+                if !looks[i].is_now {
+                    self.choose_look(looks[i].way, cx);
+                }
+                return;
+            }
+        }
         self.settle(cx);
         self.on_strip = false;
         self.last = None;
@@ -679,13 +715,13 @@ impl Stage {
         }
         let Some(hit) = self.hit(p, window) else {
             let kept = if more { self.picked.clone() } else { vec![] };
-            self.typing = None;
+            self.quit_words(cx);
             self.picked.clone_from(&kept);
             self.hold = Some(Hold::Box { from: at, more: kept, to: at });
             return cx.notify();
         };
         // In the words where somebody writes already.
-        if self.typing.as_ref().is_some_and(|t| t.target == hit.target) && hit.words {
+        if self.is_in(&hit.target) && hit.words {
             self.place_caret(p, clicks, more, window, cx);
             self.hold = Some(Hold::Letters);
             return cx.notify();
@@ -699,8 +735,8 @@ impl Stage {
         if more {
             self.pick(top, true, cx);
         } else if !was {
-            self.typing = None;
-            self.picked = vec![top];
+            self.quit_words(cx);
+            self.picked = self.siblings(top);
         }
         self.hold = Some(Hold::Press { from: p, hit, keeps: more, was });
         cx.notify();
@@ -806,7 +842,13 @@ impl Stage {
         self.guides.clear();
         match self.hold.take() {
             Some(Hold::Press { hit, keeps: false, .. }) if hit.words => self.write_in(hit.target, Some(p), window, cx),
-            Some(Hold::Press { hit, keeps: false, .. }) => self.picked = vec![hit.target.path[0]],
+            // Beside the words of a card one means the words.
+            Some(Hold::Press { hit, keeps: false, was: false, .. }) if self.siblings(hit.target.path[0]).len() > 1 => {
+                if let Some(id) = self.nearest(p) {
+                    self.write_in(Target { cell: None, path: vec![id] }, Some(p), window, cx);
+                }
+            }
+            Some(Hold::Press { hit, keeps: false, .. }) => self.picked = self.siblings(hit.target.path[0]),
             Some(Hold::Page { id, to: Some(to), .. }) => self.move_page(id, to, cx),
             // Nothing was moved after all.
             Some(Hold::Size { was, .. } | Hold::Turn { was }) if self.one().is_some_and(|t| t.at == was) => {
@@ -848,6 +890,9 @@ impl Stage {
     /// Puts things elsewhere, without noting it: that was done when they were taken.
     fn places(&mut self, all: &[(u32, Place)], cx: &mut Context<Self>) {
         let n = self.page;
+        if all.iter().any(|(id, at)| self.deck.pages[n].thing(*id).is_some_and(|t| t.at != *at)) {
+            self.take_over(&all.iter().map(|a| a.0).collect::<Vec<_>>());
+        }
         let page = Arc::make_mut(&mut self.deck.pages[n]);
         for (id, at) in all {
             if let Some(t) = page.things.iter_mut().find(|t| t.id == *id).filter(|t| t.at != *at) {
@@ -1021,6 +1066,7 @@ impl Stage {
         }
         match *what {
             Do::Erase { .. } if self.on_strip => self.remove_page(cx),
+            Do::Erase { .. } if self.remove_points(cx) => {}
             Do::Erase { .. } => self.remove(cx),
             Do::Enter if self.picked.is_empty() => self.new_page(cx),
             Do::Enter => {

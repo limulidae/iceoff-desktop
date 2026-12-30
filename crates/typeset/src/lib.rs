@@ -372,17 +372,24 @@ fn balanced(m: &Measured, stops: &[usize], text: &str, needed: &[Range<usize>], 
         return None;
     }
     let words = words_of(text);
+    // A word of one letter leans on its neighbour more often than not.
+    let alone = |k: usize| words.get(k).zip(words.get(k + 1)).is_some_and(|(a, b)| text[*a..*b].chars().count() == 1);
     let harm = |i: usize| -> f32 {
         let Some(before) = m.letters[..i].iter().rfind(|l| l.kind != Kind::Space) else { return 0. };
         let char_at = |l: &Letter| text[l.at..].chars().next().unwrap_or(' ');
         let (last, next) = (char_at(before), char_at(&m.letters[i]));
         match before.kind {
             Kind::Stop => 0.,
+            _ if rules.fine && "和與跟或及並但而".contains(next) => 0.04,
+            _ if rules.fine && last == '的' => 0.08,
             _ if words.binary_search(&m.letters[i].at).is_err() => 0.5,
             _ if "的之和與跟或在是把被對從向給為不很最更太".contains(last) || "的了嗎呢吧啊著過們裡上下中".contains(next) => {
                 0.3
             }
             Kind::Close => 0.02,
+            _ if last.is_ascii_digit() && !next.is_ascii() => 0.4,
+            _ if last.is_ascii_digit() && text[m.letters[i].at..].chars().take_while(|c| c.is_alphabetic()).count() < 5 => 0.3,
+            _ if rules.fine && words.binary_search(&m.letters[i].at).is_ok_and(|k| alone(k) || k > 0 && alone(k - 1)) => 0.16,
             _ if m.letters[i - 1].kind == Kind::Space => 0.05,
             _ => 0.08,
         }

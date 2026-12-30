@@ -81,7 +81,8 @@ pub fn open(path: PathBuf) -> Result<(Keep, Deck), &'static str> {
         if file.starts_with(&[0xd0, 0xcf, 0x11, 0xe0]) {
             return Ok(None);
         }
-        let (power, deck) = Power::open(file)?;
+        let (power, mut deck) = Power::open(file)?;
+        super::drawn::recall(&mut deck);
         let file = power.file().to_vec();
         Ok(Some((Keep::opened(power, &file, &deck, path), deck)))
     });

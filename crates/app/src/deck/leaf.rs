@@ -14,8 +14,12 @@ use crate::look::Light;
 /// What a page is painted with.
 pub fn brush<'a>(easel: &'a Easel, deck: &Deck, page: &Arc<Page>, nth: usize, dense: f32) -> Brush<'a> {
     let layout = deck.layout(page);
-    let ground =
-        text::Page { fine: false, number: (deck.first as usize + nth).to_string(), palette: deck.palette(page), theme: layout.theme.clone() };
+    let ground = text::Page {
+        fine: &*layout.theme.name == "iceoff",
+        number: (deck.first as usize + nth).to_string(),
+        palette: deck.palette(page),
+        theme: layout.theme.clone(),
+    };
     Brush { dense, easel, ground, light: Light::paper(), root: page.clone(), without: None, works: false }
 }
 

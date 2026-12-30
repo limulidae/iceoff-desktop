@@ -947,6 +947,7 @@ impl Render for Podium {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let light = self.stage.read(cx).light;
         self.place = Some(window.window_bounds());
+        self.stage.update(cx, |s, _| s.freshen(window));
         for old in self.stage.read(cx).easel.next() {
             let _ = window.drop_image(old);
         }

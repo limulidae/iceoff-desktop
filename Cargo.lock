@@ -2528,6 +2528,7 @@ dependencies = [
  "iceoff-power",
  "iceoff-press",
  "iceoff-settle",
+ "iceoff-sketch",
  "iceoff-slides",
  "iceoff-typeset",
  "iceoff-web",
@@ -2649,6 +2650,13 @@ dependencies = [
  "ureq",
  "windows 0.61.3",
  "windows-registry 0.5.3",
+]
+
+[[package]]
+name = "iceoff-sketch"
+version = "0.0.0"
+dependencies = [
+ "iceoff-slides",
 ]
 
 [[package]]

@@ -2,6 +2,7 @@
 
 mod bend;
 mod chart;
+mod drawn;
 pub mod fonts;
 mod keep;
 mod leaf;
@@ -31,6 +32,19 @@ pub fn write_all(files: &[std::path::PathBuf], to: std::path::PathBuf, cx: &mut 
         if let Ok(w) = opened.await {
             for f in files {
                 let name = f.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                if f.extension().is_some_and(|e| e == "txt") {
+                    let text = std::fs::read_to_string(&f).unwrap_or_default();
+                    let made = w.update(cx, |_, window, _| {
+                        let (keep, deck) = drawn::from_words(&text, window)?;
+                        let all: Vec<usize> = (0..deck.pages.len()).collect();
+                        let paper = leaf::draft(&deck, &all, name.clone(), window).write()?;
+                        std::fs::write(to.join(format!("{name}.pdf")), paper)?;
+                        std::fs::write(to.join(format!("{name}.pptx")), keep.kind.save(&deck)?)?;
+                        anyhow::Ok(())
+                    });
+                    eprintln!("{name}: {made:?}");
+                    continue;
+                }
                 let Ok((_, deck)) = std::fs::read(&f).map_err(anyhow::Error::from).and_then(iceoff_power::Power::open) else { continue };
                 let all: Vec<usize> = (0..deck.pages.len().min(60)).collect();
                 let from = std::time::Instant::now();
