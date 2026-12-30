@@ -434,7 +434,7 @@ fn hue_of(picture: &RenderImage) -> Option<f32> {
         }
     }
     let best = votes.iter().max_by(|a, b| a.0.total_cmp(&b.0))?;
-    (best.0 > seen * 0.02).then(|| best.1 / best.0)
+    (best.0 > seen * 0.02).then_some(best.1 / best.0)
 }
 
 /// A picture's file made into points, ready to be painted.
