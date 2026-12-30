@@ -19,6 +19,7 @@ mod look;
 mod note;
 mod outline;
 mod paper;
+mod photo;
 mod press;
 mod rail;
 mod renew;

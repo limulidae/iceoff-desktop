@@ -38,7 +38,7 @@ In `crates/app`:
 - `deck/show/` is a presentation being shown. `mod.rs` starts it and gets the next page ready before it is asked for, `play.rs` moves one page into the next, `hall.rs` is what everybody sees, `speaker.rs` what only the speaker sees. Both windows follow one `Show`, so it does not matter in which one a key is pressed.
 - `keep.rs` keeps an Excel or PowerPoint file on disk while it is worked on: written a moment after each change, with a copy of how it was before.
 - `press.rs` is the card that asks how something is to be printed, the same for every kind of file.
-- `shelf.rs` knows all documents and gives each a window. `store.rs` keeps one on disk, in the person's own documents folder, under its title. `clip.rs` is the clipboard.
+- `shelf.rs` knows all documents and gives each a window. `store.rs` keeps one on disk, in the person's own documents folder, under its title. `clip.rs` is the clipboard; `photo.rs` makes a picture of a chart for it, painted on the same `Canvas`, and iceoff itself still knows the chart behind that picture. On Linux with X11 GPUI hands no pictures to other programs.
 
 - `arrive.rs` is the small window that installs and removes, `renew.rs` hears of a new iceoff and lets it take over.
 

@@ -1512,10 +1512,10 @@ impl Stage {
         }
         if let Some(file) = picture.filter(|_| !only_words) {
             self.leave_words(cx);
+            if let Some(g) = crate::clip::chart(&file, cx) {
+                return self.put_chart(g, cx);
+            }
             return self.put_picture(&file, cx);
-        }
-        if let Some(g) = crate::clip::chart(&text, cx).filter(|_| self.typing.is_none() && !only_words) {
-            return self.put_chart(g, cx);
         }
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
         let text = text.trim_end_matches('\n');

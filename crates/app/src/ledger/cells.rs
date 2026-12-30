@@ -214,8 +214,8 @@ pub struct Cells {
     /// Where it is while the mouse has it.
     pub moving: Option<(u32, [f64; 4])>,
     pub figures: RefCell<super::figure::Figures>,
-    /// One that was copied, and the words that lie on the clipboard for it.
-    figure_clip: Option<(iceoff_calc::Drawing, String)>,
+    /// One that was copied, and the picture that lies on the clipboard for it.
+    figure_clip: Option<(iceoff_calc::Drawing, Vec<u8>)>,
 }
 
 impl EventEmitter<Told> for Cells {}
@@ -926,7 +926,7 @@ impl Cells {
                     return cx.notify();
                 }
                 Do::Undo | Do::Redo | Do::Zoom(_) | Do::Paste | Do::PasteWords => {}
-                Do::Copy | Do::Cut => return self.copy_figure(*what == Do::Cut, cx),
+                Do::Copy | Do::Cut => return self.copy_figure(*what == Do::Cut, window, cx),
                 _ => self.figure = None,
             }
         }
@@ -1745,22 +1745,23 @@ impl Cells {
     }
 
     /// Takes a chart or a picture along. Elsewhere, a chart is the table it is of.
-    fn copy_figure(&mut self, cut: bool, cx: &mut Context<Self>) {
+    fn copy_figure(&mut self, cut: bool, window: &Window, cx: &mut Context<Self>) {
         use iceoff_calc::Sketch;
         let Some(d) = self.figure().cloned() else { return };
-        let mut text = String::new();
-        let mut item = None;
-        match &d.what {
+        let (format, file) = match &d.what {
+            // A picture of it for everybody else, twice as fine as it is large here.
             Sketch::Chart(g) => {
-                let c = self.book.seen(self.sheet, g).chart;
-                let graph = iceoff_calc::Graph { chart: c.clone(), format: self.book.seen(self.sheet, g).code, ..Default::default() };
-                let names: Vec<&str> = c.series.iter().map(|s| &s.name[..]).collect();
-                text = format!("\t{}\n", names.join("\t"));
-                for (i, l) in c.labels.iter().enumerate() {
-                    let values = c.series.iter().map(|s| s.values.get(i).copied().flatten().map_or(String::new(), |v| iceoff_calc::general(v, 15)));
-                    text += &format!("{l}\t{}\n", values.collect::<Vec<_>>().join("\t"));
-                }
-                cx.set_global(crate::clip::ChartClip { graph, text: text.clone() });
+                let seen = self.book.seen(self.sheet, g);
+                let graph = iceoff_calc::Graph { chart: seen.chart, format: seen.code, ..Default::default() };
+                let [_, _, w, h] = self.rect(&d);
+                let day = Light::day();
+                let made = crate::photo::png((w as f32, h as f32), 2., day.sheet, window, |canvas| {
+                    let laid = super::figure::lay_alone(&graph, (w as f32, h as f32), super::figure::EM, window);
+                    super::figure::paint(&laid, crate::set::At { origin: Default::default(), zoom: 1. }, &day, canvas);
+                });
+                let Some(file) = made else { return };
+                cx.set_global(crate::clip::ChartClip { file: file.clone(), graph });
+                (gpui::ImageFormat::Png, file)
             }
             Sketch::Picture(file) => {
                 let format = match file.get(..2) {
@@ -1769,12 +1770,12 @@ impl Cells {
                     Some(b"BM") => gpui::ImageFormat::Bmp,
                     _ => gpui::ImageFormat::Png,
                 };
-                item = Some(ClipboardItem::new_image(&gpui::Image::from_bytes(format, file.to_vec())));
+                (format, file.to_vec())
             }
             Sketch::Other(_) => return,
-        }
-        cx.write_to_clipboard(item.unwrap_or_else(|| ClipboardItem::new_string(text.clone())));
-        self.figure_clip = Some((d, text));
+        };
+        cx.write_to_clipboard(ClipboardItem::new_image(&gpui::Image::from_bytes(format, file.clone())));
+        self.figure_clip = Some((d, file));
         self.clip = None;
         if cut {
             self.remove_figure(cx);
@@ -2101,14 +2102,15 @@ impl Cells {
         let there = item.as_ref().and_then(|c| c.text()).unwrap_or_default();
         let picture =
             item.iter().flat_map(|i| i.entries()).find_map(|e| if let gpui::ClipboardEntry::Image(i) = e { Some(i.bytes.clone()) } else { None });
-        if let Some((d, text)) = &self.figure_clip {
-            let same = match &d.what {
-                iceoff_calc::Sketch::Picture(p) => picture.as_ref() == Some(p),
-                _ => there == *text,
-            };
-            if same {
-                return self.paste_figure(d.clone(), cx);
-            }
+        if let Some((d, _)) = self.figure_clip.as_ref().filter(|c| picture.as_ref() == Some(&c.1)) {
+            return self.paste_figure(d.clone(), cx);
+        }
+        // From another workbook, with the numbers it had there.
+        if let Some(graph) = picture.as_ref().and_then(|p| crate::clip::chart(p, cx)) {
+            let at = self.anchor;
+            let what = iceoff_calc::Sketch::Chart(graph.into());
+            let from = iceoff_calc::Spot { at, by: (0., 0.) };
+            return self.paste_figure(iceoff_calc::Drawing { from, id: 0, nth: None, to: iceoff_calc::Reach::Size(480., 290.), what }, cx);
         }
         if let Some(p) = picture.filter(|_| there.is_empty()) {
             return self.put_picture(&p, cx);

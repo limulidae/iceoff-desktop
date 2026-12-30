@@ -16,7 +16,7 @@ use crate::set::{At as Place, Words, small};
 use crate::words as say;
 
 /// How large the letters in a chart are.
-const EM: f32 = 12.5;
+pub const EM: f32 = 12.5;
 /// The least that somebody can make of one.
 pub const LEAST: f64 = 48.;
 
