@@ -3,21 +3,24 @@
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, BoxShadow, Context, CursorStyle, Decorations, Entity, FontWeight, IntoElement, MouseButton, ParentElement, Pixels, Point, Render,
-    ResizeEdge, SharedString, Styled, Subscription, Task, Window, WindowControlArea, anchored, deferred, div, point, prelude::*, px, svg,
+    AnyElement, BoxShadow, Context, CursorStyle, Decorations, Entity, Focusable, FontWeight, IntoElement, MouseButton, ParentElement, Pixels, Point,
+    Render, ResizeEdge, SharedString, Styled, Subscription, Task, Window, WindowControlArea, anchored, deferred, div, point, prelude::*, px, svg,
 };
-use iceoff_doc::{Marker, Role, Trait};
+use iceoff_doc::{Block, Marker, Role, Trait};
 
 use crate::bar::{button, hint, pressable};
+use crate::field::{Field, Said};
 use crate::look::{BAR, Light, face, setting_of};
 use crate::paper::name_of;
 use crate::store::Store;
 use crate::words::{self, keys};
-use crate::writer::{Do, Told, Writer};
+use crate::writer::{Do, Told, Writer, address};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Open {
+    Edit,
     Insert,
+    Link,
     Marker,
     Style,
 }
@@ -26,6 +29,9 @@ pub struct Desk {
     writer: Entity<Writer>,
     store: Store,
     open: Option<(Open, Point<Pixels>)>,
+    /// The line for finding, while it is open, and the one for an address.
+    finding: Option<Entity<Field>>,
+    linking: Option<Entity<Field>>,
     sorry: Option<&'static str>,
     saving: Option<Task<()>>,
     leaving: Option<Task<()>>,
@@ -47,6 +53,10 @@ impl Desk {
             cx.subscribe_in(&writer, window, |d, _, told: &Told, window, cx| match told {
                 Told::Changed => d.save_soon(window, cx),
                 Told::Sorry(why) => d.say(why, cx),
+                Told::Menu(at) => {
+                    d.open = Some((Open::Edit, *at));
+                    cx.notify();
+                }
                 Told::Style(at) => {
                     d.open = Some((Open::Style, *at + point(px(-20.), px(16.))));
                     cx.notify();
@@ -55,14 +65,98 @@ impl Desk {
             cx.observe_window_appearance(window, |d, window, cx| {
                 if !d.chosen {
                     let light = if is_night(window) { Light::night() } else { Light::day() };
-                    d.writer.update(cx, |w, cx| {
-                        w.light = light;
-                        cx.notify();
-                    });
+                    d.set_light(light, cx);
                 }
             }),
         ];
-        Self { _heard: heard, chosen: false, leaving: None, open: None, saving: None, sorry: None, store, writer }
+        Self { _heard: heard, chosen: false, finding: None, leaving: None, linking: None, open: None, saving: None, sorry: None, store, writer }
+    }
+
+    /// What the keys ask of the window rather than of the words.
+    fn asked(&mut self, what: &Do, window: &mut Window, cx: &mut Context<Self>) {
+        match what {
+            Do::Find => self.find(window, cx),
+            Do::Link => self.link(None, window, cx),
+            Do::Leave => {
+                self.open = None;
+                self.stop_finding(window, cx);
+            }
+            Do::Zoom(_) => self.writer.update(cx, |w, cx| w.act(what, window, cx)),
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(f) = &self.finding {
+            f.update(cx, |f, cx| f.select_all(cx));
+            return window.focus(&f.focus_handle(cx), cx);
+        }
+        // What is selected is what is looked for, if it is a word or two.
+        let w = self.writer.read(cx);
+        let picked = match &w.editor.copy()[..] {
+            [Block::Para(p)] if p.words.text().chars().count() < 40 => p.words.text().to_owned(),
+            _ => String::new(),
+        };
+        let field = cx.new(|cx| Field::new(&picked, words::find(), w_light(&self.writer, cx), cx));
+        window.focus(&field.focus_handle(cx), cx);
+        cx.subscribe_in(&field, window, |d, f, said: &Said, window, cx| match said {
+            Said::Changed => {
+                let text = f.read(cx).text().to_owned();
+                d.writer.update(cx, |w, cx| w.look_for(Some(&text), cx));
+            }
+            Said::Enter(back) => d.writer.update(cx, |w, cx| w.next_found(*back, cx)),
+            Said::Leave => d.stop_finding(window, cx),
+        })
+        .detach();
+        self.finding = Some(field);
+        self.writer.update(cx, |w, cx| w.look_for(Some(&picked), cx));
+    }
+
+    fn stop_finding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.finding.take().is_some() {
+            self.writer.update(cx, |w, cx| w.look_for(None, cx));
+        }
+        window.focus(&self.writer.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn link(&mut self, at: Option<Point<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
+        let w = self.writer.read(cx);
+        let here = at.unwrap_or_else(|| w.caret_foot());
+        let now = w.look().link.or_else(|| w.linked().map(|l| l.0)).map(|l| l.to_string());
+        // An address that was copied a moment ago is most likely the one that is wanted.
+        let copied = || cx.read_from_clipboard().and_then(|c| c.text()).filter(|t| address(t).is_some());
+        let text = now.or_else(copied).unwrap_or_default();
+        let field = cx.new(|cx| Field::new(text.trim(), words::link_here(), w_light(&self.writer, cx), cx));
+        window.focus(&field.focus_handle(cx), cx);
+        cx.subscribe_in(&field, window, |d, _, said: &Said, window, cx| match said {
+            Said::Changed => {}
+            Said::Enter(_) => d.make_link(window, cx),
+            Said::Leave => d.close_menu(window, cx),
+        })
+        .detach();
+        self.linking = Some(field);
+        self.open = Some((Open::Link, here));
+        cx.notify();
+    }
+
+    fn make_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(field) = &self.linking else { return };
+        let text = field.read(cx).text().to_owned();
+        let to = address(&text);
+        if to.is_none() && !text.trim().is_empty() {
+            return self.say(words::not_an_address(), cx);
+        }
+        self.close_menu(window, cx);
+        self.writer.update(cx, |w, cx| w.link_to(to, cx));
+    }
+
+    fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = None;
+        self.linking = None;
+        window.focus(&self.writer.focus_handle(cx), cx);
+        cx.notify();
     }
 
     fn save_soon(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -78,6 +172,16 @@ impl Desk {
         let blocks = self.writer.read(cx).editor.blocks().to_vec();
         if self.store.write(&blocks).is_err() {
             self.say(words::not_saved(), cx);
+        }
+    }
+
+    fn set_light(&mut self, light: Light, cx: &mut Context<Self>) {
+        self.writer.update(cx, |w, cx| {
+            w.light = light;
+            cx.notify();
+        });
+        for f in self.finding.iter().chain(&self.linking) {
+            f.update(cx, |f, _| f.light = light);
         }
     }
 
@@ -123,7 +227,15 @@ impl Desk {
         let told = self.told(cx);
         let gap = || div().w(px(1.)).h(px(18.)).mx(px(7.)).flex_none().bg(light.line);
         let here = |k: &str, o: &str| keys(k, o);
-        let style = role.map_or("—", name_of);
+        let style = role.map_or_else(
+            || match &*w.editor.blocks()[w.editor.head().block] {
+                _ if !w.editor.selection().is_caret() => "—",
+                Block::Table(_) => words::table(),
+                Block::Picture(_) => words::a_picture(),
+                Block::Para(_) => "—",
+            },
+            name_of,
+        );
         let tools = div()
             .flex()
             .flex_none()
@@ -159,6 +271,10 @@ impl Desk {
             .child(
                 button("marker", words::marker().to_owned(), look.marker.is_some() || self.open.is_some_and(|o| o.0 == Open::Marker), light)
                     .on_click(cx.listener(|d, e: &gpui::ClickEvent, _, cx| d.opens(Open::Marker, below(e.position()), cx))),
+            )
+            .child(
+                button("link", format!("{}  {}", words::link(), here("⌘K", "Ctrl+K")), look.link.is_some(), light)
+                    .on_click(cx.listener(|d, e: &gpui::ClickEvent, window, cx| d.link(Some(below(e.position())), window, cx))),
             )
             .child(gap())
             .child(self.tool("bullet", (words::bullets(), ""), Do::Be(Role::Bullet), role == Some(Role::Bullet), cx))
@@ -203,6 +319,11 @@ impl Desk {
                     .flex()
                     .items_center()
                     .justify_end()
+                    .child(
+                        button("find", format!("{}  {}", words::find(), here("⌘F", "Ctrl+F")), self.finding.is_some(), light).on_click(
+                            cx.listener(|d, _, window, cx| if d.finding.is_some() { d.stop_finding(window, cx) } else { d.find(window, cx) }),
+                        ),
+                    )
                     .child(self.tool("undo", (words::undo(), &here("⌘Z", "Ctrl+Z")), Do::Undo, false, cx).into_any_element().dim(!undo))
                     .child(self.tool("redo", (words::redo(), &here("⇧⌘Z", "Ctrl+Y")), Do::Redo, false, cx).into_any_element().dim(!redo))
                     .child(
@@ -227,10 +348,6 @@ impl Desk {
     /// What is written, or what is selected of it.
     fn told(&self, cx: &Context<Self>) -> SharedString {
         let w = self.writer.read(cx);
-        if let Some(f) = w.figures() {
-            let sum: f64 = f.iter().sum();
-            return words::sum(sum, sum / f.len() as f64).into();
-        }
         if !w.editor.selection().is_caret() {
             return words::selected(w.selected()).into();
         }
@@ -239,11 +356,105 @@ impl Desk {
         if pages > 1 { format!("{count}　{}", words::page(page, pages)).into() } else { count.into() }
     }
 
+    /// The line for finding, at the top right of the sheet.
+    fn finder(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let field = self.finding.clone()?;
+        let w = self.writer.read(cx);
+        let light = w.light;
+        let empty = field.read(cx).text().is_empty();
+        let told = match &w.found {
+            Some(f) if !f.hits.is_empty() => words::of(f.now + 1, f.hits.len()),
+            _ if empty => String::new(),
+            _ => words::nothing().to_owned(),
+        };
+        let step = |icon, tip: &str, back| {
+            button(icon, tip.to_owned(), false, light)
+                .size(px(28.))
+                .on_click(cx.listener(move |d, _, _, cx| d.writer.update(cx, |w, cx| w.next_found(back, cx))))
+        };
+        let card = div()
+            .id("finder")
+            .occlude()
+            .absolute()
+            .top(px(10.))
+            .right(px(44.))
+            .w(px(372.))
+            .h(px(42.))
+            .flex()
+            .items_center()
+            .gap(px(3.))
+            .pl(px(12.))
+            .pr(px(6.))
+            .rounded(px(11.))
+            .bg(light.raised)
+            .border_1()
+            .border_color(light.line)
+            .shadow(vec![BoxShadow { blur_radius: px(24.), color: light.shadow, inset: false, offset: point(px(0.), px(6.)), spread_radius: px(0.) }])
+            .child(field)
+            .child(div().flex_none().px(px(6.)).text_size(px(12.5)).text_color(light.faint).child(told))
+            .child(step("up", words::previous(), true))
+            .child(step("down", words::next(), false))
+            .child(
+                button("close", words::close().to_owned(), false, light)
+                    .size(px(28.))
+                    .on_click(cx.listener(|d, _, window, cx| d.stop_finding(window, cx))),
+            );
+        Some(card.into_any_element())
+    }
+
     fn menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (open, at) = self.open?;
         let light = self.writer.read(cx).light;
         let row = |id: &'static str, on: bool| pressable(id, on, light).w_full().h(px(34.)).px(px(9.)).gap(px(9.));
         let inner = match open {
+            Open::Edit => {
+                let none = self.writer.read(cx).editor.selection().is_caret();
+                [
+                    ("cut", words::cut(), keys("⌘X", "Ctrl+X"), Do::Cut, none),
+                    ("copy", words::copy(), keys("⌘C", "Ctrl+C"), Do::Copy, none),
+                    ("paste", words::paste(), keys("⌘V", "Ctrl+V"), Do::Paste, false),
+                    ("all", words::select_all(), keys("⌘A", "Ctrl+A"), Do::SelectAll, false),
+                ]
+                .into_iter()
+                .fold(div().p(px(5.)).w(px(196.)), |d, (id, name, key, what, off)| {
+                    d.child(
+                        row(id, false)
+                            .h(px(31.))
+                            .justify_between()
+                            .when(off, |r| r.opacity(0.4))
+                            .child(name)
+                            .child(div().text_size(px(12.)).text_color(light.faint).child(key))
+                            .on_click(cx.listener(move |d, _, window, cx| d.act(what, window, cx))),
+                    )
+                })
+            }
+            Open::Link => {
+                let on = self.writer.read(cx).linked().is_some() || self.writer.read(cx).look().link.is_some();
+                div()
+                    .w(px(360.))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .p(px(5.))
+                    .pl(px(13.))
+                    .children(self.linking.clone())
+                    .child(
+                        pressable("make", true, light)
+                            .h(px(30.))
+                            .px(px(12.))
+                            .text_color(light.accent)
+                            .child(words::link_make())
+                            .on_click(cx.listener(|d, _, window, cx| d.make_link(window, cx))),
+                    )
+                    .when(on, |d| {
+                        d.child(button("trash", words::link_remove().to_owned(), false, light).size(px(30.)).on_click(cx.listener(
+                            |d, _, window, cx| {
+                                d.close_menu(window, cx);
+                                d.writer.update(cx, |w, cx| w.link_to(None, cx));
+                            },
+                        )))
+                    })
+            }
             Open::Insert => [
                 ("table", words::table(), Do::PutTable),
                 ("picture", words::picture(), Do::PutPicture),
@@ -251,7 +462,7 @@ impl Desk {
                 ("quote", words::quote(), Do::Be(Role::Quote)),
             ]
             .into_iter()
-            .fold(div().w(px(168.)), |d, (icon, name, what)| {
+            .fold(div().p(px(5.)).w(px(168.)), |d, (icon, name, what)| {
                 d.child(
                     row(icon, false)
                         .child(svg().path(icon).size(px(20.)).text_color(light.ink.opacity(0.82)))
@@ -269,7 +480,7 @@ impl Desk {
                     ("body", Role::Body, "4"),
                     ("quoted", Role::Quote, "5"),
                 ];
-                all.into_iter().fold(div().w(px(232.)), |d, (id, r, key)| {
+                all.into_iter().fold(div().p(px(5.)).w(px(232.)), |d, (id, r, key)| {
                     let s = setting_of(r);
                     // Each is shown as it looks, only not as big.
                     let em = 13.5 + (s.size - 13.5) * 0.42;
@@ -300,7 +511,7 @@ impl Desk {
                 let look = self.writer.read(cx).look().marker;
                 [("yellow", Marker::Yellow), ("green", Marker::Green), ("blue", Marker::Blue), ("pink", Marker::Pink)]
                     .into_iter()
-                    .fold(div().flex().items_center().gap(px(4.)), |d, (id, m)| {
+                    .fold(div().p(px(5.)).flex().items_center().gap(px(4.)), |d, (id, m)| {
                         d.child(
                             pressable(id, false, light)
                                 .size(px(32.))
@@ -328,7 +539,6 @@ impl Desk {
         };
         let card = inner
             .occlude()
-            .p(px(5.))
             .rounded(px(11.))
             .bg(light.raised)
             .border_1()
@@ -336,6 +546,7 @@ impl Desk {
             .shadow(vec![BoxShadow { blur_radius: px(30.), color: light.shadow, inset: false, offset: point(px(0.), px(8.)), spread_radius: px(0.) }])
             .on_mouse_down_out(cx.listener(|d, _, _, cx| {
                 d.open = None;
+                d.linking = None;
                 cx.notify();
             }));
         Some(deferred(anchored().position(at).snap_to_window_with_margin(px(8.)).child(card)).with_priority(1).into_any_element())
@@ -345,6 +556,10 @@ impl Desk {
 /// Under the bar, wherever on the button the mouse was.
 fn below(p: Point<Pixels>) -> Point<Pixels> {
     point(p.x - px(22.), p.y.max(px(BAR)) + px(4.))
+}
+
+fn w_light(writer: &Entity<Writer>, cx: &gpui::App) -> Light {
+    writer.read(cx).light
 }
 
 trait Dim {
@@ -402,7 +617,8 @@ impl Render for Desk {
             .line_height(px(20.))
             .text_color(light.ink)
             .child(bar)
-            .child(div().flex_1().min_h_0().w_full().child(self.writer.clone()))
+            .child(div().flex_1().min_h_0().w_full().relative().child(self.writer.clone()).children(self.finder(cx)))
+            .on_action(cx.listener(Self::asked))
             .children(menu)
             .children(self.sorry.map(|s| {
                 div()

@@ -11,9 +11,10 @@ use gpui::{
 };
 use iceoff_doc::{Block, Editor, Extent, Line, Look, Marker, Picture, Place, Reach, Role, Table, Trait};
 
+use crate::find::{Hit, find};
 use crate::look::{COLUMN, Light};
 use crate::paper::Paper;
-use crate::set::Area;
+use crate::set::{Area, At};
 use crate::sheet::{Body, Sheet};
 
 /// Where a key takes the caret.
@@ -48,14 +49,22 @@ pub struct Go {
 #[action(namespace = writer, no_json)]
 pub enum Do {
     Enter,
+    /// Enter with Shift: the same on the sheet, the other way round where it goes from one thing to the next.
+    EnterBack,
+    Leave,
     Tab,
     TabBack,
-    Erase { forward: bool, word: bool },
+    Erase {
+        forward: bool,
+        word: bool,
+    },
     EraseLine,
     Turn(Trait),
     Mark(Option<Marker>),
     Be(Role),
-    Shift { down: bool },
+    Shift {
+        down: bool,
+    },
     Undo,
     Redo,
     Copy,
@@ -70,6 +79,10 @@ pub enum Do {
     RemoveColumn,
     Head,
     RemoveBlock,
+    Find,
+    Link,
+    /// Larger or smaller by so many tenths; 0 is back to its own size.
+    Zoom(i8),
 }
 
 /// What the writer tells the window around it.
@@ -80,6 +93,21 @@ pub enum Told {
     Sorry(&'static str),
     /// The name in the margin was pressed.
     Style(Point<Pixels>),
+    /// The other button was pressed.
+    Menu(Point<Pixels>),
+}
+
+fn is_away(from: Point<Pixels>, at: Point<Pixels>) -> bool {
+    let d = at - from;
+    f32::from(d.x).hypot(f32::from(d.y)) > 4.
+}
+
+/// What is being looked for, and where it stands.
+pub struct Found {
+    pub text: String,
+    pub hits: Vec<Hit>,
+    pub now: usize,
+    version: u64,
 }
 
 /// What the mouse is holding.
@@ -89,6 +117,17 @@ pub enum Hold {
     Words {
         unit: usize,
         first: (Place, Place),
+    },
+    /// What is selected, to be put down elsewhere, once the mouse has left where it was pressed.
+    Text {
+        from: Point<Pixels>,
+        to: Option<(Place, bool)>,
+    },
+    /// Blocks, by the name in the margin, and the one they would come to stand before.
+    Blocks {
+        from: Point<Pixels>,
+        blocks: Range<usize>,
+        to: Option<usize>,
     },
     /// The line between two columns of a table.
     Column {
@@ -118,6 +157,8 @@ pub struct Frame {
     pub width: f32,
     /// From the words to the sheet's edge.
     pub margin: f32,
+    /// How large the sheet is shown. The other measures are the sheet's own.
+    pub zoom: f32,
 }
 
 /// From the view's top to the sheet's, and from there to the first words.
@@ -126,15 +167,15 @@ pub const HEAD: f32 = 74.;
 pub const FOOT: f32 = 96.;
 
 impl Frame {
-    fn new(view: Bounds<Pixels>) -> Self {
-        let whole = f32::from(view.size.width);
+    fn new(view: Bounds<Pixels>, zoom: f32) -> Self {
+        let whole = f32::from(view.size.width) / zoom;
         let margin = ((whole - COLUMN - 72.) / 2.).clamp(if whole < 560. { 24. } else { 56. }, 100.);
         let width = (whole - 2. * margin - if whole < 760. { 0. } else { 72. }).clamp(120., COLUMN);
-        Self { left: ((whole - width) / 2.).round(), margin, view, width }
+        Self { left: ((whole - width) / 2.).round(), margin, view, width, zoom }
     }
 
     pub fn high(&self) -> f32 {
-        f32::from(self.view.size.height)
+        f32::from(self.view.size.height) / self.zoom
     }
 }
 
@@ -146,10 +187,12 @@ pub struct Writer {
     pub frame: Frame,
     pub hold: Option<Hold>,
     pub mouse: Point<Pixels>,
+    pub was_named: usize,
     /// The caret is at the end of a line that was broken there, not at the start of the next.
     pub late: bool,
     goal: Option<f32>,
     pub scroll: f32,
+    pub zoom: f32,
     target: f32,
     /// The caret is to be brought into view.
     follow: bool,
@@ -158,6 +201,9 @@ pub struct Writer {
     pub quiet: Slide,
     /// 1 while the headings at the side are open.
     pub rail: Slide,
+    /// Where on it the mouse was last.
+    pub rail_at: f32,
+    pub found: Option<Found>,
     stepped: Instant,
     typed: Instant,
     laying: Option<Task<()>>,
@@ -256,7 +302,8 @@ impl Writer {
             editor: Editor::new(blocks),
             focus: cx.focus_handle(),
             follow: false,
-            frame: Frame::default(),
+            found: None,
+            frame: Frame { zoom: 1., ..Frame::default() },
             goal: None,
             hold: None,
             late: false,
@@ -265,12 +312,15 @@ impl Writer {
             mouse: Point::default(),
             quiet: Slide::default(),
             rail: Slide::default(),
+            rail_at: 0.,
             scroll: 0.,
             sheet: Sheet::default(),
             stepped: now,
             target: 0.,
             typed: now,
             waking: None,
+            was_named: 0,
+            zoom: 1.,
         }
     }
 
@@ -279,12 +329,18 @@ impl Writer {
     /// Lays out what is to be seen, and brings everything that moves one step on.
     pub fn prepare(&mut self, view: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let now = Instant::now();
-        let frame = Frame::new(view);
+        let frame = Frame::new(view, self.zoom);
         // A window made wider or narrower goes on showing the same words.
         let still = (frame.width - self.frame.width).abs() > 0.01 && self.sheet.width() > 0.;
         let anchor = still.then(|| self.anchor());
         self.frame = frame;
         self.sheet.sync(&self.editor, frame.width);
+        // The words changed under what was found: it is looked for again, and the caret stays.
+        if let Some(f) = self.found.as_mut().filter(|f| f.version != self.editor.version()) {
+            f.hits = find(self.editor.blocks(), &f.text);
+            f.now = f.now.min(f.hits.len().saturating_sub(1));
+            f.version = self.editor.version();
+        }
         if let Some(a) = anchor {
             self.sheet.lay(a.0, window);
             self.hold_to(a);
@@ -407,6 +463,13 @@ impl Writer {
         self.scroll_by(y - self.target, smooth, cx);
     }
 
+    /// Right under the caret, in the window.
+    pub fn caret_foot(&self) -> Point<Pixels> {
+        let a = self.sheet.caret(self.editor.selection().ends().0, false).unwrap_or_default();
+        // Where it will be, should the sheet still be on its way.
+        self.at().point(a.x, a.bottom() + 6. + self.scroll - self.target)
+    }
+
     /// The page the view is on, and how many there are.
     pub fn page(&self) -> (usize, usize) {
         let middle = self.scroll + self.frame.high() / 2. - DESK - HEAD;
@@ -418,12 +481,25 @@ impl Writer {
     /// A point of the window on the sheet.
     pub fn inside(&self, p: Point<Pixels>) -> (f32, f32) {
         let p = p - self.frame.view.origin;
-        (f32::from(p.x) - self.frame.left, f32::from(p.y) + self.scroll - DESK - HEAD)
+        let zoom = self.frame.zoom;
+        (f32::from(p.x) / zoom - self.frame.left, f32::from(p.y) / zoom + self.scroll - DESK - HEAD)
     }
 
-    /// Where the sheet's words begin in the window.
-    pub fn origin(&self) -> Point<Pixels> {
-        self.frame.view.origin + point(px(self.frame.left), px((DESK + HEAD - self.scroll).round()))
+    /// Where the sheet's words begin in the window, on a whole point so that letters stay sharp.
+    pub fn at(&self) -> At {
+        let (zoom, view) = (self.frame.zoom, self.frame.view.origin);
+        At { origin: view + point(px((self.frame.left * zoom).round()), px(((DESK + HEAD - self.scroll) * zoom).round())), zoom }
+    }
+
+    /// Shows the sheet larger or smaller. What is in the middle of the view stays there.
+    pub fn zoom(&mut self, to: f32, cx: &mut Context<Self>) {
+        let to = ((to * 100.).round() / 100.).clamp(0.5, 3.);
+        let y = self.scroll + self.frame.high() / 2.;
+        let high = f32::from(self.frame.view.size.height) / to;
+        self.scroll = (y - high / 2.).max(0.);
+        self.target = self.scroll;
+        self.zoom = to;
+        cx.notify();
     }
 
     pub fn press(&mut self, at: Point<Pixels>, clicks: usize, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -446,6 +522,10 @@ impl Writer {
             }
         }
         let (place, late) = self.sheet.place_at(x, y, window);
+        if clicks == 1 && !keep && self.is_on_selection(x, y) {
+            self.hold = Some(Hold::Text { from: at, to: None });
+            return;
+        }
         let unit = clicks.clamp(1, 3);
         let first = self.unit(place, unit);
         if keep {
@@ -459,6 +539,33 @@ impl Writer {
         self.late = late && unit == 1;
         self.moved(cx);
         self.follow = false;
+    }
+
+    /// Whether a point is on what is selected.
+    fn is_on_selection(&self, x: f32, y: f32) -> bool {
+        if self.editor.selection().is_caret() {
+            return false;
+        }
+        let i = self.sheet.row_at(y);
+        let (r, extent) = (&self.sheet.rows[i], self.editor.extent());
+        let Some(shown) = &r.shown else { return false };
+        shown.slots.iter().enumerate().any(|(s, (sx, sy, words))| {
+            let range = extent.within(self.editor.blocks(), i, s);
+            range.is_some_and(|range| words.areas(&range, false).iter().any(|a| a.has(x - sx, y - r.top - sy)))
+        })
+    }
+
+    /// The block whose name stands in the margin: the one under the mouse, or else the one with the caret.
+    pub fn named(&self) -> usize {
+        let (x, y) = self.inside(self.mouse);
+        let on = x > -self.frame.margin && x < self.frame.width + self.frame.margin && y > -20. && y < self.sheet.height() + 20.;
+        if on && self.frame.view.contains(&self.mouse) { self.sheet.row_at(y) } else { self.editor.head().block }
+    }
+
+    /// Takes hold of the block with a name in the margin, and of what belongs to it.
+    pub fn hold_block(&mut self, block: usize, at: Point<Pixels>, cx: &mut Context<Self>) {
+        self.hold = Some(Hold::Blocks { blocks: self.editor.section(block), from: at, to: None });
+        cx.notify();
     }
 
     fn unit(&self, place: Place, unit: usize) -> (Place, Place) {
@@ -502,17 +609,23 @@ impl Writer {
                 self.late = late && unit == 1;
                 self.moved(cx);
                 self.follow = false;
-                // Past the edge the sheet comes along, faster the further out.
-                let top = f32::from(at.y - self.frame.view.top());
-                let out = if top < 12. { top - 12. } else { (top - self.frame.high() + 12.).max(0.) };
-                if out != 0. {
-                    self.scroll_by(out.clamp(-80., 80.) * 0.35, false, cx);
-                    window.on_next_frame(move |_, _| {});
-                    cx.on_next_frame(window, move |w, window, cx| {
-                        if matches!(w.hold, Some(Hold::Words { .. })) && w.mouse == at {
-                            w.drag(at, window, cx);
-                        }
-                    });
+                self.come_along(at, window, cx);
+            }
+            Some(Hold::Text { from, to }) => {
+                if to.is_some() || is_away(from, at) {
+                    let to = self.sheet.place_at(x, y, window);
+                    self.hold = Some(Hold::Text { from, to: Some(to) });
+                    self.come_along(at, window, cx);
+                    cx.notify();
+                }
+            }
+            Some(Hold::Blocks { blocks, from, to }) => {
+                if to.is_some() || is_away(from, at) {
+                    let rows = &self.sheet.rows;
+                    let to = rows.partition_point(|r| (r.top + r.bottom()) / 2. < y);
+                    self.hold = Some(Hold::Blocks { blocks, from, to: Some(to) });
+                    self.come_along(at, window, cx);
+                    cx.notify();
                 }
             }
             Some(Hold::Column { block, column, from, widths }) => {
@@ -548,9 +661,56 @@ impl Writer {
         }
     }
 
-    pub fn release(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.hold.take(), Some(Hold::Column { .. } | Hold::Side { .. })) {
-            self.editor.pause();
+    /// Past the edge of the view the sheet comes along with what is dragged, faster the further out.
+    fn come_along(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let top = f32::from(at.y - self.frame.view.top());
+        let out = if top < 12. { top - 12. } else { (top - f32::from(self.frame.view.size.height) + 12.).max(0.) };
+        if out == 0. {
+            return;
+        }
+        self.scroll_by(out.clamp(-80., 80.) * 0.35, false, cx);
+        cx.on_next_frame(window, move |w, window, cx| {
+            if w.hold.is_some() && w.mouse == at {
+                w.drag(at, window, cx);
+            }
+        });
+    }
+
+    pub fn release(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.hold.take() {
+            Some(Hold::Column { .. } | Hold::Side { .. }) => self.editor.pause(),
+            Some(Hold::Text { to: Some((to, _)), .. }) => {
+                self.editor.move_selected(to);
+                self.changed(cx);
+                self.follow = false;
+            }
+            // Pressed and let go where it was: the caret goes there after all.
+            Some(Hold::Text { from, to: None }) => {
+                let (x, y) = self.inside(from);
+                let (place, late) = self.sheet.place_at(x, y, window);
+                self.editor.go(place, false);
+                self.late = late;
+                self.moved(cx);
+                self.follow = false;
+            }
+            Some(Hold::Blocks { blocks, to: Some(to), .. }) => {
+                self.editor.carry(blocks, to);
+                self.changed(cx);
+                self.follow = false;
+            }
+            Some(Hold::Blocks { blocks, from, to: None }) => {
+                window.focus(&self.focus, cx);
+                if self.editor.head().block != blocks.start {
+                    let end = self.editor.forth(Place::new(blocks.start, 0, 0), Reach::Words);
+                    self.editor.go(end, false);
+                    self.moved(cx);
+                    self.follow = false;
+                }
+                if self.editor.blocks()[blocks.start].as_para().is_some() {
+                    cx.emit(Told::Style(from));
+                }
+            }
+            _ => {}
         }
         cx.notify();
     }
@@ -617,11 +777,15 @@ impl Writer {
             .as_table()
             .map(|t| (self.editor.head().block, self.editor.head().slot / t.columns(), self.editor.head().slot % t.columns()));
         match *what {
-            Do::Enter => self.editor.enter(),
+            Do::Enter | Do::EnterBack => self.editor.enter(),
+            Do::Zoom(by) => return self.zoom(if by == 0 { 1. } else { self.zoom + f32::from(by) / 10. }, cx),
+            Do::Leave | Do::Find | Do::Link => return cx.propagate(),
             Do::Tab => {
                 if !self.editor.tab(false) {
-                    // Two Chinese characters' room, as at the start of a paragraph.
-                    self.editor.insert("\u{3000}\u{3000}");
+                    // Two characters' room, as Chinese paragraphs begin with; one em in other scripts.
+                    let chinese = self.editor.words().text().chars().any(|c| iceoff_typeset::Kind::of(c) == iceoff_typeset::Kind::Han)
+                        || crate::words::is_chinese();
+                    self.editor.insert(if chinese { "\u{3000}\u{3000}" } else { "\u{2003}" });
                 }
             }
             Do::TabBack => {
@@ -673,7 +837,7 @@ impl Writer {
                 }
             }
         }
-        if matches!(what, Do::Enter | Do::Erase { .. } | Do::EraseLine) {
+        if matches!(what, Do::Enter | Do::EnterBack | Do::Erase { .. } | Do::EraseLine) {
             self.quiet.to = 1.;
         }
         self.changed(cx);
@@ -693,6 +857,36 @@ impl Writer {
         self.typed = Instant::now();
         self.moved(cx);
         cx.emit(Told::Changed);
+    }
+
+    // Finding
+
+    /// Looks for a text from where the caret is; nothing stops looking.
+    pub fn look_for(&mut self, text: Option<&str>, cx: &mut Context<Self>) {
+        cx.notify();
+        let Some(text) = text else {
+            self.found = None;
+            return;
+        };
+        let hits = find(self.editor.blocks(), text);
+        let here = self.editor.selection().ends().0;
+        let now = hits.iter().position(|h| h.ends().0 >= here).unwrap_or(0);
+        self.found = Some(Found { hits, now, text: text.to_owned(), version: self.editor.version() });
+        self.show_found(cx);
+    }
+
+    pub fn next_found(&mut self, back: bool, cx: &mut Context<Self>) {
+        let Some(f) = self.found.as_mut().filter(|f| !f.hits.is_empty()) else { return };
+        f.now = (f.now + if back { f.hits.len() - 1 } else { 1 }) % f.hits.len();
+        self.show_found(cx);
+    }
+
+    fn show_found(&mut self, cx: &mut Context<Self>) {
+        let Some(h) = self.found.as_ref().and_then(|f| f.hits.get(f.now)) else { return };
+        let (from, to) = h.ends();
+        self.editor.select(from, to);
+        self.late = false;
+        self.moved(cx);
     }
 
     // Copying
@@ -719,6 +913,7 @@ impl Writer {
         let Some(text) = item.text() else { return };
         match &self.copied {
             Some((was, blocks)) if *was == text => self.editor.paste(blocks.clone()),
+            _ if !self.editor.selection().is_caret() && address(&text).is_some() => self.editor.link(address(&text)),
             _ => self.editor.insert(&text),
         }
         self.editor.pause();
@@ -754,6 +949,60 @@ impl Writer {
         // A small picture stays its own size, and a tall one fits on the screen.
         let share = (size.0 as f32 / COLUMN).min(620. * size.0 as f32 / size.1 as f32 / COLUMN).clamp(0.2, 1.);
         self.editor.put(Block::Picture(Picture { caption: "".into(), file: Arc::new(file), share, size }));
+        self.changed(cx);
+    }
+
+    /// The other button: what is selected stays so where it was pressed, else the caret goes there.
+    pub fn press_other(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let (x, y) = self.inside(at);
+        let (place, late) = self.sheet.place_at(x, y, window);
+        let inside =
+            self.editor.extent().within(self.editor.blocks(), place.block, place.slot).is_some_and(|r| r.start <= place.at && place.at <= r.end);
+        if self.editor.selection().is_caret() || !inside {
+            self.editor.go(place, false);
+            self.late = late;
+            self.moved(cx);
+            self.follow = false;
+        }
+        cx.emit(Told::Menu(at));
+    }
+
+    // Links
+
+    /// The link the caret is in, and all of its letters.
+    pub fn linked(&self) -> Option<(Arc<str>, Range<usize>)> {
+        let words = self.editor.words();
+        let at = self.editor.head().at;
+        let (_, look) = words.runs_in(0..words.len()).find(|(r, l)| l.link.is_some() && r.start <= at && at <= r.end)?;
+        let to = look.link.clone()?;
+        let mut whole: Option<Range<usize>> = None;
+        for (r, _) in words.runs_in(0..words.len()).filter(|(_, l)| l.link.as_ref() == Some(&to)) {
+            whole = match whole {
+                Some(w) if w.end == r.start => Some(w.start..r.end),
+                Some(w) if w.start <= at && at <= w.end => Some(w),
+                _ => Some(r),
+            };
+        }
+        Some((to, whole?))
+    }
+
+    /// Makes what is selected a link, or the link the caret is in another one. An address on its own is written out.
+    pub fn link_to(&mut self, to: Option<Arc<str>>, cx: &mut Context<Self>) {
+        let head = self.editor.head();
+        if self.editor.selection().is_caret() {
+            if let Some((_, r)) = self.linked() {
+                self.editor.select(Place { at: r.start, ..head }, Place { at: r.end, ..head });
+            } else if let Some(to) = &to {
+                let shown = to.trim_start_matches("https://").trim_start_matches("mailto:").to_owned();
+                self.editor.insert(&shown);
+                let end = self.editor.head();
+                self.editor.select(Place { at: end.at - shown.len(), ..end }, end);
+            }
+        }
+        self.editor.link(to);
+        let end = self.editor.selection().ends().1;
+        self.editor.go(end, false);
         self.changed(cx);
     }
 
@@ -804,7 +1053,7 @@ impl Writer {
     }
 }
 
-fn bytes_of(text: &str, unit: usize) -> usize {
+pub fn bytes_of(text: &str, unit: usize) -> usize {
     let mut seen = 0;
     for (i, c) in text.char_indices() {
         if seen >= unit {
@@ -813,6 +1062,24 @@ fn bytes_of(text: &str, unit: usize) -> usize {
         seen += c.len_utf16();
     }
     text.len()
+}
+
+/// An address a link can lead to, if a text is one. Only to the web and to mail: nothing a document says can start anything else.
+pub fn address(text: &str) -> Option<Arc<str>> {
+    let t = text.trim();
+    if t.is_empty() || t.contains(char::is_whitespace) {
+        return None;
+    }
+    let low = t.to_lowercase();
+    if ["https://", "http://", "mailto:"].iter().any(|s| low.starts_with(s) && t.len() > s.len()) {
+        return Some(t.into());
+    }
+    let host = low.split(['/', '?', '#']).next().unwrap_or_default();
+    let named = host.rsplit_once('.').is_some_and(|(a, b)| !a.is_empty() && b.len() >= 2 && b.chars().all(char::is_alphabetic));
+    if !named || low.contains(':') {
+        return None;
+    }
+    Some(if host.contains('@') { format!("mailto:{t}") } else { format!("https://{t}") }.into())
 }
 
 /// A cell's text as a figure, if it is one: "1,200", "NT$ 35", "12%".
@@ -906,7 +1173,7 @@ impl EntityInputHandler for Writer {
         let b = self.sheet.caret(Place { at: r.end, ..head }, true)?;
         let w = if (a.y - b.y).abs() < 1. { (b.x - a.x).max(1.) } else { 1. };
         // A little lower than the letters, so that the candidates do not touch them.
-        Some(Area { h: a.h + 5., w, ..a }.at(self.origin()))
+        Some(self.at().area(Area { h: a.h + 5., w, ..a }))
     }
 
     fn character_index_for_point(&mut self, p: Point<Pixels>, window: &mut Window, _: &mut Context<Self>) -> Option<usize> {

@@ -7,14 +7,14 @@ use gpui::{
     Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder,
     Pixels, Point, ScrollDelta, ScrollEvent, Style, Window, fill, point, prelude::*, px, relative, size,
 };
-use iceoff_doc::{Extent, Role};
+use iceoff_doc::{Block, Extent, Role};
 
 use crate::look::{QUOTE, STEP};
 use crate::rail;
-use crate::set::{Area, small};
+use crate::set::{Area, At, small};
 use crate::sheet::{Body, Row, Shown};
 use crate::words;
-use crate::writer::{DESK, Do, FOOT, HEAD, Hold, Told, Writer};
+use crate::writer::{DESK, Do, FOOT, HEAD, Hold, Writer};
 
 pub struct Paper {
     pub writer: Entity<Writer>,
@@ -56,7 +56,8 @@ impl Element for Paper {
         self.writer.update(cx, |w, cx| w.prepare(bounds, window, cx));
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let mut over = vec![];
-        for (mut element, at) in self.beside(cx) {
+        let focused = self.writer.read(cx).focus.is_focused(window);
+        for (mut element, at) in if focused { self.beside(cx) } else { vec![] } {
             window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
                 element.prepaint_as_root(at, size(AvailableSpace::MaxContent, AvailableSpace::MaxContent), window, cx);
             });
@@ -98,44 +99,45 @@ impl Paper {
     fn beside(&self, cx: &App) -> Vec<(AnyElement, Point<Pixels>)> {
         let w = self.writer.read(cx);
         let light = w.light;
-        let origin = w.origin();
+        let at = w.at();
         let here = w.editor.head();
         let row = &w.sheet.rows[here.block];
         let mut made = vec![];
         let shown = 1. - w.quiet.now;
+        let named = w.named();
         if shown > 0.02
-            && w.editor.selection().is_caret()
-            && w.frame.margin >= 90.
-            && let (Some(p), Some(s)) = (row.block.as_para(), &row.shown)
+            && w.hold.is_none()
+            && w.frame.margin * at.zoom >= 90.
+            && let Some(r) = w.sheet.rows.get(named)
+            && let Some(s) = &r.shown
         {
             let writer = self.writer.clone();
-            let words = &s.slots[0].2;
-            let y = row.top + words.base() - words.size() * 0.36 - 12.;
-            let name = gpui::div()
-                .id("style")
-                .w(px(78.))
-                .h(px(24.))
-                .flex()
-                .items_center()
-                .justify_end()
-                .child(
-                    gpui::div()
-                        .px(px(7.))
-                        .py(px(2.))
-                        .rounded(px(6.))
-                        .text_size(px(12.))
-                        .line_height(px(18.))
-                        .text_color(light.faint.opacity(shown))
-                        .hover(|s| s.bg(light.hover).text_color(light.soft))
-                        .child(name_of(p.role)),
-                )
-                .cursor(CursorStyle::PointingHand)
-                .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    writer.update(cx, |_, cx| cx.emit(Told::Style(e.position)));
-                });
-            made.push((name.into_any_element(), origin + point(px(-w.frame.margin + 6.), px(y))));
+            let (name, middle) = match &*r.block {
+                Block::Para(p) => (name_of(p.role), s.slots[0].2.base() - s.slots[0].2.size() * 0.36),
+                Block::Picture(_) => (words::a_picture(), 14.),
+                Block::Table(_) => (words::table(), 20.),
+            };
+            let name = gpui::div().id("name").w(px(78.)).h(px(24.)).flex().items_center().justify_end().child(
+                gpui::div()
+                    .id("name-itself")
+                    .occlude()
+                    .px(px(7.))
+                    .py(px(2.))
+                    .rounded(px(6.))
+                    .text_size(px(12.))
+                    .line_height(px(18.))
+                    .text_color(light.faint.opacity(shown))
+                    .hover(|s| s.bg(light.hover).text_color(light.soft))
+                    .cursor(CursorStyle::PointingHand)
+                    .tooltip(crate::bar::hint(words::name_tip().to_owned(), light))
+                    .child(name)
+                    .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        writer.update(cx, |w, cx| w.hold_block(named, e.position, cx));
+                    }),
+            );
+            made.push((name.into_any_element(), at.point(0., r.top + middle) - point(at.len(w.frame.margin) - px(6.), px(15.))));
         }
         let bar: Option<(Vec<Tool>, f32, f32)> = match row.shown.as_deref() {
             Some(Shown { body: Body::Table(g), .. }) => Some((
@@ -148,7 +150,7 @@ impl Paper {
                     ("trash", words::remove_table(), Do::RemoveBlock, false),
                 ],
                 w.frame.width,
-                row.top - 42.,
+                row.top,
             )),
             Some(Shown { body: Body::Picture(_, a), .. }) => {
                 Some((vec![("trash", words::remove_picture(), Do::RemoveBlock, false)], a.right() - 8., row.top + 8.))
@@ -156,32 +158,68 @@ impl Paper {
             _ => None,
         };
         if let Some((tools, right, y)) = bar.filter(|_| shown > 0.02 && w.hold.is_none()) {
+            // Beside the table, where it covers nothing; above it only where there is no room beside it.
+            let beside = tools.len() > 1 && w.frame.margin * at.zoom >= 60.;
             let wide = 30. * tools.len() as f32 + 8.;
-            let bar = gpui::div()
-                .id("tools")
-                .occlude()
-                .flex()
-                .p(px(3.))
-                .rounded(px(9.))
-                .bg(light.raised)
-                .border_1()
-                .border_color(light.line)
-                .shadow(vec![gpui::BoxShadow {
-                    blur_radius: px(14.),
-                    color: light.shadow.opacity(0.5),
-                    inset: false,
-                    offset: point(px(0.), px(3.)),
-                    spread_radius: px(0.),
-                }])
-                .opacity(shown)
-                .children(tools.into_iter().map(|(icon, tip, what, on)| {
+            let corner = at.point(right, y);
+            let place = if beside {
+                corner + point(px(14.), px(0.))
+            } else if tools.len() > 1 {
+                corner - point(px(wide), px(42.))
+            } else {
+                corner - point(px(wide), px(0.))
+            };
+            let bar = raised(light, shown).id("tools").occlude().flex().when(beside, |d| d.flex_col()).p(px(3.)).children(tools.into_iter().map(
+                |(icon, tip, what, on)| {
                     let writer = self.writer.clone();
                     crate::bar::button(icon, tip.to_owned(), on, light)
-                        .size(px(30.))
-                        .h(px(26.))
+                        .w(px(30.))
+                        .h(px(27.))
                         .on_click(move |_, window, cx| writer.update(cx, |w, cx| w.act(&what, window, cx)))
-                }));
-            made.push((bar.into_any_element(), origin + point(px(right - wide), px(y))));
+                },
+            ));
+            made.push((bar.into_any_element(), place));
+        }
+        // Where the link the caret is in leads.
+        if let (true, Some((to, r)), Some(s)) = (w.editor.selection().is_caret(), w.linked(), &row.shown) {
+            let (x, y, words) = &s.slots[here.slot];
+            let c = words.caret(r.start, false);
+            let shown_as = to.trim_start_matches("https://").trim_start_matches("http://").trim_start_matches("mailto:");
+            let shown_as: String =
+                if shown_as.chars().count() > 46 { shown_as.chars().take(45).chain(['…']).collect() } else { shown_as.to_owned() };
+            let card = raised(light, 1.)
+                .id("link")
+                .occlude()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .px(px(10.))
+                .py(px(4.))
+                .text_size(px(13.))
+                .line_height(px(20.))
+                .whitespace_nowrap()
+                .text_color(light.accent)
+                .cursor(CursorStyle::PointingHand)
+                .hover(|s| s.bg(light.raised.blend(light.hover)))
+                .child(shown_as)
+                .child(gpui::svg().path("out").size(px(16.)).text_color(light.accent))
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                })
+                .on_click(move |_, _, cx| cx.open_url(&to));
+            let y = row.top + y + words.line_height() * ((c.y / words.line_height()).floor() + 1.) + 3.;
+            made.push((card.into_any_element(), at.point(x + c.x, y)));
+        }
+        // What the figures selected come to, right under them.
+        if let (Extent::Cells { block, columns, rows }, Some(f)) = (w.editor.extent(), w.figures())
+            && let Some(Shown { body: Body::Table(g), .. }) = w.sheet.rows[block].shown.as_deref()
+        {
+            let sum: f64 = f.iter().sum();
+            let words = words::sum(sum, sum / f.len() as f64);
+            let (x, y) = (g.columns[columns.start].0, w.sheet.rows[block].top + g.rows[rows.end - 1].0 + g.rows[rows.end - 1].1 + 8.);
+            let card = raised(light, 1.).px(px(11.)).py(px(5.)).text_size(px(13.)).line_height(px(20.)).whitespace_nowrap().child(words);
+            made.push((card.into_any_element(), at.point(x, y)));
         }
         made
     }
@@ -193,9 +231,10 @@ impl Paper {
         let cursor = match (&w.hold, w.grip(x, y)) {
             (Some(Hold::Column { .. } | Hold::Side { .. }), _) => CursorStyle::ResizeLeftRight,
             (Some(Hold::Words { .. }), _) => CursorStyle::IBeam,
-            (Some(Hold::Rail { .. }), _) => CursorStyle::Arrow,
+            (Some(Hold::Blocks { .. }), _) => CursorStyle::ClosedHand,
+            (Some(Hold::Rail { .. } | Hold::Text { .. }), _) => CursorStyle::Arrow,
             (None, _) if rail::over(w, at).is_some() => CursorStyle::PointingHand,
-            (None, _) if rail::is_over(w, at) => CursorStyle::Arrow,
+            (None, _) if rail::is_over(w, at).0 => CursorStyle::Arrow,
             (None, Some(_)) => CursorStyle::ResizeLeftRight,
             (None, None) if x < -w.frame.margin || x > w.frame.width + w.frame.margin => CursorStyle::Arrow,
             (None, None) => CursorStyle::IBeam,
@@ -204,7 +243,13 @@ impl Paper {
 
         let (writer, hit) = (self.writer.clone(), hitbox.clone());
         window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
-            if !phase.bubble() || e.button != MouseButton::Left || !hit.is_hovered(window) {
+            if !phase.bubble() || !hit.is_hovered(window) {
+                return;
+            }
+            if e.button == MouseButton::Right {
+                return writer.update(cx, |w, cx| w.press_other(e.position, window, cx));
+            }
+            if e.button != MouseButton::Left {
                 return;
             }
             writer.update(cx, |w, cx| {
@@ -213,7 +258,7 @@ impl Paper {
                     let y = w.sheet.rows[block].top + HEAD + DESK - w.frame.high() * 0.14;
                     return w.scroll_to(y, true, cx);
                 }
-                if rail::is_over(w, e.position) {
+                if rail::is_over(w, e.position).0 {
                     let t = rail::thumb(w);
                     let y = f32::from(e.position.y - w.frame.view.top());
                     let grip = if y >= t.y && y < t.bottom() { y - t.y } else { t.h / 2. };
@@ -232,10 +277,16 @@ impl Paper {
                 let moved = w.mouse != e.position;
                 w.mouse = e.position;
                 if w.hold.is_some() {
-                    return if e.pressed_button == Some(MouseButton::Left) { w.drag(e.position, window, cx) } else { w.release(cx) };
+                    return if e.pressed_button == Some(MouseButton::Left) { w.drag(e.position, window, cx) } else { w.release(window, cx) };
                 }
-                let over = f32::from(u8::from(hit.is_hovered(window) && rail::is_over(w, e.position)));
-                if moved && (over != w.rail.to || w.quiet.to != 0. || over > 0.) {
+                let (on, near) = rail::is_over(w, e.position);
+                if on && hit.is_hovered(window) {
+                    w.rail_at = f32::from(e.position.y - w.frame.view.top());
+                }
+                let over = f32::from(u8::from(hit.is_hovered(window) && near));
+                let named = w.named();
+                if moved && (over != w.rail.to || w.quiet.to != 0. || over > 0. || named != w.was_named) {
+                    w.was_named = named;
                     w.rail.to = over;
                     w.quiet.to = 0.;
                     cx.notify();
@@ -243,11 +294,11 @@ impl Paper {
             });
         });
         let writer = self.writer.clone();
-        window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+        window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
             if phase.bubble() && e.button == MouseButton::Left {
                 writer.update(cx, |w, cx| {
                     if w.hold.is_some() {
-                        w.release(cx);
+                        w.release(window, cx);
                     }
                 });
             }
@@ -262,9 +313,28 @@ impl Paper {
                 ScrollDelta::Pixels(p) => (f32::from(p.y), false),
                 ScrollDelta::Lines(l) => (l.y * 34., true),
             };
-            writer.update(cx, |w, cx| w.scroll_by(-by, smooth, cx));
+            writer.update(cx, |w, cx| {
+                if e.modifiers.secondary(cx) {
+                    // A wheel with the command key held is how sheets are brought nearer everywhere.
+                    let to = w.zoom * (by / 400.).exp();
+                    return w.zoom(if smooth { w.zoom + 0.1 * by.signum() } else { to }, cx);
+                }
+                w.scroll_by(-by / w.zoom, smooth, cx);
+            });
         });
     }
+}
+
+/// A small card that lies above the sheet.
+fn raised(light: crate::look::Light, shown: f32) -> gpui::Div {
+    let shadow = gpui::BoxShadow {
+        blur_radius: px(14.),
+        color: light.shadow.opacity(0.5),
+        inset: false,
+        offset: point(px(0.), px(3.)),
+        spread_radius: px(0.),
+    };
+    gpui::div().rounded(px(9.)).bg(light.raised).border_1().border_color(light.line).shadow(vec![shadow]).opacity(shown)
 }
 
 pub fn name_of(role: Role) -> &'static str {
@@ -283,27 +353,27 @@ pub fn name_of(role: Role) -> &'static str {
 
 fn paint_sheet(w: &Writer, focused: bool, window: &mut Window) {
     let light = &w.light;
-    let origin = w.origin();
+    let origin = w.at();
     let (f, high) = (w.frame, w.sheet.height());
     let sheet = Area { h: (high + HEAD + FOOT).max(f.high() - 2. * DESK), w: f.width + 2. * f.margin, x: -f.margin, y: -HEAD };
     let shadow = |blur: f32, y: f32, a: f32| gpui::BoxShadow {
-        blur_radius: px(blur),
+        blur_radius: origin.len(blur),
         color: light.shadow.opacity(a),
         inset: false,
-        offset: point(px(0.), px(y)),
+        offset: point(px(0.), origin.len(y)),
         spread_radius: px(0.),
     };
-    let round = Corners::all(px(6.));
-    window.paint_drop_shadows(sheet.at(origin), round, &[shadow(2., 1., 0.55), shadow(22., 6., 0.3)]);
-    window.paint_quad(fill(sheet.at(origin), light.sheet).corner_radii(round));
+    let round = Corners::all(origin.len(6.));
+    window.paint_drop_shadows(origin.area(sheet), round, &[shadow(2., 1., 0.55), shadow(22., 6., 0.3)]);
+    window.paint_quad(fill(origin.area(sheet), light.sheet).corner_radii(round));
 
     let (top, bottom) = (w.scroll - DESK - HEAD - 60., w.scroll - DESK - HEAD + f.high() + 60.);
     for (k, y) in w.sheet.pages.iter().enumerate().filter(|(_, y)| **y > top && **y < bottom) {
         let words = small(&(k + 2).to_string(), 11., FontWeight::NORMAL, window);
         let right = f.width + f.margin;
         let y = *y - 6.;
-        window.paint_quad(fill(Area { h: 1., w: 22., x: right - 22., y }.at(origin), light.line));
-        words.paint(origin + point(px(right - 29. - words.end_of(0)), px(y - words.line_height() / 2.)), light.faint, light, window);
+        window.paint_quad(fill(origin.area(Area { h: 1., w: 22., x: right - 22., y }), light.line));
+        words.paint(origin.to(right - 29. - words.end_of(0), y - words.line_height() / 2.), light.faint, light, window);
     }
 
     let extent = w.editor.extent();
@@ -314,16 +384,24 @@ fn paint_sheet(w: &Writer, focused: bool, window: &mut Window) {
     let mut i = w.sheet.row_at(top);
     while let Some(r) = w.sheet.rows.get(i).filter(|r| r.top < bottom) {
         let Some(shown) = r.shown.as_deref() else { break };
-        let at = origin + point(px(0.), px(r.top));
+        let at = origin.to(0., r.top);
         for (x, y, words) in &shown.slots {
-            words.paint_back(at + point(px(*x), px(*y)), light, window);
+            words.paint_back(at.to(*x, *y), light, window);
         }
-        if selected {
+        for (k, h) in w.found.iter().flat_map(|f| f.hits.iter().enumerate()).filter(|(_, h)| h.block == i) {
+            let (x, y, words) = &shown.slots[h.slot];
+            let now = w.found.as_ref().is_some_and(|f| f.now == k);
+            for a in words.areas(&h.range, false) {
+                let a = Area { h: a.h - 6., y: a.y + 3., ..a };
+                window.paint_quad(fill(at.to(*x, *y).area(a), light.found.opacity(if now { 0.6 } else { 0.28 })).corner_radii(at.len(3.)));
+            }
+        }
+        if selected && w.found.as_ref().is_none_or(|f| f.hits.get(f.now).is_none_or(|h| h.ends() != w.editor.selection().ends())) {
             match &shown.body {
                 Body::Table(g) if cells || shown.slots.len() > 1 && matches!(extent, Extent::Across { .. }) => {
                     for s in 0..shown.slots.len() {
                         if extent.within(w.editor.blocks(), i, s).is_some() {
-                            window.paint_quad(fill(g.cell(s).at(at), color));
+                            window.paint_quad(fill(at.area(g.cell(s)), color));
                         }
                     }
                 }
@@ -331,55 +409,82 @@ fn paint_sheet(w: &Writer, focused: bool, window: &mut Window) {
                     for (s, (x, y, words)) in shown.slots.iter().enumerate() {
                         let Some(range) = extent.within(w.editor.blocks(), i, s) else { continue };
                         let areas = words.areas(&range, i < last);
-                        paint_selection(&areas, at + point(px(*x), px(*y)), color, window);
+                        paint_selection(&areas, at.to(*x, *y), color, window);
                     }
                     if let Body::Picture(_, a) = &shown.body
                         && matches!(extent, Extent::Across { .. })
                         && extent.within(w.editor.blocks(), i, 0).is_some()
                     {
                         window.paint_quad(
-                            gpui::outline(Area { h: a.h + 6., w: a.w + 6., x: a.x - 3., y: a.y - 3. }.at(at), light.accent, gpui::BorderStyle::Solid)
-                                .border_widths(px(2.))
-                                .corner_radii(px(9.)),
+                            gpui::outline(
+                                at.area(Area { h: a.h + 6., w: a.w + 6., x: a.x - 3., y: a.y - 3. }),
+                                light.accent,
+                                gpui::BorderStyle::Solid,
+                            )
+                            .border_widths(at.len(2.))
+                            .corner_radii(at.len(9.)),
                         );
                     }
                 }
             }
         }
-        paint_row(w, i, r, shown, at, window);
+        paint_row(w, i, r, shown, focused, at, window);
         i += 1;
+    }
+
+    match &w.hold {
+        // What is dragged pales where it was, and a line shows where it would come to stand.
+        Some(Hold::Blocks { blocks, to: Some(to), .. }) => {
+            let rows = &w.sheet.rows;
+            let (a, b) = (rows[blocks.start].top - 4., rows[blocks.end - 1].bottom() + 4.);
+            window.paint_quad(fill(origin.area(Area { h: b - a, w: f.width + 40., x: -30., y: a }), light.sheet.opacity(0.62)));
+            if *to < blocks.start || *to > blocks.end {
+                let y = match (to.checked_sub(1).map(|k| rows[k].bottom()), rows.get(*to)) {
+                    (Some(above), Some(below)) => (above + below.top) / 2.,
+                    (Some(above), None) => above + 8.,
+                    _ => -8.,
+                };
+                window.paint_quad(fill(origin.area(Area { h: 3., w: f.width, x: 0., y: y - 1.5 }), light.accent).corner_radii(origin.len(1.5)));
+            }
+        }
+        Some(Hold::Text { to: Some((to, late)), .. }) => {
+            if let Some(a) = w.sheet.caret(*to, *late) {
+                window.paint_quad(fill(origin.area(Area { w: 2.5, x: a.x - 1.2, ..a }), light.accent).corner_radii(origin.len(1.2)));
+            }
+        }
+        _ => {}
     }
 
     let head = w.editor.head();
     if let (Some(range), Some(shown)) = (w.editor.making(), w.sheet.rows[head.block].shown.as_deref()) {
         let (x, y, words) = &shown.slots[head.slot];
-        words.paint_making(origin + point(px(*x), px(w.sheet.rows[head.block].top + y)), &range, light, window);
+        words.paint_making(origin.to(*x, w.sheet.rows[head.block].top + y), &range, light, window);
     }
     if focused && !selected {
         let now = Instant::now();
         let (glow, _) = w.caret.glow(now);
         let a = w.caret.area(now);
-        window.paint_quad(fill(Area { w: 2., x: a.x - 1., ..a }.at(origin), light.accent.opacity(glow)).corner_radii(px(1.)));
+        window.paint_quad(fill(origin.area(Area { w: 2., x: a.x - 1.4, ..a }), light.accent.opacity(glow)).corner_radii(origin.len(1.)));
     }
 }
 
 /// Lines selected one under the other, rounded where the whole of them has a corner.
-fn paint_selection(areas: &[Area], at: Point<Pixels>, color: Hsla, window: &mut Window) {
+fn paint_selection(areas: &[Area], at: At, color: Hsla, window: &mut Window) {
     for (k, a) in areas.iter().enumerate() {
         let (above, below) = (k.checked_sub(1).map(|k| areas[k]), areas.get(k + 1));
         let covered = |n: Option<Area>, x: f32| n.is_some_and(|n| x >= n.x - 0.5 && x <= n.right() + 0.5);
-        let r = |free: bool| px(if free { 4. } else { 0. });
+        let r = |free: bool| at.len(if free { 4. } else { 0. });
         let corners = Corners {
             bottom_left: r(!covered(below.copied(), a.x)),
             bottom_right: r(!covered(below.copied(), a.right())),
             top_left: r(!covered(above, a.x)),
             top_right: r(!covered(above, a.right())),
         };
-        window.paint_quad(fill(a.at(at), color).corner_radii(corners));
+        window.paint_quad(fill(at.area(*a), color).corner_radii(corners));
     }
 }
 
-fn paint_row(w: &Writer, i: usize, r: &Row, shown: &Shown, at: Point<Pixels>, window: &mut Window) {
+fn paint_row(w: &Writer, i: usize, r: &Row, shown: &Shown, focused: bool, at: At, window: &mut Window) {
     let light = &w.light;
     let here = w.editor.head();
     match &shown.body {
@@ -397,12 +502,12 @@ fn paint_row(w: &Writer, i: usize, r: &Row, shown: &Shown, at: Point<Pixels>, wi
                 let last = w.sheet.rows.get(i + 1).is_none_or(|n| n.role() != Role::Quote);
                 let (from, to) = (if first { 4. } else { 0. }, if last { 4. } else { 0. });
                 window.paint_quad(
-                    fill(Area { h: words.height() - from - to, w: 3., x: x - QUOTE, y: from }.at(at), light.accent.opacity(0.55))
-                        .corner_radii(px(1.5)),
+                    fill(at.area(Area { h: words.height() - from - to, w: 3., x: x - QUOTE, y: from }), light.accent.opacity(0.55))
+                        .corner_radii(at.len(1.5)),
                 );
             }
             if role.is_list() {
-                paint_sign(r, at + point(px(*x), px(*y)), words.base(), words.size(), light, window);
+                paint_sign(r, at.to(*x, *y), words.base(), words.size(), light, window);
             }
             let empty = w.editor.blocks().len() == 1 || role.is_heading();
             if words.rich.is_empty() && here.block == i && empty {
@@ -413,24 +518,24 @@ fn paint_row(w: &Writer, i: usize, r: &Row, shown: &Shown, at: Point<Pixels>, wi
                     &crate::set::Way { balance: false, figures: false, hang: false, width: 9999. },
                     window,
                 );
-                ghost.paint(at + point(px(*x), px(*y)), light.faint.opacity(0.6), light, window);
+                ghost.paint(at.to(*x, *y), light.faint.opacity(0.6), light, window);
             }
-            words.paint(at + point(px(*x), px(*y)), color, light, window);
+            words.paint(at.to(*x, *y), color, light, window);
         }
         Body::Picture(picture, a) => {
-            let bounds = a.at(at);
+            let bounds = at.area(*a);
             match picture {
                 Some(p) => {
-                    let _ = window.paint_image(bounds, bounds, Corners::all(px(6.)), p.clone(), 0, false);
+                    let _ = window.paint_image(bounds, bounds, Corners::all(at.len(6.)), p.clone(), 0, false);
                 }
-                None => window.paint_quad(fill(bounds, light.hover).corner_radii(px(6.))),
+                None => window.paint_quad(fill(bounds, light.hover).corner_radii(at.len(6.))),
             }
-            let on = here.block == i;
+            let on = here.block == i && focused;
             if on {
                 window.paint_quad(
-                    gpui::outline(Area { h: a.h + 6., w: a.w + 6., x: a.x - 3., y: a.y - 3. }.at(at), light.accent, gpui::BorderStyle::Solid)
-                        .border_widths(px(2.))
-                        .corner_radii(px(9.)),
+                    gpui::outline(at.area(Area { h: a.h + 6., w: a.w + 6., x: a.x - 3., y: a.y - 3. }), light.accent, gpui::BorderStyle::Solid)
+                        .border_widths(at.len(2.))
+                        .corner_radii(at.len(9.)),
                 );
             }
             let (mx, my) = w.inside(w.mouse);
@@ -438,9 +543,9 @@ fn paint_row(w: &Writer, i: usize, r: &Row, shown: &Shown, at: Point<Pixels>, wi
                 for x in [a.x + 7., a.right() - 12.] {
                     let grip = Area { h: 40., w: 5., x, y: a.y + a.h / 2. - 20. };
                     window.paint_quad(
-                        fill(grip.at(at), gpui::white().opacity(0.92))
-                            .corner_radii(px(2.5))
-                            .border_widths(px(0.5))
+                        fill(at.area(grip), gpui::white().opacity(0.92))
+                            .corner_radii(at.len(2.5))
+                            .border_widths(at.len(0.5))
                             .border_color(gpui::black().opacity(0.35)),
                     );
                 }
@@ -448,9 +553,9 @@ fn paint_row(w: &Writer, i: usize, r: &Row, shown: &Shown, at: Point<Pixels>, wi
             let (x, y, words) = &shown.slots[0];
             if words.rich.is_empty() && on {
                 let ghost = small(words::caption(), 13.5, FontWeight::NORMAL, window);
-                ghost.paint(at + point(px(*x), px(*y + 1.)), light.faint, light, window);
+                ghost.paint(at.to(*x, *y + 1.), light.faint, light, window);
             }
-            words.paint(at + point(px(*x), px(*y)), light.soft, light, window);
+            words.paint(at.to(*x, *y), light.soft, light, window);
         }
         Body::Table(g) => {
             let wide = w.frame.width;
@@ -459,45 +564,47 @@ fn paint_row(w: &Writer, i: usize, r: &Row, shown: &Shown, at: Point<Pixels>, wi
             for (k, (y, h)) in g.rows.iter().enumerate() {
                 let head = g.head && k == 0 && g.rows.len() > 1;
                 let line = Area { h: if head { 1.5 } else { 1. }, w: wide, x: 0., y: (y + h).round() - 1. };
-                window.paint_quad(fill(line.at(at), if head { light.faint } else { light.line }));
+                window.paint_quad(fill(at.area(line), if head { light.faint } else { light.line }));
             }
             if !g.head {
-                window.paint_quad(fill(Area { h: 1., w: wide, x: 0., y: 0. }.at(at), light.line));
+                window.paint_quad(fill(at.area(Area { h: 1., w: wide, x: 0., y: 0. }), light.line));
             }
             if inside {
                 for (x, width) in &g.columns[..g.columns.len() - 1] {
-                    window.paint_quad(fill(Area { h: shown.height, w: 1., x: (x + width).round(), y: 0. }.at(at), light.line.opacity(0.8)));
+                    window.paint_quad(fill(at.area(Area { h: shown.height, w: 1., x: (x + width).round(), y: 0. }), light.line.opacity(0.8)));
                 }
             }
             for (s, (x, y, words)) in shown.slots.iter().enumerate() {
-                if (here.block, here.slot) == (i, s) && w.editor.selection().anchor.same_words(here) {
+                if focused && (here.block, here.slot) == (i, s) && w.editor.selection().anchor.same_words(here) {
                     let c = g.cell(s);
                     window.paint_quad(
-                        gpui::outline(Area { h: c.h - 1., w: c.w + 1., ..c }.at(at), light.accent, gpui::BorderStyle::Solid)
-                            .border_widths(px(1.5))
-                            .corner_radii(px(4.)),
+                        gpui::outline(at.area(Area { h: c.h - 1., w: c.w + 1., ..c }), light.accent, gpui::BorderStyle::Solid)
+                            .border_widths(at.len(1.5))
+                            .corner_radii(at.len(4.)),
                     );
                 }
                 let color = if g.head && s < g.columns.len() { light.soft } else { light.ink };
-                words.paint(at + point(px(*x), px(*y)), color, light, window);
+                words.paint(at.to(*x, *y), color, light, window);
             }
         }
     }
 }
 
 /// What stands before a point of a list.
-fn paint_sign(r: &Row, at: Point<Pixels>, base: f32, em: f32, light: &crate::look::Light, window: &mut Window) {
+fn paint_sign(r: &Row, at: At, base: f32, em: f32, light: &crate::look::Light, window: &mut Window) {
     let middle = base - em * 0.36;
     let depth = r.block.as_para().map_or(0, |p| p.depth);
     match r.role() {
         Role::Bullet => match depth % 3 {
-            0 => window.paint_quad(fill(Area { h: 5.5, w: 5.5, x: -STEP / 2. - 4., y: middle - 2.75 }.at(at), light.soft).corner_radii(px(2.75))),
+            0 => {
+                window.paint_quad(fill(at.area(Area { h: 5.5, w: 5.5, x: -STEP / 2. - 4., y: middle - 2.75 }), light.soft).corner_radii(at.len(2.75)))
+            }
             1 => window.paint_quad(
-                gpui::outline(Area { h: 6., w: 6., x: -STEP / 2. - 4., y: middle - 3. }.at(at), light.soft, gpui::BorderStyle::Solid)
-                    .border_widths(px(1.25))
-                    .corner_radii(px(3.)),
+                gpui::outline(at.area(Area { h: 6., w: 6., x: -STEP / 2. - 4., y: middle - 3. }), light.soft, gpui::BorderStyle::Solid)
+                    .border_widths(at.len(1.25))
+                    .corner_radii(at.len(3.)),
             ),
-            _ => window.paint_quad(fill(Area { h: 1.5, w: 8., x: -STEP / 2. - 5., y: middle - 0.75 }.at(at), light.soft)),
+            _ => window.paint_quad(fill(at.area(Area { h: 1.5, w: 8., x: -STEP / 2. - 5., y: middle - 0.75 }), light.soft)),
         },
         Role::Number => {
             let n = r.number;
@@ -507,22 +614,23 @@ fn paint_sign(r: &Row, at: Point<Pixels>, base: f32, em: f32, light: &crate::loo
                 _ => format!("{n})"),
             };
             let words = small(&text, em * 0.94, FontWeight::NORMAL, window);
-            words.paint(at + point(px(-7. - words.end_of(0)), px(base - words.base())), light.soft, light, window);
+            words.paint(at.to(-7. - words.end_of(0), base - words.base()), light.soft, light, window);
         }
         Role::Task(done) => {
             let a = Area { h: 17., w: 17., x: -STEP + 1., y: middle - 8.5 };
             if done {
-                window.paint_quad(fill(a.at(at), light.accent).corner_radii(px(5.)));
-                let mut tick = PathBuilder::stroke(px(1.9));
-                let o = at + point(px(a.x), px(a.y));
-                tick.move_to(o + point(px(4.6), px(8.9)));
-                tick.line_to(o + point(px(7.4), px(11.7)));
-                tick.line_to(o + point(px(12.5), px(5.8)));
+                window.paint_quad(fill(at.area(a), light.accent).corner_radii(at.len(5.)));
+                let mut tick = PathBuilder::stroke(at.len(1.9));
+                let o = at.to(a.x, a.y);
+                tick.move_to(o.point(4.6, 8.9));
+                tick.line_to(o.point(7.4, 11.7));
+                tick.line_to(o.point(12.5, 5.8));
                 if let Ok(path) = tick.build() {
                     window.paint_path(path, light.sheet);
                 }
             } else {
-                window.paint_quad(gpui::outline(a.at(at), light.faint, gpui::BorderStyle::Solid).border_widths(px(1.5)).corner_radii(px(5.)));
+                window
+                    .paint_quad(gpui::outline(at.area(a), light.faint, gpui::BorderStyle::Solid).border_widths(at.len(1.5)).corner_radii(at.len(5.)));
             }
         }
         _ => {}

@@ -33,9 +33,35 @@ impl Area {
     pub fn has(self, x: f32, y: f32) -> bool {
         x >= self.x && x < self.right() && y >= self.y && y < self.bottom()
     }
+}
 
-    pub fn at(self, origin: Point<Pixels>) -> Bounds<Pixels> {
-        Bounds::new(origin + point(px(self.x), px(self.y)), size(px(self.w), px(self.h)))
+/// Where the sheet's own measure begins in the window, and how large it is shown.
+#[derive(Clone, Copy)]
+pub struct At {
+    pub origin: Point<Pixels>,
+    pub zoom: f32,
+}
+
+impl At {
+    /// For what is not part of the sheet: always its own size.
+    pub fn plain(origin: Point<Pixels>) -> Self {
+        Self { origin, zoom: 1. }
+    }
+
+    pub fn len(self, long: f32) -> Pixels {
+        px(long * self.zoom)
+    }
+
+    pub fn point(self, x: f32, y: f32) -> Point<Pixels> {
+        self.origin + point(self.len(x), self.len(y))
+    }
+
+    pub fn to(self, x: f32, y: f32) -> Self {
+        Self { origin: self.point(x, y), ..self }
+    }
+
+    pub fn area(self, a: Area) -> Bounds<Pixels> {
+        Bounds::new(self.point(a.x, a.y), size(self.len(a.w), self.len(a.h)))
     }
 }
 
@@ -184,19 +210,19 @@ impl Words {
     }
 
     /// What lies behind the letters: the marker's colours.
-    pub fn paint_back(&self, origin: Point<Pixels>, light: &Light, window: &mut Window) {
+    pub fn paint_back(&self, at: At, light: &Light, window: &mut Window) {
         for (range, look) in self.rich.runs_in(0..self.rich.len()) {
             let Some(m) = look.marker else { continue };
             for a in self.areas(&range, false) {
                 let (h, middle) = (self.setting.size * 1.36, self.base - self.setting.size * 0.36);
                 let a = Area { h, w: a.w + 3., x: a.x - 1.5, y: a.y + middle - h / 2. };
-                window.paint_quad(fill(a.at(origin), light.marker(m)).corner_radii(px(3.)));
+                window.paint_quad(fill(at.area(a), light.marker(m)).corner_radii(at.len(3.)));
             }
         }
     }
 
-    pub fn paint(&self, origin: Point<Pixels>, color: Hsla, light: &Light, window: &mut Window) {
-        let em = px(self.setting.size);
+    pub fn paint(&self, at: At, color: Hsla, light: &Light, window: &mut Window) {
+        let em = at.len(self.setting.size);
         let mut line = 0;
         let mut runs = self.rich.runs_in(0..self.rich.len());
         let mut run = runs.next();
@@ -210,14 +236,14 @@ impl Words {
             }
             let ink = if run.as_ref().is_some_and(|r| r.1.link.is_some()) { light.accent } else { color };
             let x = self.left(line) + self.lines.spots[g.letter].draw;
-            let foot = origin + point(px(x), px(line as f32 * self.setting.line + self.base)) + g.off;
+            let foot = at.point(x, line as f32 * self.setting.line + self.base) + g.off * at.zoom;
             let _ = if g.emoji { window.paint_emoji(foot, g.font, g.id, em) } else { window.paint_glyph(foot, g.font, g.id, em, ink) };
         }
-        self.paint_lines(origin, color, light, window);
+        self.paint_lines(at, color, light, window);
     }
 
     /// Lines under and through the letters, and the dots that stress Chinese.
-    fn paint_lines(&self, origin: Point<Pixels>, color: Hsla, light: &Light, window: &mut Window) {
+    fn paint_lines(&self, at: At, color: Hsla, light: &Light, window: &mut Window) {
         let em = self.setting.size;
         let thick = (em / 15.).max(1.).round();
         for (range, look) in self.rich.runs_in(0..self.rich.len()) {
@@ -226,10 +252,10 @@ impl Words {
                 for a in self.areas(&range, false) {
                     if look.underline || look.link.is_some() {
                         let y = a.y + self.base + em * 0.17;
-                        window.paint_quad(fill(Area { h: thick, y, ..a }.at(origin), if look.underline { ink } else { ink.opacity(0.4) }));
+                        window.paint_quad(fill(at.area(Area { h: thick, y, ..a }), if look.underline { ink } else { ink.opacity(0.4) }));
                     }
                     if look.strike {
-                        window.paint_quad(fill(Area { h: thick, y: a.y + self.base - em * 0.33, ..a }.at(origin), ink));
+                        window.paint_quad(fill(at.area(Area { h: thick, y: a.y + self.base - em * 0.33, ..a }), ink));
                     }
                 }
             }
@@ -245,7 +271,7 @@ impl Words {
                     let s = self.lines.spots[i];
                     let y = line as f32 * self.setting.line + self.base + em * 0.24;
                     window.paint_quad(
-                        fill(Area { h: dot, w: dot, x: self.left(line) + s.x + (s.advance - dot) / 2., y }.at(origin), color)
+                        fill(at.area(Area { h: dot, w: dot, x: self.left(line) + s.x + (s.advance - dot) / 2., y }), color)
                             .corner_radii(px(dot / 2.)),
                     );
                 }
@@ -254,10 +280,10 @@ impl Words {
     }
 
     /// The line an input method draws under what it is making.
-    pub fn paint_making(&self, origin: Point<Pixels>, range: &Range<usize>, light: &Light, window: &mut Window) {
+    pub fn paint_making(&self, at: At, range: &Range<usize>, light: &Light, window: &mut Window) {
         for a in self.areas(range, false) {
             let y = a.y + self.base + self.setting.size * 0.2;
-            window.paint_quad(fill(Area { h: 1.5, y, ..a }.at(origin), light.accent));
+            window.paint_quad(fill(at.area(Area { h: 1.5, y, ..a }), light.accent));
         }
     }
 }

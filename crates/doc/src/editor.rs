@@ -32,6 +32,8 @@ struct Step {
     before: Selection,
     after: Selection,
     kind: Kind,
+    /// Steps with the same number, 0 aside, are taken back together.
+    group: u64,
 }
 
 /// What a step was, so that a word typed letter by letter is taken back as one.
@@ -55,6 +57,9 @@ pub struct Editor {
     apart: bool,
     /// The last step is of something still being dragged.
     dragging: bool,
+    /// The number of the group being made, if one is.
+    group: u64,
+    groups: u64,
     /// Words an input method is still making: the block as it was before them, and where they are now.
     making: Option<(Arc<Block>, Selection, Range<usize>)>,
 }
@@ -69,6 +74,8 @@ impl Editor {
             apart: true,
             blocks,
             dragging: false,
+            group: 0,
+            groups: 0,
             making: None,
             next: None,
             redo: vec![],
@@ -605,6 +612,71 @@ impl Editor {
         self.replace(range, made, Selection { anchor: moved(anchor), head: moved(head) }, Kind::Other);
     }
 
+    /// What goes along when a block is moved: a heading takes everything that stands under it.
+    pub fn section(&self, block: usize) -> Range<usize> {
+        let level = |b: &Block| match b.as_para().map(|p| p.role) {
+            Some(Role::Title) => 0,
+            Some(Role::Heading(n)) => n,
+            _ => u8::MAX,
+        };
+        let own = level(&self.blocks[block]);
+        if own == u8::MAX || own == 0 {
+            return block..block + 1;
+        }
+        block..self.blocks[block + 1..].iter().position(|b| level(b) <= own).map_or(self.blocks.len(), |n| block + 1 + n)
+    }
+
+    /// Moves blocks to stand before the one that is at `to` now. The caret goes along.
+    pub fn carry(&mut self, blocks: Range<usize>, to: usize) {
+        self.settle();
+        if to >= blocks.start && to <= blocks.end {
+            return;
+        }
+        let (whole, turn) = if to < blocks.start { (to..blocks.end, blocks.start - to) } else { (blocks.start..to, blocks.len()) };
+        let mut made: Vec<Block> = self.blocks[whole.clone()].iter().map(|b| (**b).clone()).collect();
+        made.rotate_left(turn);
+        let first = if to < blocks.start { to } else { to - blocks.len() };
+        let head = self.selection.head;
+        let at = if blocks.contains(&head.block) { Place { block: first + head.block - blocks.start, ..head } } else { Place::new(first, 0, 0) };
+        self.replace(whole, made, Selection::caret(at), Kind::Other);
+    }
+
+    /// Takes what is selected to another place, and leaves it selected there where it is one line of words.
+    pub fn move_selected(&mut self, to: Place) {
+        self.settle();
+        let (from, end) = self.selection.ends();
+        let inside = self.extent().within(&self.blocks, to.block, to.slot).is_some_and(|r| r.start <= to.at && to.at <= r.end);
+        if self.selection.is_caret() || inside {
+            return;
+        }
+        let taken = self.copy();
+        let selection = self.selection;
+        // The later of the two places is changed first, so that the earlier stays where it is.
+        self.together(|e| {
+            if to < from {
+                e.erase_selected();
+                e.go(to, false);
+                e.paste(taken);
+            } else {
+                debug_assert!(to > end || to.same_words(end));
+                e.go(to, false);
+                e.paste(taken);
+                let landed = e.selection;
+                let before = e.blocks.len();
+                e.selection = selection;
+                e.erase_selected();
+                // Where it landed has moved up by what was taken out before it.
+                let mut at = landed.head;
+                if at.same_words(from) {
+                    at.at -= if from.same_words(end) { end.at - from.at } else { 0 };
+                } else {
+                    at.block -= before - e.blocks.len();
+                }
+                e.go(at, false);
+            }
+        });
+    }
+
     // Tables and pictures
 
     /// Puts blocks where the caret is: in place of an empty line, else after the line.
@@ -804,18 +876,36 @@ impl Editor {
 
     pub fn undo(&mut self) {
         self.settle();
-        if let Some(step) = self.undo.pop() {
+        while let Some(step) = self.undo.pop() {
+            let group = step.group;
             let back = self.turn(step, true);
             self.redo.push(back);
+            if group == 0 || self.undo.last().is_none_or(|s| s.group != group) {
+                break;
+            }
         }
     }
 
     pub fn redo(&mut self) {
         self.settle();
-        if let Some(step) = self.redo.pop() {
+        while let Some(step) = self.redo.pop() {
+            let group = step.group;
             let forth = self.turn(step, false);
             self.undo.push(forth);
+            if group == 0 || self.redo.last().is_none_or(|s| s.group != group) {
+                break;
+            }
         }
+    }
+
+    /// Several changes that are one to the person.
+    fn together(&mut self, with: impl FnOnce(&mut Self)) {
+        self.apart = true;
+        self.groups += 1;
+        self.group = self.groups;
+        with(self);
+        self.group = 0;
+        self.apart = true;
     }
 
     /// What comes next is a step of its own.
@@ -869,7 +959,10 @@ impl Editor {
         let after = self.selection;
         let goes_on = kind != Kind::Other
             && !self.apart
-            && self.undo.last().is_some_and(|s| s.kind == kind && s.at == range.start && s.inserted == 1 && s.after == before);
+            && self
+                .undo
+                .last()
+                .is_some_and(|s| s.kind == kind && s.at == range.start && s.inserted == 1 && s.after == before && s.group == self.group);
         self.apart = kind == Kind::Other;
         if kind == Kind::Other {
             self.next = None;
@@ -877,6 +970,7 @@ impl Editor {
         match self.undo.last_mut() {
             Some(last) if goes_on => last.after = after,
             _ => self.undo.push(Step {
+                group: self.group,
                 after,
                 at: range.start,
                 before,

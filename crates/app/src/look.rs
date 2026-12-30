@@ -25,6 +25,8 @@ pub struct Light {
     /// Under what is on.
     pub on: Hsla,
     pub shadow: Hsla,
+    /// Under words that were found.
+    pub found: Hsla,
 }
 
 fn c(hex: u32) -> Hsla {
@@ -37,6 +39,7 @@ impl Light {
             accent: c(0x0b6b_cbff),
             desk: c(0xeff2_f5ff),
             faint: c(0x9aa5_b1ff),
+            found: c(0xf5a5_1fff),
             hover: c(0x1b2b_3b0f),
             ink: c(0x1a20_27ff),
             line: c(0xdfe4_eaff),
@@ -55,6 +58,7 @@ impl Light {
             accent: c(0x6cb6_f7ff),
             desk: c(0x1114_18ff),
             faint: c(0x6b76_82ff),
+            found: c(0xd98c_10ff),
             hover: c(0xffff_ff12),
             ink: c(0xe4e8_ecff),
             line: c(0x2d34_3bff),

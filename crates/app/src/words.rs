@@ -36,6 +36,7 @@ words! {
     insert: "Insert", "插入";
     table: "Table", "表格";
     picture: "Picture…", "圖片…";
+    a_picture: "Picture", "圖片";
     title: "Title", "大標題";
     heading1: "Heading 1", "標題 1";
     heading2: "Heading 2", "標題 2";
@@ -59,6 +60,20 @@ words! {
     caption: "Add a caption", "寫一句說明";
     untitled: "Untitled", "未命名文件";
     start: "Write something", "從這裡開始寫";
+    name_tip: "Press to change, drag to move", "按一下可以換，拖著可以搬";
+    link: "Link", "連結";
+    link_here: "Paste or type an address", "貼上或輸入網址";
+    link_make: "Add", "加上";
+    link_remove: "Remove link", "拿掉連結";
+    not_an_address: "That isn’t an address a link can open.", "這不是連結打得開的網址。";
+    find: "Find", "尋找";
+    next: "Next", "下一個";
+    previous: "Previous", "上一個";
+    nothing: "Not found", "找不到";
+    cut: "Cut", "剪下";
+    copy: "Copy", "複製";
+    paste: "Paste", "貼上";
+    select_all: "Select all", "全選";
     close: "Close", "關閉";
     minimize: "Minimize", "縮到最小";
     maximize: "Maximize", "放到最大";
@@ -72,6 +87,10 @@ pub fn count(letters: usize) -> String {
 
 pub fn selected(letters: usize) -> String {
     if is_chinese() { format!("選了 {}", count(letters)) } else { format!("{} selected", count(letters)) }
+}
+
+pub fn of(now: usize, all: usize) -> String {
+    if is_chinese() { format!("第 {now} 個，共 {all} 個") } else { format!("{now} of {all}") }
 }
 
 pub fn page(page: usize, pages: usize) -> String {

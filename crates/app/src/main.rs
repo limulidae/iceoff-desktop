@@ -3,6 +3,8 @@
 
 mod bar;
 mod desk;
+mod field;
+mod find;
 mod look;
 mod paper;
 mod rail;
@@ -44,7 +46,7 @@ macro_rules! icons {
     };
 }
 
-icons!("plus" "down" "bold" "italic" "underline" "strike" "marker" "bullet" "number" "task" "undo" "redo" "moon" "sun" "table" "picture" "quote" "row-add" "column-add" "row-remove" "column-remove" "head" "trash" "close" "minimize" "maximize" "check");
+icons!("plus" "down" "bold" "italic" "underline" "strike" "marker" "bullet" "number" "task" "undo" "redo" "moon" "sun" "table" "picture" "quote" "row-add" "column-add" "row-remove" "column-remove" "head" "trash" "close" "minimize" "maximize" "check" "find" "up" "out" "link");
 
 macro_rules! fonts {
     ($($name:literal)*) => { vec![$(Cow::Borrowed(include_bytes!(concat!("../../../assets/fonts/Inter-", $name, ".ttf")).as_slice())),*] };
@@ -100,7 +102,7 @@ fn main() {
 }
 
 fn keys(cx: &App) -> Vec<KeyBinding> {
-    let here = KeyBindingContextPredicate::parse("Writer").ok().map(Rc::new);
+    let here = KeyBindingContextPredicate::parse("Writer || Field").ok().map(Rc::new);
     let one = |key: &str, action: Box<dyn Action>| KeyBinding::load(key, action, here.clone(), false, None, cx).ok();
     let mut made = vec![];
     let mut go = |key: &str, way: Way| {
@@ -150,7 +152,14 @@ fn keys(cx: &App) -> Vec<KeyBinding> {
     let mut act = |key: &str, what: Do| made.extend(one(key, Box::new(what)));
     for (key, what) in [
         ("enter", Do::Enter),
-        ("shift-enter", Do::Enter),
+        ("shift-enter", Do::EnterBack),
+        ("escape", Do::Leave),
+        ("secondary-f", Do::Find),
+        ("secondary-k", Do::Link),
+        ("secondary-=", Do::Zoom(1)),
+        ("secondary-+", Do::Zoom(1)),
+        ("secondary--", Do::Zoom(-1)),
+        ("secondary-0", Do::Zoom(0)),
         ("tab", Do::Tab),
         ("shift-tab", Do::TabBack),
         ("backspace", Do::Erase { forward: false, word: false }),

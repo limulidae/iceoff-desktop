@@ -2306,6 +2306,7 @@ name = "iceoff-doc"
 version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
+ "icu_segmenter",
  "serde",
  "unicode-segmentation",
 ]
@@ -2429,6 +2430,7 @@ version = "2.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "61b195dc605f81aa181bec9b3bd14e26cc71b903e4644f6af578ca9772c7a710"
 dependencies = [
+ "core_maths",
  "icu_collections",
  "icu_locale_fallback",
  "icu_provider",

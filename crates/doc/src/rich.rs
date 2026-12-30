@@ -3,8 +3,15 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use icu_segmenter::{WordSegmenter, options::WordBreakInvariantOptions};
 use serde::{Deserialize, Serialize};
-use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
+use unicode_segmentation::GraphemeCursor;
+
+/// A text cut into words. Chinese has no spaces between them, so they are looked up in a dictionary: 冬天 is one word.
+fn words_of(text: &str) -> Vec<Range<usize>> {
+    let cuts: Vec<usize> = WordSegmenter::new_dictionary(WordBreakInvariantOptions::default()).segment_str(text).collect();
+    cuts.windows(2).map(|c| c[0]..c[1]).collect()
+}
 
 /// The colours a marker comes in. The window decides what each looks like on white and on black.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -213,25 +220,19 @@ impl Rich {
         GraphemeCursor::new(at, self.len(), true).next_boundary(&self.text, 0).ok().flatten()
     }
 
-    /// The start of the word before a place. A run of Han letters has no spaces in it, so each is a word here, as it is for the arrow keys elsewhere.
+    /// The start of the word before a place.
     pub fn word_before(&self, at: usize) -> usize {
-        self.text[..at].split_word_bound_indices().rev().find(|(_, w)| !w.trim().is_empty()).map_or(0, |(i, _)| i)
+        words_of(&self.text).into_iter().rev().find(|w| w.start < at && !self.text[w.clone()].trim().is_empty()).map_or(0, |w| w.start)
     }
 
     pub fn word_after(&self, at: usize) -> usize {
-        self.text[at..].split_word_bound_indices().find(|(_, w)| !w.trim().is_empty()).map_or(self.len(), |(i, w)| at + i + w.len())
+        words_of(&self.text).into_iter().find(|w| w.end > at && !self.text[w.clone()].trim().is_empty()).map_or(self.len(), |w| w.end)
     }
 
     /// The word a place is in, for a double press.
     pub fn word_at(&self, at: usize) -> Range<usize> {
-        let mut last = 0..0;
-        for (i, w) in self.text.split_word_bound_indices() {
-            last = i..i + w.len();
-            if at < last.end {
-                break;
-            }
-        }
-        last
+        let words = words_of(&self.text);
+        words.iter().find(|w| at < w.end).or(words.last()).cloned().unwrap_or(0..0)
     }
 
     fn tidy(&mut self) {

@@ -13,4 +13,5 @@ workspace = true
 [dependencies]
 base64 = "0.22"
 serde = { version = "1", features = ["derive", "rc"] }
+icu_segmenter = "2"
 unicode-segmentation = "1"

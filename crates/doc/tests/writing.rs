@@ -95,6 +95,15 @@ fn what_is_selected_goes_and_comes_back() {
     assert_eq!(e.selection().ends(), (Place::new(0, 0, 4), Place::new(2, 0, 8)));
 }
 
+/// Scenario: a double press on a Chinese word takes the word, and the word keys go by words too.
+#[test]
+fn chinese_words_are_words() {
+    let words = Rich::plain("冬天的湖面 freezes slowly");
+    let word = |at: usize| &words.text()[words.word_at(at)];
+    assert_eq!((word(0), word(3), word(6), word(17)), ("冬天", "冬天", "的", "freezes"));
+    assert_eq!((words.word_after(0), words.word_before(6), words.word_before(words.len())), (6, 0, 24));
+}
+
 /// Scenario: bold on with nothing selected, a word typed, bold off, another typed.
 #[test]
 fn a_look_chosen_first_is_the_look_of_what_is_typed() {
@@ -207,6 +216,43 @@ fn a_line_is_moved_with_the_caret() {
     assert_eq!(text(&e).concat(), "abc");
 }
 
+/// Scenario: a heading is dragged past the next one, and takes along what stands under it.
+#[test]
+fn a_heading_takes_its_section_along() {
+    let mut e = Editor::new(vec![
+        para(Role::Heading(1), "A"),
+        para(Role::Body, "a"),
+        para(Role::Heading(2), "A2"),
+        para(Role::Heading(1), "B"),
+        para(Role::Body, "b"),
+    ]);
+    assert_eq!((e.section(0), e.section(2), e.section(4)), (0..3, 2..3, 4..5));
+    e.go(Place::new(1, 0, 1), false);
+    e.carry(0..3, 5);
+    assert_eq!((text(&e).join(" "), e.head()), ("B b A a A2".to_owned(), Place::new(3, 0, 1)));
+    e.carry(2..5, 0);
+    assert_eq!(text(&e).join(" "), "A a A2 B b");
+    e.undo();
+    e.undo();
+    assert_eq!(text(&e).join(" "), "A a A2 B b");
+}
+
+/// Scenario: words are dragged further on in their line, back to an earlier one, and one undo puts them back.
+#[test]
+fn words_are_dragged_elsewhere() {
+    let mut e = Editor::new(vec![para(Role::Body, "one two three"), para(Role::Body, "four")]);
+    e.select(Place::new(0, 0, 0), Place::new(0, 0, 4));
+    e.move_selected(Place::new(0, 0, 8));
+    assert_eq!((text(&e), e.head()), (vec!["two one three".to_owned(), "four".to_owned()], Place::new(0, 0, 8)));
+    e.undo();
+    assert_eq!(text(&e), ["one two three", "four"]);
+    e.redo();
+    assert_eq!(text(&e), ["two one three", "four"]);
+    e.select(Place::new(1, 0, 0), Place::new(1, 0, 4));
+    e.move_selected(Place::new(0, 0, 0));
+    assert_eq!(text(&e)[0], "fourtwo one three");
+}
+
 /// Scenario: everything a person could press, in no order. The caret is always somewhere, and undo leads all the way back.
 #[test]
 fn nothing_pressed_in_any_order_breaks_it() {
@@ -227,7 +273,7 @@ fn nothing_pressed_in_any_order_breaks_it() {
                     words.text().char_indices().map(|c| c.0).chain([words.len()]).nth(n(words.text().chars().count() as u64 + 1) as usize).unwrap();
                 Place::new(block, slot, at)
             };
-            match next(24) {
+            match next(26) {
                 0..4 => e.insert(["水", "a", " ", "x\ny", "- ", "é"][next(6) as usize]),
                 4 | 5 => e.enter(),
                 6 => e.erase(false, Reach::Letter),
@@ -261,6 +307,15 @@ fn nothing_pressed_in_any_order_breaks_it() {
                     if e.blocks()[b].as_table().is_some() {
                         e.remove_line(b, if next(2) == 0 { Line::Row } else { Line::Column }, 0);
                     }
+                }
+                24 => {
+                    let to = some(&e, &mut next);
+                    e.move_selected(to);
+                }
+                25 => {
+                    let n = e.blocks().len();
+                    let (b, to) = (next(n as u64) as usize, next(n as u64 + 1) as usize);
+                    e.carry(e.section(b), to);
                 }
                 22 => e.undo(),
                 _ => e.redo(),
