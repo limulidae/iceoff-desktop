@@ -10,6 +10,7 @@ use zip::{ZipArchive, ZipWriter};
 
 use crate::raw::escaped;
 use crate::said;
+use crate::tree::El;
 
 /// Nobody writes a text longer than this. What says it is wants to fill the computer.
 const MOST: u64 = 400 << 20;
@@ -106,14 +107,31 @@ impl Package {
 
     /// What a part refers to.
     pub fn relations(&self, part: &str) -> Relations {
-        let (folder, name) = part.rsplit_once('/').unwrap_or(("", part));
-        let at = if folder.is_empty() { format!("_rels/{name}.rels") } else { format!("{folder}/_rels/{name}.rels") };
-        Relations::read(&self.text(&at).unwrap_or_default(), folder)
+        Relations::read(&self.text(&ties_of(part)).unwrap_or_default(), part.rsplit_once('/').map_or("", |p| p.0))
+    }
+
+    pub fn names(&self) -> Vec<String> {
+        ZipArchive::new(Cursor::new(&self.file[..])).map(|z| z.file_names().flatten().map(|n| n.into_owned()).collect()).unwrap_or_default()
     }
 
     pub fn has(&self, name: &str) -> bool {
         ZipArchive::new(Cursor::new(&self.file[..])).is_ok_and(|z| z.file_names().flatten().any(|n| n.eq_ignore_ascii_case(name)))
     }
+}
+
+/// Where it is written what a part refers to.
+pub fn ties_of(part: &str) -> String {
+    match part.rsplit_once('/') {
+        Some((folder, name)) => format!("{folder}/_rels/{name}.rels"),
+        None => format!("_rels/{part}.rels"),
+    }
+}
+
+/// The way from one part to another, as a part writes it.
+pub fn way(from: &str, to: &str) -> String {
+    let (a, b): (Vec<&str>, Vec<&str>) = (from.split('/').collect(), to.split('/').collect());
+    let same = a[..a.len() - 1].iter().zip(&b[..b.len() - 1]).take_while(|(a, b)| a == b).count();
+    "../".repeat(a.len() - 1 - same) + &b[same..].join("/")
 }
 
 /// A new package of parts written here.
@@ -172,19 +190,36 @@ impl Relations {
         self.all.iter().find(|r| r.kind.ends_with(kind)).map(|r| r.to.as_str())
     }
 
+    /// Takes some away.
+    pub fn drop(&mut self, ids: &[&str]) {
+        if !self.all.iter().any(|r| ids.contains(&r.id.as_str())) {
+            return;
+        }
+        self.all.retain(|r| !ids.contains(&r.id.as_str()));
+        if let Some(mut root) = El::parse(&self.xml) {
+            root.without(&|e| e.said("Id").is_some_and(|i| ids.contains(&i)));
+            self.xml = format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n{}", root.write());
+        }
+        self.changed = true;
+    }
+
     /// Adds one, or finds the one that is there, and gives its name.
     pub fn add(&mut self, kind: &str, to: &str, written: &str, outside: bool) -> String {
-        if let Some(r) = self.all.iter().find(|r| r.to == to && r.outside == outside && r.kind.ends_with(kind)) {
+        if let Some(r) = self.all.iter().find(|r| r.to == to && r.outside == outside && r.kind.rsplit('/').next() == kind.rsplit('/').next()) {
             return r.id.clone();
         }
         let id = (1..).map(|i| format!("rIdIce{i}")).find(|id| self.get(id).is_none()).unwrap_or_default();
         if self.xml.trim().is_empty() {
             self.xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"></Relationships>".into();
         }
+        // A strict file calls them by another name.
+        let ties =
+            if self.all.iter().any(|r| r.kind.contains("purl.oclc.org")) { "http://purl.oclc.org/ooxml/officeDocument/relationships" } else { TIES };
+        let kind = if kind.contains("://") { kind.to_owned() } else { format!("{ties}/{kind}") };
         let mode = if outside { " TargetMode=\"External\"" } else { "" };
-        let new = format!("<Relationship Id=\"{id}\" Type=\"{TIES}/{kind}\" Target=\"{}\"{mode}/>", escaped(written));
+        let new = format!("<Relationship Id=\"{id}\" Type=\"{kind}\" Target=\"{}\"{mode}/>", escaped(written));
         self.xml = before_end(&self.xml, &new);
-        self.all.push(Relation { id: id.clone(), kind: format!("{TIES}/{kind}"), outside, to: to.into() });
+        self.all.push(Relation { id: id.clone(), kind, outside, to: to.into() });
         self.changed = true;
         id
     }

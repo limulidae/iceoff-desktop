@@ -163,6 +163,8 @@ pub enum What {
 /// Where something came from, to be written back where nobody changed it.
 #[derive(Debug)]
 pub struct Origin {
+    /// The how manieth it was of all that is in the same place.
+    pub nth: usize,
     pub raw: Arc<str>,
     /// How it was read.
     pub was: Thing,
@@ -235,6 +237,16 @@ impl Thing {
                 What::Shape(s) => (s.plain || s.fill == Fill::None && !s.line.is_seen()) && s.body.as_ref().is_none_or(Body::is_empty),
                 _ => false,
             }
+    }
+
+    /// The same without anything of the file it came from, for going into another one.
+    #[must_use]
+    pub fn alone(&self) -> Self {
+        let mut made = Self { origin: None, ..self.clone() };
+        if let What::Group(all, _) | What::Other(all, _) = &mut made.what {
+            *all = all.iter().map(Self::alone).collect();
+        }
+        made
     }
 
     /// This one and all inside it.
@@ -346,6 +358,13 @@ impl Deck {
     /// What is behind everything on a page.
     pub fn back<'a>(&'a self, p: &'a Page) -> &'a Fill {
         p.back.as_ref().unwrap_or(&self.layout(p).back)
+    }
+}
+
+impl Deck {
+    /// A number no page has.
+    pub fn free_id(&self) -> u32 {
+        self.pages.iter().map(|p| p.id).max().unwrap_or(0).max(255) + 1
     }
 }
 

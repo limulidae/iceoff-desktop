@@ -67,6 +67,8 @@ pub struct Table {
     pub rows: Vec<Row>,
     pub flags: Flags,
     pub look: Option<Arc<TableLook>>,
+    /// By what name a file knows that look.
+    pub style: Option<Arc<str>>,
 }
 
 impl Table {

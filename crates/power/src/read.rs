@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::Context;
-use iceoff_office::package::{Package, Relations};
+use iceoff_office::package::{Package, Relation, Relations};
 use iceoff_office::{child, said};
 use iceoff_slides::{Cell, Row};
 use iceoff_slides::{
@@ -180,6 +180,10 @@ fn form(sp: Node) -> Option<Form> {
     Some(Form::Own(Arc::new(Own { guides, paths: paths.unwrap_or_default(), words })))
 }
 
+fn tie(r: &Relation) -> Tie {
+    Tie { id: r.id.as_str().into(), kind: r.kind.as_str().into(), outside: r.outside, to: r.to.as_str().into() }
+}
+
 /// The names of all that is tied to this piece, with what they refer to.
 fn ties(n: Node, all: &Relations) -> Vec<Tie> {
     let mut made: Vec<Tie> = vec![];
@@ -188,10 +192,31 @@ fn ties(n: Node, all: &Relations) -> Vec<Tie> {
             continue;
         }
         if let Some(r) = all.get(a.value()) {
-            made.push(Tie { id: r.id.as_str().into(), kind: r.kind.as_str().into(), outside: r.outside, to: r.to.as_str().into() });
+            made.push(tie(r));
         }
     }
     made
+}
+
+/// Where a link goes. Pages are known by their part.
+pub fn link(n: Node, ties: &Relations, page: &dyn Fn(&str) -> Option<u32>) -> Option<Link> {
+    let action = said(n, "action").unwrap_or_default();
+    if let Some(jump) = action.strip_prefix("ppaction://hlinkshowjump?jump=") {
+        return Some(match jump {
+            "nextslide" => Link::Next,
+            "previousslide" => Link::Back,
+            "firstslide" => Link::First,
+            "lastslide" => Link::Last,
+            "endshow" => Link::End,
+            _ => return None,
+        });
+    }
+    match tied(n, "id").and_then(|i| ties.get(i)) {
+        Some(r) if r.outside => Some(Link::Web(r.to.as_str().into())),
+        Some(r) if action.contains("hlinksldjump") => page(&r.to).map(Link::Page),
+        _ if !action.is_empty() => Some(Link::Other(action.into())),
+        _ => None,
+    }
 }
 
 impl Eyes<'_> {
@@ -201,24 +226,7 @@ impl Eyes<'_> {
     }
 
     fn link(&self, n: Node) -> Option<Link> {
-        let action = said(n, "action").unwrap_or_default();
-        if let Some(jump) = action.strip_prefix("ppaction://hlinkshowjump?jump=") {
-            return Some(match jump {
-                "nextslide" => Link::Next,
-                "previousslide" => Link::Back,
-                "firstslide" => Link::First,
-                "lastslide" => Link::Last,
-                "endshow" => Link::End,
-                _ => return None,
-            });
-        }
-        let r = tied(n, "id").and_then(|i| self.ties.get(i));
-        match r {
-            Some(r) if r.outside => Some(Link::Web(r.to.as_str().into())),
-            Some(r) if action.contains("hlinksldjump") => self.reader.pages.get(&r.to).map(|p| Link::Page(*p)),
-            _ if !action.is_empty() => Some(Link::Other(action.into())),
-            _ => None,
-        }
+        link(n, self.ties, &|p| self.reader.pages.get(p).copied())
     }
 
     fn handed(&self, h: Holder) -> Handed {
@@ -260,15 +268,32 @@ impl Eyes<'_> {
 
     /// Everything on a page, a layout or a master, from the back to the front.
     fn tree(&self, tree: Node) -> Vec<Thing> {
-        elements(tree).filter_map(|n| self.thing(n)).collect()
+        elements(tree).enumerate().filter_map(|(i, n)| self.thing(n, i)).collect()
     }
 
-    fn thing(&self, n: Node) -> Option<Thing> {
+    fn thing(&self, n: Node, nth: usize) -> Option<Thing> {
         let mut t = self.seen(n)?;
         if self.keeps {
-            t.origin = Some(Arc::new(Origin { raw: self.xml[n.range()].into(), ties: ties(n, self.ties), was: t.clone() }));
+            let mut ties = ties(n, self.ties);
+            // What a diagram looks like is tied to the page, and only its words know by which name.
+            let drawing = ties.iter().find(|t| t.kind.ends_with("/diagramData")).and_then(|t| self.drawing(&t.to));
+            ties.extend(drawing.map(|r| tie(&r)));
+            t.origin = Some(Arc::new(Origin { nth, raw: self.xml[n.range()].into(), ties, was: t.clone() }));
         }
         Some(t)
+    }
+
+    /// The part in which a diagram is drawn, by the part of its words.
+    fn drawing(&self, words: &str) -> Option<Relation> {
+        let model = self.reader.package.text(words)?;
+        let model = Document::parse(&model).ok()?;
+        let id = model.descendants().find(|n| name(*n) == "dataModelExt").and_then(|n| said(n, "relId"));
+        let part = id.and_then(|i| self.ties.get(i)).or_else(|| {
+            // Without that name, the only one there is.
+            let mut all = self.ties.all.iter().filter(|r| r.kind.ends_with("/diagramDrawing"));
+            all.next().filter(|_| all.next().is_none())
+        })?;
+        Some(part.clone())
     }
 
     fn seen(&self, n: Node) -> Option<Thing> {
@@ -333,8 +358,8 @@ impl Eyes<'_> {
                     Some([length(o, "x")?, length(o, "y")?, length(e, "cx")?, length(e, "cy")?])
                 });
                 t.at = at;
-                let quiet = Eyes { grounds: vec![], keeps: false, ..*self };
-                t.what = What::Group(quiet.tree(n), inner.unwrap_or([at.x, at.y, at.w, at.h]));
+                let inside = Eyes { grounds: vec![], ..*self };
+                t.what = What::Group(inside.tree(n), inner.unwrap_or([at.x, at.y, at.w, at.h]));
             }
             "graphicFrame" => {
                 let own = child(n, "xfrm").and_then(place);
@@ -503,15 +528,7 @@ impl Eyes<'_> {
     fn diagram(&self, data: Node, at: Place) -> Option<Vec<Thing>> {
         let ids = child(data, "relIds")?;
         let package = self.reader.package;
-        let model = self.ties.get(tied(ids, "dm")?)?;
-        let model = package.text(&model.to)?;
-        let model = Document::parse(&model).ok()?;
-        let id = model.descendants().find(|n| name(*n) == "dataModelExt").and_then(|n| said(n, "relId"));
-        let part = id.and_then(|i| self.ties.get(i)).or_else(|| {
-            // Without that name, the only one there is.
-            let mut all = self.ties.all.iter().filter(|r| r.kind.ends_with("/diagramDrawing"));
-            all.next().filter(|_| all.next().is_none())
-        })?;
+        let part = self.drawing(&self.ties.get(tied(ids, "dm")?)?.to)?;
         let xml = package.text(&part.to)?;
         let d = Document::parse(&xml).ok()?;
         let ties = package.relations(&part.to);
@@ -543,6 +560,7 @@ impl Eyes<'_> {
                 self.reader.tables.get(&id).cloned().or_else(|| crate::styles::known(&id))
             })
         });
+        let style = p.and_then(|p| child(p, "tableStyleId")).and_then(|s| s.text()).map(|s| s.trim().into());
         let base = Arc::new(self.reader.usual.clone());
         let edge = |p: Option<Node>, w: &str| {
             p.and_then(|p| child(p, w)).map(|l| LineSays::read(l, &pictures)).map(|l| Line { wide: l.wide.unwrap_or(1.), ..l.line() })
@@ -573,7 +591,7 @@ impl Eyes<'_> {
         let rows = elements(tbl).filter(|r| name(*r) == "tr").map(|r| {
             let mut cells: Vec<_> = elements(r).filter(|c| name(*c) == "tc").map(cell).collect();
             cells.resize_with(columns.len().max(cells.len()), Arc::default);
-            Row { cells, high: length(r, "h").unwrap_or(0.), raw: None }
+            Row { cells, high: length(r, "h").unwrap_or(0.), raw: self.keeps.then(|| self.xml[r.range()].into()) }
         });
         Table {
             rows: rows.collect(),
@@ -587,6 +605,7 @@ impl Eyes<'_> {
                 rows: on("bandRow"),
             },
             look,
+            style,
         }
     }
 

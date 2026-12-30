@@ -2,6 +2,7 @@
 
 pub mod package;
 pub mod raw;
+pub mod tree;
 
 use roxmltree::Node;
 
