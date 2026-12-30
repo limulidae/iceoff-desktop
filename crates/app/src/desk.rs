@@ -1,10 +1,12 @@
 //! The window: one slim bar with everything on it, and the sheet.
 
+use std::path::Path;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, BoxShadow, Context, CursorStyle, Decorations, Entity, Focusable, FontWeight, IntoElement, MouseButton, ParentElement, Pixels, Point,
-    Render, ResizeEdge, SharedString, Styled, Subscription, Task, Window, WindowControlArea, anchored, deferred, div, point, prelude::*, px, svg,
+    Animation, AnimationExt, AnyElement, BoxShadow, Context, CursorStyle, Decorations, Entity, Focusable, FontWeight, IntoElement, MouseButton,
+    ParentElement, Pixels, Point, Render, ResizeEdge, SharedString, Styled, Subscription, Task, Window, WindowControlArea, anchored, deferred, div,
+    point, prelude::*, px, svg,
 };
 use iceoff_doc::{Block, Extent, Marker, Role, Trait};
 
@@ -12,12 +14,15 @@ use crate::bar::{button, hint, pressable};
 use crate::field::{Field, Said};
 use crate::look::{BAR, Light, face, setting_of};
 use crate::paper::name_of;
+use crate::set::small;
+use crate::shelf::{self, CloseWindow, ShowFile};
 use crate::store::Store;
 use crate::words::{self, keys};
 use crate::writer::{Do, Told, Writer, address};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Open {
+    Document,
     Edit,
     Insert,
     Link,
@@ -29,7 +34,8 @@ enum Open {
 /// A button on the bar. The lower its rank, the longer it stays there when the window gets narrow.
 struct Tool {
     button: AnyElement,
-    group: usize,
+    /// Whether it changes letters, and so is only there while some are selected.
+    letters: bool,
     rank: usize,
 }
 
@@ -40,15 +46,15 @@ fn has_controls(window: &Window) -> bool {
     !cfg!(target_os = "macos") && (cfg!(target_os = "windows") || matches!(window.window_decorations(), Decorations::Client { .. }))
 }
 
-/// What the bar needs for everything but the tools.
+/// What the bar needs for everything but the tools and the name.
 fn fixed(window: &Window) -> f32 {
-    let (insert, style, gaps, others) = (90., 108., 52., 4. * EACH + 24.);
-    insert + style + gaps + others + if has_controls(window) { 140. + 18. } else { 84. }
+    let (insert, style, gaps, others) = (90., 108., 40., 4. * EACH + 12.);
+    insert + style + gaps + others + if has_controls(window) { 140. + 18. } else { 94. }
 }
 
 pub struct Desk {
     writer: Entity<Writer>,
-    store: Store,
+    pub store: Store,
     open: Option<(Open, Point<Pixels>)>,
     /// The line for finding, while it is open, and the one for an address.
     finding: Option<Entity<Field>>,
@@ -66,9 +72,8 @@ pub struct Desk {
 const EDGE: f32 = 10.;
 
 impl Desk {
-    pub fn new(mut store: Store, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(store: Store, blocks: Vec<Block>, sorry: Option<&'static str>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let light = if is_night(window) { Light::night() } else { Light::day() };
-        let blocks = store.read();
         let writer = cx.new(|cx| Writer::new(blocks, light, cx));
         window.focus(&writer.read(cx).focus.clone(), cx);
         let heard = vec![
@@ -92,7 +97,7 @@ impl Desk {
                 }
             }),
         ];
-        Self {
+        let mut desk = Self {
             _heard: heard,
             chosen: false,
             finding: None,
@@ -104,7 +109,11 @@ impl Desk {
             sorry: None,
             store,
             writer,
+        };
+        if let Some(what) = sorry {
+            desk.say(what, cx);
         }
+        desk
     }
 
     /// What the keys ask of the window rather than of the words.
@@ -203,10 +212,16 @@ impl Desk {
     }
 
     pub fn save(&mut self, cx: &mut Context<Self>) {
-        self.saving = None;
+        if self.saving.take().is_none() {
+            return;
+        }
         let blocks = self.writer.read(cx).editor.blocks().to_vec();
+        let was = self.store.path().map(Path::to_owned);
         if self.store.write(&blocks).is_err() {
             self.say(words::not_saved(), cx);
+        }
+        if self.store.path() != was.as_deref() {
+            cx.defer(|cx| shelf::remember(cx));
         }
     }
 
@@ -266,24 +281,24 @@ impl Desk {
         let link = button("link", tip(self.linking.is_some(), format!("{}  {}", words::link(), keys("⌘K", "Ctrl+K"))), look.link.is_some(), light)
             .on_click(cx.listener(|d, e: &gpui::ClickEvent, window, cx| d.link(Some(below(e.position())), window, cx)));
         [
+            (1, be("bullet", words::bullets(), Role::Bullet)),
+            (2, be("number", words::numbers(), Role::Number)),
+            (3, be("task", words::tasks(), Role::Task(false))),
             (0, turn("bold", words::bold(), &keys("⌘B", "Ctrl+B"), Trait::Bold)),
             (4, turn("italic", words::italic(), &keys("⌘I", "Ctrl+I"), Trait::Italic)),
             (7, turn("underline", words::underline(), &keys("⌘U", "Ctrl+U"), Trait::Underline)),
             (8, turn("strike", words::strike(), &keys("⇧⌘X", "Ctrl+Shift+X"), Trait::Strike)),
             (5, marker.into_any_element()),
             (6, link.into_any_element()),
-            (1, be("bullet", words::bullets(), Role::Bullet)),
-            (2, be("number", words::numbers(), Role::Number)),
-            (3, be("task", words::tasks(), Role::Task(false))),
         ]
         .into_iter()
-        .map(|(rank, button)| Tool { button, group: usize::from((1..=3).contains(&rank)), rank })
+        .map(|(rank, button)| Tool { button, letters: !(1..=3).contains(&rank), rank })
         .collect()
     }
 
     /// How many of them there is room for.
     fn room(&self, window: &Window) -> usize {
-        let left = f32::from(window.viewport_size().width) - fixed(window);
+        let left = f32::from(window.viewport_size().width) - fixed(window) - 64.;
         if left >= TOOLS as f32 * EACH { TOOLS } else { ((left / EACH - 1.).max(1.)) as usize }
     }
 
@@ -294,7 +309,6 @@ impl Desk {
         let (undo, redo) = (w.editor.can_undo(), w.editor.can_redo());
         let wide = f32::from(window.viewport_size().width);
         let name = SharedString::from(w.name().unwrap_or_else(|| words::untitled().to_owned()));
-        let told = self.told(cx);
         let gap = || div().w(px(1.)).h(px(18.)).mx(px(7.)).flex_none().bg(light.line);
         let here = |k: &str, o: &str| keys(k, o);
         let style = role.map_or_else(
@@ -335,12 +349,14 @@ impl Desk {
             )
             .child(gap());
         let count = self.room(window);
-        let mut last = 0;
+        // What changes letters comes when there are letters to change, and nothing else moves for it.
+        let some = !w.editor.selection().is_caret() || w.editor.is_chosen() || matches!(self.open, Some((Open::Marker | Open::Link | Open::More, _)));
+        let mut letters = div().flex().items_center().gap(px(1.)).child(gap());
         for t in self.tools(cx).into_iter().filter(|t| t.rank < count) {
-            tools = tools.when(t.group != last, |d| d.child(gap())).child(t.button);
-            last = t.group;
+            if t.letters { letters = letters.child(t.button) } else { tools = tools.child(t.button) }
         }
         let more = self.open.is_some_and(|o| o.0 == Open::More);
+        let tools = tools.when(some, |d| d.child(letters.with_animation("letters", Animation::new(Duration::from_millis(130)), |d, t| d.opacity(t))));
         let tools = tools.when(count < TOOLS, |d| {
             d.child(
                 button("more", if more { String::new() } else { words::more().to_owned() }, more, light)
@@ -348,8 +364,12 @@ impl Desk {
             )
         });
         let mine = has_controls(window);
-        // The name stands on the bar where all the tools leave it room.
+        // Everything but the name has its own room, whether it shows or not. The name takes what is left.
         let spare = wide - fixed(window) - TOOLS as f32 * EACH;
+        // The name comes first; what is told beside it has to do with the room there is.
+        let wide_of = |text: &str, em: f32, weight| small(text, em, weight, window).end_of(0);
+        let left = spare - wide_of(&name, 14., FontWeight::MEDIUM) - 62.;
+        let told = self.told(cx).into_iter().find(|t| wide_of(t, 12.5, FontWeight::NORMAL) <= left);
         div()
             .id("bar")
             .h(px(BAR))
@@ -357,7 +377,7 @@ impl Desk {
             .w_full()
             .flex()
             .items_center()
-            .pl(px(if cfg!(target_os = "macos") && !window.is_fullscreen() { 84. } else { 18. }))
+            .pl(px(if cfg!(target_os = "macos") && !window.is_fullscreen() { 78. } else { 8. }))
             .pr(px(if mine { 0. } else { 10. }))
             .window_control_area(WindowControlArea::Drag)
             .on_mouse_down(MouseButton::Left, |e, window, _| {
@@ -370,26 +390,37 @@ impl Desk {
             })
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
+                    .flex_none()
+                    .w(px(spare.max(64.)))
                     .flex()
                     .items_center()
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .pr(px(14.))
-                    .when(spare > 110., |d| d.child(div().min_w_0().overflow_hidden().text_ellipsis().font_weight(FontWeight::MEDIUM).child(name)))
-                    .when(spare > 330., |d| d.child(div().flex_none().ml(px(14.)).text_size(px(12.5)).text_color(light.faint).child(told))),
+                    .child(
+                        pressable("document", self.open.is_some_and(|o| o.0 == Open::Document), light)
+                            .min_w_0()
+                            .flex_shrink(1.)
+                            .h(px(32.))
+                            .pl(px(9.))
+                            .pr(px(4.))
+                            .gap(px(2.))
+                            .when(spare > 100., |d| {
+                                d.child(div().min_w_0().overflow_hidden().text_ellipsis().font_weight(FontWeight::MEDIUM).child(name))
+                            })
+                            .when(spare <= 100., |d| d.child(svg().path("page").size(px(20.)).flex_none().text_color(light.ink.opacity(0.82))))
+                            .child(svg().path("down").size(px(16.)).flex_none().text_color(light.faint))
+                            .on_click(cx.listener(|d, e: &gpui::ClickEvent, _, cx| d.opens(Open::Document, below(e.position()), cx))),
+                    )
+                    .children(told.map(|t| div().flex_none().ml(px(8.)).text_size(px(12.5)).text_color(light.faint).child(t))),
             )
             .child(tools)
+            .child(div().flex_1())
             .child(
                 div()
-                    // In a wide window the tools stand in its middle; in a narrow one next to each other is all there is room for.
-                    .when(spare > 330., |d| d.flex_1())
-                    .when(spare <= 330., |d| d.flex_none())
-                    .min_w_0()
+                    .flex_none()
                     .flex()
                     .items_center()
-                    .justify_end()
                     .child(
                         button("find", format!("{}  {}", words::find(), here("⌘F", "Ctrl+F")), self.finding.is_some(), light).on_click(
                             cx.listener(|d, _, window, cx| if d.finding.is_some() { d.stop_finding(window, cx) } else { d.find(window, cx) }),
@@ -416,18 +447,18 @@ impl Desk {
             )
     }
 
-    /// What is written, or what is selected of it.
-    fn told(&self, cx: &Context<Self>) -> SharedString {
+    /// What is written, or what is selected of it: all there is to say, and less for where there is less room.
+    fn told(&self, cx: &Context<Self>) -> Vec<String> {
         let w = self.writer.read(cx);
         if !w.editor.selection().is_caret() {
-            return match w.editor.extent() {
-                Extent::Cells { rows, columns, .. } => words::cells(rows.len() * columns.len()).into(),
-                _ => words::selected(w.selected()).into(),
-            };
+            return vec![match w.editor.extent() {
+                Extent::Cells { rows, columns, .. } => words::cells(rows.len() * columns.len()),
+                _ => words::selected(w.selected()),
+            }];
         }
         let (page, pages) = w.page();
         let count = words::count(w.sheet.length());
-        if pages > 1 { format!("{count}　{}", words::page(page, pages)).into() } else { count.into() }
+        if pages > 1 { vec![format!("{count}　{}", words::page(page, pages)), count] } else { vec![count] }
     }
 
     /// The line for finding, at the top right of the sheet.
@@ -476,11 +507,81 @@ impl Desk {
         Some(card.into_any_element())
     }
 
+    /// What can be done with the document as a whole, and the others there are.
+    fn documents(&self, light: Light, cx: &mut Context<Self>) -> gpui::Div {
+        let line = || div().h(px(1.)).mx(px(9.)).my(px(5.)).bg(light.line);
+        let one = |id: &'static str, icon: &'static str, name: &'static str, key: String| {
+            pressable(id, false, light)
+                .w_full()
+                .h(px(33.))
+                .px(px(9.))
+                .gap(px(9.))
+                .child(svg().path(icon).size(px(20.)).flex_none().text_color(light.ink.opacity(0.82)))
+                .child(div().flex_1().child(name))
+                .child(div().text_size(px(12.)).text_color(light.faint).child(key))
+        };
+        let others = shelf::lately(self.store.path());
+        let mut list = div()
+            .p(px(5.))
+            .w(px(304.))
+            .child(one("new", "plus", words::new_one(), keys("⌘N", "Ctrl+N")).on_click(cx.listener(|d, _, _, cx| {
+                d.open = None;
+                shelf::new(cx);
+            })))
+            .child(one("open", "folder", words::open_one(), keys("⌘O", "Ctrl+O")).on_click(cx.listener(|d, _, window, cx| {
+                d.open = None;
+                window.dispatch_action(Box::new(shelf::Open), cx);
+            })));
+        if self.store.path().is_some() {
+            list = list.child(
+                one("show", "out", words::show_file(), String::new()).on_click(cx.listener(|d, _, window, cx| d.show_file(&ShowFile, window, cx))),
+            );
+        }
+        if !others.is_empty() {
+            list = list
+                .child(line())
+                .child(div().px(px(10.)).pt(px(3.)).pb(px(4.)).text_size(px(12.)).text_color(light.faint).child(words::documents()));
+        }
+        for (i, (path, name, when)) in others.into_iter().enumerate() {
+            list = list.child(
+                pressable("kept", false, light)
+                    .id(("kept", i))
+                    .w_full()
+                    .h(px(31.))
+                    .px(px(10.))
+                    .gap(px(12.))
+                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(name))
+                    .child(div().flex_none().text_size(px(12.)).text_color(light.faint).child(words::ago(when)))
+                    .on_click(cx.listener(move |d, _, _, cx| {
+                        d.open = None;
+                        let path = path.clone();
+                        cx.defer(move |cx| shelf::open(&path, cx));
+                        cx.notify();
+                    })),
+            );
+        }
+        list
+    }
+
+    fn show_file(&mut self, _: &ShowFile, _: &mut Window, cx: &mut Context<Self>) {
+        self.open = None;
+        if let Some(path) = self.store.path() {
+            cx.reveal_path(path);
+        }
+        cx.notify();
+    }
+
+    fn close_window(&mut self, _: &CloseWindow, window: &mut Window, cx: &mut Context<Self>) {
+        self.save(cx);
+        window.remove_window();
+    }
+
     fn menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (open, at) = self.open?;
         let light = self.writer.read(cx).light;
         let row = |id: &'static str, on: bool| pressable(id, on, light).w_full().h(px(34.)).px(px(9.)).gap(px(9.));
         let inner = match open {
+            Open::Document => self.documents(light, cx),
             Open::More => {
                 self.tools(cx).into_iter().filter(|t| t.rank >= self.more_from).fold(div().p(px(5.)).flex().gap(px(1.)), |d, t| d.child(t.button))
             }
@@ -490,10 +591,11 @@ impl Desk {
                     ("cut", words::cut(), keys("⌘X", "Ctrl+X"), Do::Cut, none),
                     ("copy", words::copy(), keys("⌘C", "Ctrl+C"), Do::Copy, none),
                     ("paste", words::paste(), keys("⌘V", "Ctrl+V"), Do::Paste, false),
+                    ("words", words::paste_words(), keys("⇧⌘V", "Ctrl+Shift+V"), Do::PasteWords, false),
                     ("all", words::select_all(), keys("⌘A", "Ctrl+A"), Do::SelectAll, false),
                 ]
                 .into_iter()
-                .fold(div().p(px(5.)).w(px(196.)), |d, (id, name, key, what, off)| {
+                .fold(div().p(px(5.)).w(px(236.)), |d, (id, name, key, what, off)| {
                     d.child(
                         row(id, false)
                             .h(px(31.))
@@ -670,7 +772,7 @@ fn controls(light: Light) -> impl IntoElement {
         .ml(px(8.))
         .child(one("minimize", words::minimize(), WindowControlArea::Min).on_click(|_, window, _| window.minimize_window()))
         .child(one("maximize", words::maximize(), WindowControlArea::Max).on_click(|_, window, _| window.zoom_window()))
-        .child(one("close", words::close(), WindowControlArea::Close).on_click(|_, window, _| window.remove_window()))
+        .child(one("close", words::close(), WindowControlArea::Close).on_click(|_, window, cx| window.dispatch_action(Box::new(CloseWindow), cx)))
 }
 
 impl Render for Desk {
@@ -697,6 +799,8 @@ impl Render for Desk {
             .child(bar)
             .child(div().flex_1().min_h_0().w_full().relative().child(self.writer.clone()).children(self.finder(cx)))
             .on_action(cx.listener(Self::asked))
+            .on_action(cx.listener(Self::show_file))
+            .on_action(cx.listener(Self::close_window))
             .children(menu)
             .children(self.sorry.map(|s| {
                 div()

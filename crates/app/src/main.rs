@@ -2,6 +2,7 @@
 #![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
 
 mod bar;
+mod clip;
 mod desk;
 mod field;
 mod find;
@@ -11,17 +12,16 @@ mod rail;
 mod sample;
 mod set;
 mod sheet;
+mod shelf;
 mod store;
 mod words;
 mod writer;
 
 use std::borrow::Cow;
+use std::path::PathBuf;
 use std::rc::Rc;
 
-use gpui::{
-    Action, App, AssetSource, Bounds, KeyBinding, KeyBindingContextPredicate, SharedString, TitlebarOptions, WindowBounds, WindowDecorations,
-    WindowOptions, point, prelude::*, px, size,
-};
+use gpui::{Action, App, AssetSource, KeyBinding, KeyBindingContextPredicate, SharedString};
 use iceoff_doc::{Role, Trait};
 
 use crate::writer::{Do, Go, Way};
@@ -46,15 +46,17 @@ macro_rules! icons {
     };
 }
 
-icons!("plus" "down" "bold" "italic" "underline" "strike" "marker" "bullet" "number" "task" "undo" "redo" "moon" "sun" "table" "picture" "quote" "row-add" "column-add" "row-remove" "column-remove" "head" "trash" "close" "minimize" "maximize" "check" "find" "up" "out" "link" "more");
+icons!("plus" "down" "bold" "italic" "underline" "strike" "marker" "bullet" "number" "task" "undo" "redo" "moon" "sun" "table" "picture" "quote" "row-add" "column-add" "row-remove" "column-remove" "head" "trash" "close" "minimize" "maximize" "check" "find" "up" "out" "link" "more" "page" "folder");
 
 macro_rules! fonts {
     ($($name:literal)*) => { vec![$(Cow::Borrowed(include_bytes!(concat!("../../../assets/fonts/Inter-", $name, ".ttf")).as_slice())),*] };
 }
 
 fn main() {
-    let named = std::env::args_os().nth(1).map(Into::into);
-    gpui_platform::application().with_assets(Icons).run(move |cx: &mut App| {
+    let named: Vec<PathBuf> = std::env::args_os().skip(1).map(Into::into).collect();
+    let app = gpui_platform::application().with_assets(Icons);
+    app.on_reopen(shelf::come_back);
+    app.run(move |cx: &mut App| {
         let fonts = fonts!("Regular" "Italic" "Medium" "SemiBold" "SemiBoldItalic");
         // A Mac has a Chinese typeface that is as good. Windows' own is too thin beside Inter, and on Linux there may be none.
         #[cfg(not(target_os = "macos"))]
@@ -71,44 +73,12 @@ fn main() {
         }
         let keys = keys(cx);
         cx.bind_keys(keys);
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
+        cx.on_app_quit(|cx| {
+            shelf::save_all(cx);
+            async {}
         })
         .detach();
-        let bounds = Bounds::centered(None, size(px(1240.), px(860.)), cx);
-        let options = WindowOptions {
-            app_id: Some("ai.iceoff.iceoff".into()),
-            titlebar: Some(TitlebarOptions {
-                appears_transparent: true,
-                title: Some("iceoff".into()),
-                traffic_light_position: Some(point(px(18.), px(17.))),
-            }),
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_decorations: Some(WindowDecorations::Client),
-            window_min_size: Some(size(px(640.), px(420.))),
-            ..WindowOptions::default()
-        };
-        let store = store::Store::new(named);
-        let opened = cx.open_window(options, |window, cx| {
-            let desk = cx.new(|cx| desk::Desk::new(store, window, cx));
-            let last = desk.downgrade();
-            // What was typed a moment ago is written before the window goes.
-            window.on_window_should_close(cx, move |_, cx| {
-                let _ = last.update(cx, |d, cx| d.save(cx));
-                true
-            });
-            desk
-        });
-        cx.spawn(async move |cx| {
-            if let Err(e) = opened.await {
-                eprintln!("iceoff: no window could be opened: {e}");
-                cx.update(|cx| cx.quit());
-            }
-        })
-        .detach();
-        cx.activate(true);
+        shelf::begin(named, cx);
     });
 }
 
@@ -185,6 +155,7 @@ fn keys(cx: &App) -> Vec<KeyBinding> {
         ("secondary-c", Do::Copy),
         ("secondary-x", Do::Cut),
         ("secondary-v", Do::Paste),
+        ("secondary-shift-v", Do::PasteWords),
         ("secondary-a", Do::SelectAll),
         ("secondary-alt-0", Do::Be(Role::Title)),
         ("secondary-alt-1", Do::Be(Role::Heading(1))),

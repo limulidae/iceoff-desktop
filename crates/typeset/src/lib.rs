@@ -6,6 +6,8 @@
 
 use std::ops::Range;
 
+use icu_segmenter::{WordSegmenter, options::WordBreakInvariantOptions};
+
 /// What a letter is to its neighbours.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -197,12 +199,7 @@ pub fn set(text: &str, letters: &[Letter], rules: Rules) -> Lines {
     let stops = stops(text, letters);
     let mut ranges = broken(&m, &stops, rules.width, rules.hang);
     if rules.balance && ranges.len() > 1 && ranges.len() < 5 {
-        let (count, mut low, mut high) = (ranges.len(), rules.width / 2., rules.width);
-        while high - low > 2. {
-            let width = (low + high) / 2.;
-            if broken(&m, &stops, width, rules.hang).len() > count { low = width } else { high = width }
-        }
-        ranges = broken(&m, &stops, high, rules.hang);
+        ranges = balanced(&m, &stops, text, &ranges, rules).unwrap_or(ranges);
     }
     let han =
         letters.iter().filter(|l| l.kind == Kind::Han).count() * 2 > letters.iter().filter(|l| !matches!(l.kind, Kind::Han | Kind::Space)).count();
@@ -302,6 +299,52 @@ fn broken(m: &Measured, stops: &[usize], width: f32, hang: bool) -> Vec<Range<us
     lines
 }
 
+/// Breaks a heading into as many lines as it needs, about as long as each other, and where a person reading it aloud might breathe:
+/// after a comma rather than between words, and never between "of" and what it is of.
+fn balanced(m: &Measured, stops: &[usize], text: &str, needed: &[Range<usize>], rules: Rules) -> Option<Vec<Range<usize>>> {
+    // A word had to be cut, so there is nothing to choose.
+    if needed.iter().any(|r| !stops.contains(&r.end)) {
+        return None;
+    }
+    let words: Vec<usize> = WordSegmenter::new_dictionary(WordBreakInvariantOptions::default()).segment_str(text).collect();
+    let harm = |i: usize| -> f32 {
+        let Some(before) = m.letters[..i].iter().rfind(|l| l.kind != Kind::Space) else { return 0. };
+        let char_at = |l: &Letter| text[l.at..].chars().next().unwrap_or(' ');
+        let (last, next) = (char_at(before), char_at(&m.letters[i]));
+        match before.kind {
+            Kind::Stop => 0.,
+            _ if words.binary_search(&m.letters[i].at).is_err() => 0.5,
+            _ if "的之和與跟或在是把被對從向給為不很最更太".contains(last) || "的了嗎呢吧啊著過們裡上下中".contains(next) => {
+                0.3
+            }
+            Kind::Close => 0.02,
+            _ if m.letters[i - 1].kind == Kind::Space => 0.05,
+            _ => 0.08,
+        }
+    };
+    let whole = m.width(0..m.letters.len()) / needed.len() as f32;
+    let cost = |r: Range<usize>| -> Option<f32> {
+        let width = m.width(r.clone());
+        (width - m.over(&r, rules.hang) <= rules.width + 0.01).then(|| ((width - whole) / rules.width).powi(2) * 2.)
+    };
+    // The best way to set all up to each stop in one line, then in two, and so on.
+    let mut best: Vec<Option<(f32, Vec<usize>)>> = stops.iter().map(|s| Some((cost(0..*s)?, vec![0]))).collect();
+    for _ in 1..needed.len() {
+        best = (0..stops.len())
+            .map(|k| {
+                let ways = (0..k).filter_map(|j| {
+                    let (so_far, starts) = best[j].as_ref()?;
+                    Some((so_far + harm(stops[j]) + cost(stops[j]..stops[k])?, starts, stops[j]))
+                });
+                let (cost, starts, start) = ways.min_by(|a, b| a.0.total_cmp(&b.0))?;
+                Some((cost, starts.iter().copied().chain([start]).collect()))
+            })
+            .collect();
+    }
+    let (_, starts) = best.pop()??;
+    Some((0..starts.len()).map(|i| starts[i]..starts.get(i + 1).copied().unwrap_or(m.letters.len())).collect())
+}
+
 impl Lines {
     /// The line a place in the text is on. Where a line was broken the place is both at the end of one and the start of
     /// the next; `late` says it is the end.
@@ -395,8 +438,11 @@ mod tests {
 
     #[test]
     fn a_heading_in_two_lines_has_no_lone_letter() {
-        let r = Rules { balance: true, hang: true, width: 100. };
-        assert_eq!(broken_with("冬天的水面為什麼會結冰", r).iter().map(|l| l.chars().count()).collect::<Vec<_>>(), [6, 5]);
+        let set = |text| broken_with(text, Rules { balance: true, hang: true, width: 100. });
+        assert_eq!(set("冬天的水面為什麼會結冰"), ["冬天的水面", "為什麼會結冰"]);
+        assert_eq!(set("冬天的湖，為什麼不會結到底"), ["冬天的湖，", "為什麼不會結到底"]);
+        assert_eq!(set("Mac上冬天的湖都結成冰了"), ["Mac上冬天的湖", "都結成冰了"]);
+        assert_eq!(set("Why a lake never freezes"), ["Why a lake ", "never freezes"]);
     }
 
     #[test]

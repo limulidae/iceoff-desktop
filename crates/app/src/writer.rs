@@ -11,6 +11,7 @@ use gpui::{
 };
 use iceoff_doc::{Block, Editor, Extent, Line, Look, Marker, Picture, Place, Reach, Role, Table, Trait};
 
+use crate::clip;
 use crate::find::{Hit, find};
 use crate::look::{COLUMN, Light};
 use crate::paper::Paper;
@@ -70,6 +71,8 @@ pub enum Do {
     Copy,
     Cut,
     Paste,
+    /// Only the words, looking like those around them.
+    PasteWords,
     SelectAll,
     PutTable,
     PutPicture,
@@ -841,7 +844,8 @@ impl Writer {
                 self.copy(cx);
                 self.editor.erase(false, Reach::Letter);
             }
-            Do::Paste => return self.paste_clip(cx),
+            Do::Paste => return self.paste_clip(false, cx),
+            Do::PasteWords => return self.paste_clip(true, cx),
             Do::SelectAll => {
                 self.editor.select_all();
                 self.moved(cx);
@@ -923,24 +927,39 @@ impl Writer {
             return;
         }
         let text = plain(&blocks);
-        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        if !clip::put(&blocks, &text) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        }
         self.copied = Some((text, blocks));
     }
 
-    fn paste_clip(&mut self, cx: &mut Context<Self>) {
-        let Some(item) = cx.read_from_clipboard() else { return };
-        for entry in item.entries() {
-            match entry {
-                ClipboardEntry::Image(i) => return self.put_picture(i.bytes.clone(), cx),
-                ClipboardEntry::ExternalPaths(p) => return self.put_files(p.paths(), cx),
-                ClipboardEntry::String(_) => {}
+    fn paste_clip(&mut self, bare: bool, cx: &mut Context<Self>) {
+        let item = cx.read_from_clipboard();
+        // Windows ends its lines with two signs.
+        let text = item.as_ref().and_then(|i| i.text()).map(|t| t.replace("\r\n", "\n")).filter(|t| !t.is_empty());
+        let own = self.copied.as_ref().filter(|(was, _)| Some(was) == text.as_ref()).map(|c| c.1.clone());
+        let to = text.as_deref().and_then(address).filter(|_| !self.editor.selection().is_caret());
+        if bare || to.is_some() {
+            match (to, text) {
+                (Some(to), _) if !bare => self.editor.link(Some(to)),
+                (_, Some(text)) => self.editor.insert(&text),
+                _ => return,
             }
-        }
-        let Some(text) = item.text() else { return };
-        match &self.copied {
-            Some((was, blocks)) if *was == text => self.editor.paste(blocks.clone()),
-            _ if !self.editor.selection().is_caret() && address(&text).is_some() => self.editor.link(address(&text)),
-            _ => self.editor.insert(&text),
+        } else {
+            let blocks = own.unwrap_or_else(clip::take);
+            if blocks.is_empty() {
+                for entry in item.iter().flat_map(|i| i.entries()) {
+                    match entry {
+                        ClipboardEntry::Image(i) => return self.put_picture(i.bytes.clone(), cx),
+                        ClipboardEntry::ExternalPaths(p) => return self.put_files(p.paths(), cx),
+                        ClipboardEntry::String(_) => {}
+                    }
+                }
+                let Some(text) = text else { return };
+                self.editor.insert(&text);
+            } else {
+                self.editor.paste(blocks);
+            }
         }
         self.editor.pause();
         self.changed(cx);
@@ -968,8 +987,7 @@ impl Writer {
     }
 
     fn put_picture(&mut self, file: Vec<u8>, cx: &mut Context<Self>) {
-        let size = image::ImageReader::new(std::io::Cursor::new(&file)).with_guessed_format().ok().and_then(|r| r.into_dimensions().ok());
-        let Some(size) = size.filter(|s| s.0 > 0 && s.1 > 0) else {
+        let Some(size) = clip::size_of(&file) else {
             return cx.emit(Told::Sorry(crate::words::not_a_picture()));
         };
         // A small picture stays its own size, and a tall one fits on the screen.

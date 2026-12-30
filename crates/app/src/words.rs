@@ -79,10 +79,25 @@ words! {
     cut: "Cut", "剪下";
     copy: "Copy", "複製";
     paste: "Paste", "貼上";
+    paste_words: "Paste only the words", "只貼上文字";
     select_all: "Select all", "全選";
     close: "Close", "關閉";
     minimize: "Minimize", "縮到最小";
     maximize: "Maximize", "放到最大";
+    file: "File", "檔案";
+    edit: "Edit", "編輯";
+    format: "Format", "格式";
+    view: "View", "顯示方式";
+    larger: "Larger", "放大";
+    smaller: "Smaller", "縮小";
+    own_size: "Actual size", "原來大小";
+    hide: "Hide iceoff", "隱藏 iceoff";
+    quit: "Quit iceoff", "結束 iceoff";
+    new_one: "New document", "新文件";
+    open_one: "Open…", "打開…";
+    show_file: "Show in folder", "在資料夾裡看";
+    documents: "Your documents", "你的文件";
+    not_ours: "That file isn’t an iceoff document. Nothing in it was changed.", "這個檔案不是 iceoff 的文件，裡面什麼都沒有動到。";
     not_a_picture: "That file isn’t a picture iceoff can show.", "這個檔案不是 iceoff 看得懂的圖片。";
     not_saved: "Your latest changes aren’t saved: this computer won’t let iceoff write its file.", "剛才的修改沒有存到：這台電腦不讓 iceoff 寫入檔案。";
 }
@@ -130,6 +145,20 @@ fn grouped(n: usize) -> String {
         made.push(d);
     }
     made
+}
+
+/// How long ago something was, as a person would say it.
+pub fn ago(when: std::time::SystemTime) -> String {
+    let minutes = when.elapsed().map_or(0, |d| d.as_secs() / 60);
+    let (n, english, chinese) = match minutes {
+        0 => return (if is_chinese() { "剛剛" } else { "just now" }).to_owned(),
+        1..60 => (minutes, "min", "分鐘"),
+        60..1440 => (minutes / 60, "h", "小時"),
+        1440..43200 => (minutes / 1440, "d", "天"),
+        43200..525600 => (minutes / 43200, "mo", "個月"),
+        _ => (minutes / 525_600, "y", "年"),
+    };
+    if is_chinese() { format!("{n} {chinese}前") } else { format!("{n} {english} ago") }
 }
 
 /// A key as people of this computer read it.

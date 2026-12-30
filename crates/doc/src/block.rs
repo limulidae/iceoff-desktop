@@ -193,6 +193,11 @@ impl Block {
         })
     }
 
+    /// Whether there is nothing in it at all.
+    pub fn is_empty(&self) -> bool {
+        self.as_para().is_some_and(|p| p.words.is_empty())
+    }
+
     pub fn as_para(&self) -> Option<&Para> {
         match self {
             Block::Para(p) => Some(p),

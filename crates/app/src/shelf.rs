@@ -1,0 +1,266 @@
+//! All documents: which are open, which were lately, and opening more of them. Each has a window of its own.
+
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use gpui::{
+    AnyWindowHandle, App, Bounds, Global, KeyBinding, Menu, MenuItem, OsAction, PathPromptOptions, TitlebarOptions, WeakEntity, WindowBounds,
+    WindowDecorations, WindowOptions, actions, point, prelude::*, px, size,
+};
+use iceoff_doc::{Block, Role, Trait};
+use serde::{Deserialize, Serialize};
+
+use crate::desk::Desk;
+use crate::store::{self, Store};
+use crate::words;
+use crate::writer::Do;
+
+actions!(iceoff, [New, Open, ShowFile, CloseWindow, Quit, Hide]);
+
+/// How many are listed.
+const LISTED: usize = 7;
+
+#[derive(Default)]
+struct Shelf {
+    open: Vec<(AnyWindowHandle, WeakEntity<Desk>)>,
+}
+
+impl Global for Shelf {}
+
+/// What is remembered from one day to the next.
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Remembered {
+    open: Vec<PathBuf>,
+    /// Those that are not in the folder of documents.
+    elsewhere: Vec<PathBuf>,
+}
+
+fn memory() -> PathBuf {
+    dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("iceoff").join("open.json")
+}
+
+fn remembered() -> Remembered {
+    std::fs::read(memory()).ok().and_then(|f| serde_json::from_slice(&f).ok()).unwrap_or_default()
+}
+
+/// Notes which documents are open, for the next time.
+pub fn remember(cx: &App) {
+    let open: Vec<PathBuf> = cx.global::<Shelf>().open.iter().filter_map(|(_, d)| d.upgrade()?.read(cx).store.path().map(Path::to_owned)).collect();
+    let folder = store::folder();
+    let mut elsewhere: Vec<PathBuf> = open.iter().filter(|p| p.parent() != Some(&folder)).cloned().collect();
+    elsewhere.extend(remembered().elsewhere.into_iter().filter(|p| !open.contains(p)));
+    elsewhere.truncate(20);
+    let file = memory();
+    let written = serde_json::to_vec(&Remembered { elsewhere, open }).unwrap_or_default();
+    if let Some(folder) = file.parent() {
+        let _ = std::fs::create_dir_all(folder).and_then(|()| std::fs::write(&file, written));
+    }
+}
+
+/// The documents written last, on top of the list: where each is, its name, and when it was written.
+pub fn lately(but: Option<&Path>) -> Vec<(PathBuf, String, SystemTime)> {
+    let elsewhere = remembered().elsewhere.into_iter().filter_map(|p| Some((p.clone(), p.metadata().ok()?.modified().ok()?)));
+    let mut all: Vec<_> = store::kept().into_iter().chain(elsewhere).filter(|(p, _)| Some(p.as_path()) != but).collect();
+    all.sort_by_key(|f| std::cmp::Reverse(f.1));
+    all.truncate(LISTED);
+    all.into_iter().map(|(p, when)| (p.clone(), p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), when)).collect()
+}
+
+/// Opens what the person asked for, or what was open last, or, the very first time, a page that shows what iceoff does.
+pub fn begin(asked: Vec<PathBuf>, cx: &mut App) {
+    cx.set_global(Shelf::default());
+    cx.on_window_closed(|cx, id| {
+        let shelf = cx.global_mut::<Shelf>();
+        shelf.open.retain(|(w, _)| w.window_id() != id);
+        // The last to be closed is the one to come back to.
+        if !shelf.open.is_empty() {
+            remember(cx);
+        } else if !cfg!(target_os = "macos") {
+            cx.quit();
+        }
+    })
+    .detach();
+    cx.on_action(|_: &New, cx| new(cx));
+    cx.on_action(|_: &Open, cx| ask(cx));
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &Hide, cx| cx.hide());
+    cx.bind_keys(
+        [
+            KeyBinding::load("secondary-n", Box::new(New), None, false, None, cx),
+            KeyBinding::load("secondary-o", Box::new(Open), None, false, None, cx),
+            KeyBinding::load("secondary-w", Box::new(CloseWindow), None, false, None, cx),
+            KeyBinding::load("secondary-q", Box::new(Quit), None, false, None, cx),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>(),
+    );
+    cx.set_menus(menus());
+    let last: Vec<PathBuf> = if asked.is_empty() { remembered().open.into_iter().filter(|p| p.exists()).collect() } else { asked };
+    match last.is_empty() {
+        true if store::kept().is_empty() => put(Store::new(), crate::sample::blocks(), None, cx),
+        true => match store::kept().into_iter().next() {
+            Some((path, _)) => open(&path, cx),
+            None => new(cx),
+        },
+        false => last.iter().for_each(|p| open(p, cx)),
+    }
+    cx.activate(true);
+}
+
+/// The program's own picture was pressed while no window was open.
+pub fn come_back(cx: &mut App) {
+    if cx.global::<Shelf>().open.is_empty() {
+        match lately(None).into_iter().next() {
+            Some((path, ..)) => open(&path, cx),
+            None => new(cx),
+        }
+    }
+}
+
+pub fn new(cx: &mut App) {
+    put(Store::new(), vec![Block::para(Role::Title, "")], None, cx);
+}
+
+/// Shows a document: in the window it has, or else in a new one.
+pub fn open(path: &Path, cx: &mut App) {
+    let there = cx.global::<Shelf>().open.iter().find(|(_, d)| d.upgrade().is_some_and(|d| d.read(cx).store.path() == Some(path))).map(|o| o.0);
+    if let Some(window) = there {
+        let _ = window.update(cx, |_, window, _| window.activate_window());
+        return;
+    }
+    let (store, blocks) = Store::open(path.to_owned());
+    match blocks {
+        Some(blocks) => put(store, blocks, None, cx),
+        // It is left as it is, and the person is told so on an empty page.
+        None => put(Store::new(), vec![], Some(words::not_ours()), cx),
+    }
+}
+
+/// Has the person pick documents to open.
+fn ask(cx: &mut App) {
+    let asked = cx.prompt_for_paths(PathPromptOptions { directories: false, files: true, multiple: true, prompt: None });
+    cx.spawn(async move |cx| {
+        if let Ok(Ok(Some(paths))) = asked.await {
+            cx.update(|cx| paths.iter().for_each(|p| open(p, cx)));
+        }
+    })
+    .detach();
+}
+
+fn put(store: Store, blocks: Vec<Block>, sorry: Option<&'static str>, cx: &mut App) {
+    let already = cx.global::<Shelf>().open.len();
+    let mut bounds = Bounds::centered(None, size(px(1240.), px(860.)), cx);
+    // Each a little lower than the one before, so that all of them can be seen.
+    bounds.origin += point(px(28.), px(28.)) * (already % 6) as f32;
+    let options = WindowOptions {
+        app_id: Some("ai.iceoff.iceoff".into()),
+        titlebar: Some(TitlebarOptions {
+            appears_transparent: true,
+            title: Some("iceoff".into()),
+            traffic_light_position: Some(point(px(18.), px(17.))),
+        }),
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_decorations: Some(WindowDecorations::Client),
+        window_min_size: Some(size(px(640.), px(420.))),
+        ..WindowOptions::default()
+    };
+    let opened = cx.open_window(options, move |window, cx| {
+        let desk = cx.new(|cx| Desk::new(store, blocks, sorry, window, cx));
+        let last = desk.downgrade();
+        cx.global_mut::<Shelf>().open.push((window.window_handle(), last.clone()));
+        // What was typed a moment ago is written before the window goes.
+        window.on_window_should_close(cx, move |_, cx| {
+            let _ = last.update(cx, |d, cx| d.save(cx));
+            true
+        });
+        desk
+    });
+    cx.spawn(async move |cx| match opened.await {
+        Ok(_) => cx.update(|cx| remember(cx)),
+        Err(e) => {
+            eprintln!("iceoff: no window could be opened: {e}");
+            cx.update(|cx| cx.quit());
+        }
+    })
+    .detach();
+}
+
+/// Before the program ends, whatever is not written yet is.
+pub fn save_all(cx: &mut App) {
+    let desks: Vec<_> = cx.global::<Shelf>().open.iter().filter_map(|(_, d)| d.upgrade()).collect();
+    desks.iter().for_each(|d| d.update(cx, |d, cx| d.save(cx)));
+}
+
+/// The menus at the top of a Mac's screen. Other computers show none; everything in them is in the window too.
+fn menus() -> Vec<Menu> {
+    let of = |name: &'static str, items: Vec<MenuItem>| Menu::new(name).items(items);
+    let turn = |name: &'static str, t: Trait| MenuItem::action(name, Do::Turn(t));
+    let be = |name: &'static str, r: Role| MenuItem::action(name, Do::Be(r));
+    vec![
+        of("iceoff", vec![MenuItem::action(words::hide(), Hide), MenuItem::separator(), MenuItem::action(words::quit(), Quit)]),
+        of(
+            words::file(),
+            vec![
+                MenuItem::action(words::new_one(), New),
+                MenuItem::action(words::open_one(), Open),
+                MenuItem::separator(),
+                MenuItem::action(words::show_file(), ShowFile),
+                MenuItem::separator(),
+                MenuItem::action(words::close(), CloseWindow),
+            ],
+        ),
+        of(
+            words::edit(),
+            vec![
+                MenuItem::os_action(words::undo(), Do::Undo, OsAction::Undo),
+                MenuItem::os_action(words::redo(), Do::Redo, OsAction::Redo),
+                MenuItem::separator(),
+                MenuItem::os_action(words::cut(), Do::Cut, OsAction::Cut),
+                MenuItem::os_action(words::copy(), Do::Copy, OsAction::Copy),
+                MenuItem::os_action(words::paste(), Do::Paste, OsAction::Paste),
+                MenuItem::action(words::paste_words(), Do::PasteWords),
+                MenuItem::os_action(words::select_all(), Do::SelectAll, OsAction::SelectAll),
+                MenuItem::separator(),
+                MenuItem::action(words::find(), Do::Find),
+            ],
+        ),
+        of(
+            words::insert(),
+            vec![
+                MenuItem::action(words::table(), Do::PutTable),
+                MenuItem::action(words::picture(), Do::PutPicture),
+                MenuItem::action(words::link(), Do::Link),
+            ],
+        ),
+        of(
+            words::format(),
+            vec![
+                be(words::title(), Role::Title),
+                be(words::heading1(), Role::Heading(1)),
+                be(words::heading2(), Role::Heading(2)),
+                be(words::heading3(), Role::Heading(3)),
+                be(words::body(), Role::Body),
+                be(words::quote(), Role::Quote),
+                MenuItem::separator(),
+                be(words::bullets(), Role::Bullet),
+                be(words::numbers(), Role::Number),
+                be(words::tasks(), Role::Task(false)),
+                MenuItem::separator(),
+                turn(words::bold(), Trait::Bold),
+                turn(words::italic(), Trait::Italic),
+                turn(words::underline(), Trait::Underline),
+                turn(words::strike(), Trait::Strike),
+            ],
+        ),
+        of(
+            words::view(),
+            vec![
+                MenuItem::action(words::larger(), Do::Zoom(1)),
+                MenuItem::action(words::smaller(), Do::Zoom(-1)),
+                MenuItem::action(words::own_size(), Do::Zoom(0)),
+            ],
+        ),
+    ]
+}

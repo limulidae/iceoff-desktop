@@ -1,0 +1,17 @@
+[package]
+name = "iceoff-web"
+description = "Reads what Word, web pages and other programs copy, and writes what they can paste."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64 = "0.22"
+html5ever = "0.40"
+iceoff-doc = { path = "../doc" }
+markup5ever_rcdom = "0.40"

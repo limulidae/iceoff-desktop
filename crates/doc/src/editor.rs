@@ -477,6 +477,11 @@ impl Editor {
 
     // Looks
 
+    /// Whether a look was chosen for what is typed next.
+    pub fn is_chosen(&self) -> bool {
+        self.next.is_some()
+    }
+
     /// How the selected letters look, where they all do; else how the next letter will.
     pub fn look(&self) -> Look {
         if self.selection.is_caret() {

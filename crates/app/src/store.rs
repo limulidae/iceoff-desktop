@@ -1,12 +1,17 @@
-//! Keeps the document on this computer, by itself.
+//! Keeps a document on this computer, by itself.
+//!
+//! A person never names a file or saves one. What they call the document is its title, and its file in the folder of documents goes by that.
 
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use iceoff_doc::Block;
 use serde::{Deserialize, Serialize};
+
+pub const ENDING: &str = "iceoff";
 
 #[derive(Serialize)]
 struct Written<'a> {
@@ -21,55 +26,116 @@ struct Read {
     blocks: Vec<Block>,
 }
 
+/// Where documents are kept: among the person's own, where they would look for them.
+pub fn folder() -> PathBuf {
+    let own = std::env::var_os("ICEOFF_FOLDER").map(PathBuf::from).or_else(|| Some(dirs::document_dir()?.join("iceoff")));
+    match own {
+        Some(f) if fs::create_dir_all(&f).is_ok() => f,
+        _ => dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("iceoff").join("documents"),
+    }
+}
+
+/// The documents in the folder, the last written first.
+pub fn kept() -> Vec<(PathBuf, SystemTime)> {
+    let mut found: Vec<_> = fs::read_dir(folder())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == ENDING))
+        .filter_map(|e| Some((e.path(), e.metadata().ok()?.modified().ok()?)))
+        .collect();
+    found.sort_by_key(|f| std::cmp::Reverse(f.1));
+    found
+}
+
+#[derive(Default)]
 pub struct Store {
-    path: PathBuf,
-    /// A person named the file, so a new one begins empty.
-    named: bool,
+    /// None until there is something to keep.
+    path: Option<PathBuf>,
+    /// The file goes by the title. Not so if a person gave it a name, or keeps it somewhere else.
+    follows: bool,
     /// The file is something else, or cannot be read. It is not ours to write over.
     closed: bool,
 }
 
 impl Store {
-    /// The file that was named, or else the one document iceoff keeps for now.
-    pub fn new(named: Option<PathBuf>) -> Self {
-        Self {
-            closed: false,
-            named: named.is_some(),
-            path: named.unwrap_or_else(|| dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("iceoff").join("document.iceoff")),
-        }
+    pub fn new() -> Self {
+        Self { follows: true, ..Self::default() }
     }
 
-    pub fn read(&mut self) -> Vec<Block> {
-        let read = match fs::read(&self.path) {
-            Ok(file) => serde_json::from_slice::<Read>(&file).ok(),
-            Err(e) if e.kind() == ErrorKind::NotFound => return self.first(),
+    /// A file, and what is in it.
+    pub fn open(path: PathBuf) -> (Self, Option<Vec<Block>>) {
+        let read = match fs::read(&path) {
+            Ok(file) => serde_json::from_slice::<Read>(&file).ok().map(|r| r.blocks.into_iter().filter_map(Block::mended).collect()),
+            Err(e) if e.kind() == ErrorKind::NotFound => Some(vec![]),
             Err(_) => None,
         };
-        if let Some(read) = read {
-            return read.blocks.into_iter().filter_map(Block::mended).collect();
-        }
-        // Our own file, damaged: it is kept under another name, and a new one takes its place.
-        self.closed = self.named || fs::rename(&self.path, self.path.with_extension("damaged")).is_err();
-        self.first()
+        let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let named_after = |blocks: &Vec<Block>| stem == file_name(&title(blocks.iter())) || numbered(&stem) == file_name(&title(blocks.iter()));
+        let follows = path.parent() == Some(&folder()) && read.as_ref().is_some_and(named_after);
+        (Self { closed: read.is_none(), follows, path: Some(path) }, read)
     }
 
-    fn first(&self) -> Vec<Block> {
-        if self.named { vec![] } else { crate::sample::blocks() }
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
     }
 
     /// Written beside the old file and only then put in its place, so that a computer that stops halfway loses nothing.
-    pub fn write(&self, blocks: &[Arc<Block>]) -> anyhow::Result<()> {
+    pub fn write(&mut self, blocks: &[Arc<Block>]) -> anyhow::Result<()> {
         anyhow::ensure!(!self.closed, "this file is not one of iceoff's");
-        if let Some(folder) = self.path.parent().filter(|p| *p != Path::new("")) {
+        let name = file_name(&title(blocks.iter().map(|b| &**b)));
+        let path = match &self.path {
+            Some(p) if !self.follows || p.file_stem().is_some_and(|s| s == name.as_str() || numbered(&s.to_string_lossy()) == name) => p.clone(),
+            Some(p) => {
+                let new = free(&folder(), &name);
+                fs::rename(p, &new)?;
+                new
+            }
+            None if blocks.iter().all(|b| b.is_empty()) => return Ok(()),
+            None => free(&folder(), &name),
+        };
+        if let Some(folder) = path.parent().filter(|p| *p != Path::new("")) {
             fs::create_dir_all(folder)?;
         }
-        let beside = self.path.with_extension("iceoff.new");
+        let beside = path.with_extension("iceoff.new");
         let mut file = fs::File::create(&beside)?;
         file.write_all(&serde_json::to_vec(&Written { blocks, iceoff: 1 })?)?;
         file.sync_all()?;
-        fs::rename(&beside, &self.path)?;
+        fs::rename(&beside, &path)?;
+        self.path = Some(path);
         Ok(())
     }
+}
+
+/// What a document is called: its first words.
+pub fn title<'a>(blocks: impl Iterator<Item = &'a Block>) -> String {
+    blocks.filter_map(|b| b.as_para()).map(|p| p.words.text().trim()).find(|t| !t.is_empty()).unwrap_or_default().to_owned()
+}
+
+/// A title as every computer takes it for a file.
+pub fn file_name(title: &str) -> String {
+    let kept = title.chars().map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { ' ' } else { c }).take(60).collect::<String>();
+    let words = kept.split(' ').filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+    let name = words.trim_matches(['.', ' ']);
+    // Names that Windows keeps for itself.
+    let taken = ["con", "prn", "aux", "nul"].contains(&name.to_lowercase().as_str())
+        || (name.len() == 4 && ["com", "lpt"].iter().any(|d| name.to_lowercase().starts_with(d)) && name.ends_with(|c: char| c.is_ascii_digit()));
+    match name {
+        "" => crate::words::untitled().to_owned(),
+        _ if taken => format!("{name}_"),
+        _ => name.to_owned(),
+    }
+}
+
+/// A name without the number that told it from another.
+fn numbered(name: &str) -> &str {
+    name.rsplit_once(' ').filter(|(_, n)| n.parse::<u32>().is_ok()).map_or(name, |(n, _)| n)
+}
+
+/// A place in a folder where nothing is.
+pub fn free(folder: &Path, name: &str) -> PathBuf {
+    let of = |name: String| folder.join(format!("{name}.{ENDING}"));
+    std::iter::once(of(name.to_owned())).chain((2..).map(|n| of(format!("{name} {n}")))).find(|p| !p.exists()).unwrap_or_else(|| of(name.to_owned()))
 }
 
 #[cfg(test)]
@@ -77,7 +143,7 @@ mod tests {
     use super::*;
     use iceoff_doc::{Editor, Role, Table};
 
-    fn folder(name: &str) -> PathBuf {
+    fn place(name: &str) -> PathBuf {
         let folder = std::env::temp_dir().join(format!("iceoff-store-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir_all(&folder).unwrap();
@@ -86,21 +152,32 @@ mod tests {
 
     #[test]
     fn what_is_written_is_read_again() {
-        let path = folder("again").join("deep").join("letter.iceoff");
+        let path = place("again").join("deep").join("letter.iceoff");
         let blocks = [crate::sample::blocks(), vec![Block::Table(Table::new(2, 2)), Block::para(Role::Quote, "冰")]].concat();
-        let mut store = Store::new(Some(path));
-        assert!(store.read().is_empty());
+        let (mut store, read) = Store::open(path.clone());
+        assert_eq!(read, Some(vec![]));
         store.write(Editor::new(blocks.clone()).blocks()).unwrap();
-        assert_eq!(store.read(), blocks);
+        assert_eq!(Store::open(path).1, Some(blocks));
     }
 
     #[test]
     fn a_file_that_is_not_ours_is_never_written_over() {
-        let path = folder("other").join("notes.txt");
+        let path = place("other").join("notes.txt");
         fs::write(&path, "my notes").unwrap();
-        let mut store = Store::new(Some(path.clone()));
-        assert!(store.read().is_empty());
+        let (mut store, read) = Store::open(path.clone());
+        assert!(read.is_none());
         assert!(store.write(&[]).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "my notes");
+    }
+
+    #[test]
+    fn a_title_becomes_a_name_any_computer_takes() {
+        let names = ["  冬天/的湖: 為什麼？ ", "a\\b", "...", "", "CON", "Com1", "report 2026"].map(file_name);
+        assert_eq!(names[..2], ["冬天 的湖 為什麼？", "a b"]);
+        assert_eq!(names[2..], [crate::words::untitled(), crate::words::untitled(), "CON_", "Com1_", "report 2026"]);
+        assert_eq!((numbered("Letter 2"), numbered("Letter"), numbered("Letter two")), ("Letter", "Letter", "Letter two"));
+        let folder = place("free");
+        fs::write(folder.join("Letter.iceoff"), "").unwrap();
+        assert_eq!(free(&folder, "Letter").file_name().unwrap(), "Letter 2.iceoff");
     }
 }
