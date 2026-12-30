@@ -279,6 +279,8 @@ impl Desk {
         let named = room > 60. && layer > 0;
         let told = self.told(cx).pop().filter(|_| !named && room > 110.);
         let mine = has_controls(window);
+        // Where the AI changed something in several places, all of it can be kept at once.
+        let wet = w.editor.wet().len();
         let inserting = self.open.is_some_and(|o| o.0 == Open::Insert);
         div()
             .id("bar")
@@ -316,6 +318,13 @@ impl Desk {
             )
             .children(told.map(|t| div().flex_none().ml(px(8.)).text_size(px(12.5)).text_color(light.faint).child(t)))
             .child(div().flex_1())
+            .when(wet > 1, |d| {
+                d.child(crate::note::small("keep-all", words::keep_all(wet), light, false).flex_none().mr(px(8.)).on_click(cx.listener(
+                    |d, _, _, cx| {
+                        d.writer.update(cx, |w, cx| w.dry(0..w.editor.blocks().len(), cx));
+                    },
+                )))
+            })
             .child(
                 div()
                     .flex_none()
@@ -389,7 +398,19 @@ impl Desk {
         for (i, t) in self.tools(cx).into_iter().enumerate() {
             row = row.when(i == LETTERS, |d| d.child(gap())).child(t);
         }
-        const WIDE: f32 = 420.;
+        let row = row.child(gap()).child(
+            pressable("ask", false, light)
+                .h(px(32.))
+                .pl(px(6.))
+                .pr(px(10.))
+                .gap(px(4.))
+                .text_color(light.wet)
+                .tooltip(hint(keys("⌘J", "Ctrl+J"), light))
+                .child(svg().path("drop").size(px(20.)).text_color(light.wet))
+                .child(words::ask())
+                .on_click(cx.listener(|d, _, window, cx| d.act(Do::Ask, window, cx))),
+        );
+        const WIDE: f32 = 530.;
         const HIGH: f32 = 42.;
         let size = window.viewport_size();
         // Under what is selected where there is no room above it.

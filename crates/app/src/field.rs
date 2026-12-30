@@ -29,6 +29,8 @@ pub struct Field {
     bounds: Bounds<Pixels>,
     /// How far a text longer than the field is moved along.
     along: f32,
+    /// How wide its lines are, where it has more than one.
+    wide: Option<f32>,
 }
 
 impl EventEmitter<Said> for Field {}
@@ -43,7 +45,13 @@ impl Field {
     pub fn new(text: &str, ghost: &'static str, light: Light, cx: &mut Context<Self>) -> Self {
         let mut editor = Editor::new(vec![Block::para(Role::Body, text)]);
         editor.select_all();
-        Self { along: 0., bounds: Bounds::default(), editor, focus: cx.focus_handle(), ghost, light }
+        Self { along: 0., bounds: Bounds::default(), editor, focus: cx.focus_handle(), ghost, light, wide: None }
+    }
+
+    /// Lets it grow downwards when a line is full.
+    pub fn wrapped(mut self, wide: f32) -> Self {
+        self.wide = Some(wide);
+        self
     }
 
     pub fn text(&self) -> &str {
@@ -57,12 +65,17 @@ impl Field {
 
     fn words(&self, window: &Window) -> Words {
         let setting = Setting { line: 22., size: EM, ..setting_of(Role::Body) };
-        Words::new(self.editor.words(), setting, &Setting_ { balance: false, figures: false, hang: false, width: 99_999. }, window)
+        Words::new(
+            self.editor.words(),
+            setting,
+            &Setting_ { balance: false, figures: false, hang: false, width: self.wide.unwrap_or(99_999.) },
+            window,
+        )
     }
 
     fn place(&self, at: Point<Pixels>, window: &Window) -> Place {
         let x = f32::from(at.x - self.bounds.left()) + self.along;
-        Place { at: self.words(window).place(x, 0.).0, ..Place::default() }
+        Place { at: self.words(window).place(x, f32::from(at.y - self.bounds.top())).0, ..Place::default() }
     }
 
     fn go(&mut self, &Go { keep, way }: &Go, _: &mut Window, cx: &mut Context<Self>) {
@@ -205,13 +218,15 @@ impl Render for Field {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let here = cx.entity();
         let words = self.words(window);
+        let wraps = self.wide.is_some();
         div()
             .key_context("Field")
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
-            .flex_1()
+            .when(wraps, |d| d.w_full())
+            .when(!wraps, |d| d.flex_1())
             .min_w_0()
-            .h(px(22.))
+            .h(px(words.height().max(22.)))
             .overflow_hidden()
             .on_action(cx.listener(Self::go))
             .on_action(cx.listener(Self::act))
@@ -245,7 +260,9 @@ impl Render for Field {
                             f.bounds = bounds;
                             let a = words.caret(f.editor.head().at, false);
                             let wide = f32::from(bounds.size.width);
-                            f.along = f.along.clamp((a.x + 3. - wide).max(0.), a.x.max(0.)).min((words.end_of(0) + 3. - wide).max(0.));
+                            if f.wide.is_none() {
+                                f.along = f.along.clamp((a.x + 3. - wide).max(0.), a.x.max(0.)).min((words.end_of(0) + 3. - wide).max(0.));
+                            }
                             a
                         });
                         let f = here.read(cx);

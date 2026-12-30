@@ -493,6 +493,7 @@ impl Editor {
                 found = Some(match found {
                     None => look.clone(),
                     Some(f) => Look {
+                        wet: None,
                         bold: f.bold && look.bold,
                         italic: f.italic && look.italic,
                         link: f.link.filter(|l| look.link.as_ref() == Some(l)),
@@ -618,7 +619,7 @@ impl Editor {
     }
 
     /// How high a heading a block is, 0 being the title. What is no heading has none.
-    fn level(&self, block: usize) -> Option<u8> {
+    pub fn level(&self, block: usize) -> Option<u8> {
         match self.blocks[block].as_para()?.role {
             Role::Title => Some(0),
             Role::Heading(n) => Some(n),
@@ -781,6 +782,12 @@ impl Editor {
 
     /// What is selected, as blocks of their own.
     pub fn copy(&self) -> Vec<Block> {
+        let mut made = self.taken();
+        made.iter_mut().for_each(crate::wet::dry);
+        made
+    }
+
+    fn taken(&self) -> Vec<Block> {
         if self.selection.is_caret() {
             return vec![];
         }
@@ -925,6 +932,34 @@ impl Editor {
         self.apart = true;
     }
 
+    /// A number for changes that come one after the other and are taken back together.
+    pub fn new_group(&mut self) -> u64 {
+        self.groups += 1;
+        self.groups
+    }
+
+    /// Puts blocks in place of others from outside, while the person may be writing elsewhere: their caret stays in the words it is in.
+    pub fn exchange(&mut self, range: Range<usize>, with: Vec<Arc<Block>>, group: u64) {
+        self.settle();
+        let (count, end) = (with.len(), range.end);
+        let moved = |p: Place| match p.block {
+            b if b < range.start => p,
+            b if b >= end => Place { block: b - end + range.start + count, ..p },
+            b => Place { block: b.min((range.start + count).saturating_sub(1)), ..p },
+        };
+        let after = Selection { anchor: moved(self.selection.anchor), head: moved(self.selection.head) };
+        self.group = group;
+        self.replace_with(range.clone(), with, after, Kind::Other);
+        self.group = 0;
+        self.apart = true;
+    }
+
+    /// Changes something about blocks that is no change of the document.
+    pub(crate) fn each_block(&mut self, blocks: Range<usize>, with: impl FnMut(&mut Arc<Block>)) {
+        self.blocks[blocks].iter_mut().for_each(with);
+        self.version += 1;
+    }
+
     /// What comes next is a step of its own.
     pub fn pause(&mut self) {
         self.apart = true;
@@ -963,9 +998,13 @@ impl Editor {
     }
 
     fn replace(&mut self, range: Range<usize>, with: Vec<Block>, after: Selection, kind: Kind) {
+        self.replace_with(range, with.into_iter().map(Arc::new).collect(), after, kind);
+    }
+
+    fn replace_with(&mut self, range: Range<usize>, with: Vec<Arc<Block>>, after: Selection, kind: Kind) {
         let before = self.selection;
         let inserted = with.len();
-        let removed: Vec<_> = self.blocks.splice(range.clone(), with.into_iter().map(Arc::new)).collect();
+        let removed: Vec<_> = self.blocks.splice(range.clone(), with).collect();
         if self.blocks.is_empty() {
             self.blocks.push(Arc::default());
         }

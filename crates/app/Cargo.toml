@@ -14,8 +14,10 @@ workspace = true
 anyhow = "1"
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 dirs = "6"
+futures = "0.3"
 gpui = "0.3"
 gpui_platform = { version = "0.3", features = ["font-kit", "wayland", "x11"] }
+iceoff-ai = { path = "../ai" }
 iceoff-doc = { path = "../doc" }
 iceoff-typeset = { path = "../typeset" }
 iceoff-web = { path = "../web" }

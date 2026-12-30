@@ -236,15 +236,26 @@ pub fn paint_over(w: &Writer, all: &[Shown], window: &mut Window) {
         let Some((x, _, words)) = shown.slots.first().filter(|_| w.sheet.rows[s.block].role().is_heading()) else { continue };
         // The same words, larger or smaller with their band.
         let part = if s.held > 0. { 1. - s.held } else { s.open };
+        // One that takes several lines on the paper has only one here.
+        let several = words.height() > words.line_height() * 1.5;
+        let short;
+        let words = if several && part < 0.5 {
+            let room = if s.held > 0. { wide - w.frame.left * z - BUTTONS } else { w.frame.width * z - 90. };
+            short = one_line(&w.sheet.rows[s.block], room, window);
+            &short
+        } else {
+            words
+        };
+        let seen = if several { ((part - 0.5).abs() * 4.).min(1.) } else { 1. };
         let least = 14. / words.size();
-        let size = (least + (z - least) * part).min(z);
+        let size = if several && part < 0.5 { least } else { (least + (z - least) * part).min(z) };
         let one = At { origin: at.point((w.frame.left + x) * z, s.y), zoom: size };
         let line = words.line_height() * size;
         let middle = (s.h - line) / 2.;
         // The title comes down to its place at the top while its band closes; the others stand in the middle of theirs.
         let y = if s.i == 0 { ((HEAD - w.scroll) * z).max((BAR - line) / 2.) * part + (BAR - line) / 2. * (1. - part) } else { middle + 1. };
         if s.h > 16. {
-            let shown = ((s.h - 16.) / 10.).min(1.);
+            let shown = ((s.h - 16.) / 10.).min(1.) * seen;
             let front = mix(if s.i == 0 { front } else { ink(&w.light, w.hue, s.t) }, front, solid(s) * 2.2);
             words.paint(one.to(0., y / size), front.opacity(shown), &w.light, window);
             if s.open < 0.5 {
@@ -256,6 +267,21 @@ pub fn paint_over(w: &Writer, all: &[Shown], window: &mut Window) {
             }
         }
     }
+}
+
+/// How much of the top the buttons at its right take.
+const BUTTONS: f32 = 340.;
+
+/// A name in one line, as much of it as there is room for.
+fn one_line(row: &crate::sheet::Row, room: f32, window: &Window) -> crate::set::Words {
+    let mut name: Vec<char> = row.block.words(0).text().chars().map(|c| if c == '\n' { ' ' } else { c }).collect();
+    let whole = small(&name.iter().collect::<String>(), 14., gpui::FontWeight::BOLD, window);
+    if whole.end_of(0) <= room {
+        return whole;
+    }
+    let fits = (name.len() as f32 * (room - 16.).max(0.) / whole.end_of(0)) as usize;
+    name.truncate(fits);
+    small(&(name.iter().collect::<String>() + "…"), 14., gpui::FontWeight::BOLD, window)
 }
 
 /// Those that lie too close for a name are counted.

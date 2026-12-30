@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use unicode_segmentation::GraphemeCursor;
 
 /// A text cut into words. Chinese has no spaces between them, so they are looked up in a dictionary: 冬天 is one word.
-fn words_of(text: &str) -> Vec<Range<usize>> {
+pub(crate) fn words_of(text: &str) -> Vec<Range<usize>> {
     let cuts: Vec<usize> = WordSegmenter::new_dictionary(WordBreakInvariantOptions::default()).segment_str(text).collect();
     cuts.windows(2).map(|c| c[0]..c[1]).collect()
 }
@@ -38,6 +38,9 @@ pub struct Look {
     pub marker: Option<Marker>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub link: Option<Arc<str>>,
+    /// What stood here before, while the ink is wet. It is never written to a file.
+    #[serde(skip)]
+    pub wet: Option<Arc<Rich>>,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -75,7 +78,7 @@ impl Look {
 }
 
 /// Letters next to each other that look the same.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Run {
     pub len: usize,
     #[serde(default)]
@@ -83,7 +86,7 @@ pub struct Run {
 }
 
 /// A line of words with their looks. The runs always cover the text exactly, none is empty, and no two neighbours are alike.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Rich {
     text: String,
     runs: Vec<Run>,
@@ -169,6 +172,7 @@ impl Rich {
             let end = seen + r.len;
             if at <= end && (at > seen || i == 0) {
                 let mut look = r.look.clone();
+                look.wet = None;
                 let goes_on = at < end || self.runs.get(i + 1).is_some_and(|n| n.look.link == look.link);
                 if at == 0 || !goes_on {
                     look.link = None;

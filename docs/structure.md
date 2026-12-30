@@ -1,12 +1,13 @@
 # How iceoff is put together
 
-Four crates, each knowing nothing of the ones below it in this list:
+Five crates, each knowing nothing of the ones below it in this list:
 
 | Crate | What it knows |
 | --- | --- |
 | `crates/doc` | What a document is and every way of changing it: typing, input methods, lists, tables, undo. No fonts, no windows. |
 | `crates/typeset` | Where each letter of a paragraph stands: line breaks, the air between Chinese and Latin, marks that hang. It is given measured letters and gives back places. |
 | `crates/web` | What Word, Google Docs, Excel and web pages put on the clipboard, read into blocks, and blocks written the same way. |
+| `crates/ai` | How to ask the person's own AI through [AnyOwl](https://github.com/limulidae/AnyOwl) on their computer, and how a passage becomes a question and an answer becomes blocks. |
 | `crates/app` | The window. It measures letters, paints the sheet, and hears the keyboard and the mouse. |
 
 Beside them, `crates/ximtext` reads what Chinese, Japanese and Korean input methods send on Linux, in place of a crate of GPUI's that does not know Big5.
@@ -17,7 +18,10 @@ In `crates/app`:
 - `sheet.rs` lays blocks out, each only once. A letter typed changes one block, so a long document costs no more than a short one. What is off the screen is laid out a little at a time afterwards.
 - `set.rs` turns words into painted lines, `paper.rs` paints the whole sheet, `rail.rs` is the scroll bar, cut into chapters. They paint on a `Canvas` (`canvas.rs`), which is the window.
 - `layers.rs` is what makes a document look like the ice of a lake: each chapter a layer, those below the open one resting at the foot of the window.
+- `ask.rs` is the AI at work in the document: what was asked where, and its answer taking the passage's place while it comes. `note.rs` draws the notes beside the paper.
 - `desk.rs` is the top of the window, the buttons above a selection, and the menus. `look.rs` holds every colour, size and gap. `words.rs` holds everything iceoff says, in each language.
 - `shelf.rs` knows all documents and gives each a window. `store.rs` keeps one on disk, in the person's own documents folder, under its title. `clip.rs` is the clipboard.
+
+What the AI writes is wet ink (`crates/doc/src/wet.rs`): each piece it changed knows what stood there before, so a person can turn any of them back, or let all of it dry. It is never saved wet; a document opened again is dry.
 
 A change always goes through `Editor::replace` in `crates/doc/src/editor.rs`. That is what makes undo complete: there is no other way to touch a block.

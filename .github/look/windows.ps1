@@ -25,6 +25,12 @@ Picture "typed"
 [System.Windows.Forms.SendKeys]::SendWait("^{END}")
 Start-Sleep 2
 Picture "end"
+[System.Windows.Forms.SendKeys]::SendWait("^{HOME}{DOWN}^j")
+Start-Sleep 1
+Picture "asking"
+[System.Windows.Forms.SendKeys]::SendWait("shorter{ENTER}")
+Start-Sleep 2
+Picture "asked"
 $app.Refresh()
 if ($app.HasExited) { Get-Content look\errors.txt; throw "iceoff closed by itself" }
 "Memory: $([int]($app.WorkingSet64 / 1MB)) MB"

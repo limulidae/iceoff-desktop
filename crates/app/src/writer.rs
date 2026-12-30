@@ -11,6 +11,7 @@ use gpui::{
 };
 use iceoff_doc::{Block, Editor, Extent, Line, Look, Marker, Picture, Place, Reach, Role, Table, Trait};
 
+use crate::ask::{Ask, Fresh};
 use crate::clip;
 use crate::find::{Hit, find};
 use crate::look::{COLUMN, Light};
@@ -84,6 +85,8 @@ pub enum Do {
     RemoveBlock,
     Find,
     Link,
+    /// The AI, about what is selected or where the caret is.
+    Ask,
     /// Larger or smaller by so many tenths; 0 is back to its own size.
     Zoom(i8),
 }
@@ -194,10 +197,16 @@ pub struct Writer {
     pub focus: FocusHandle,
     pub light: Light,
     pub frame: Frame,
+    /// What the AI was asked and has not done yet, and the ink that is new.
+    pub asks: Vec<Ask>,
+    pub fresh: Vec<Fresh>,
+    pub drying: Vec<(Vec<Arc<Block>>, Instant)>,
     pub hold: Option<Hold>,
     pub mouse: Point<Pixels>,
     pub was_named: usize,
     pub was_over: Option<usize>,
+    /// The wet piece under the mouse.
+    pub pointed: Option<Place>,
     /// The caret is at the end of a line that was broken there, not at the start of the next.
     pub late: bool,
     goal: Option<f32>,
@@ -314,6 +323,9 @@ impl Writer {
     pub fn new(blocks: Vec<Block>, light: Light, cx: &mut Context<Self>) -> Self {
         let now = Instant::now();
         Self {
+            asks: vec![],
+            drying: vec![],
+            fresh: vec![],
             caret: Caret { from: Area::default(), lit: now, moved: now, to: Area::default() },
             copied: None,
             editor: Editor::new(blocks),
@@ -341,6 +353,7 @@ impl Writer {
             waking: None,
             was_named: 0,
             was_over: None,
+            pointed: None,
             zoom: 1.,
         }
     }
@@ -355,6 +368,7 @@ impl Writer {
         let still = (frame.width - self.frame.width).abs() > 0.01 && self.sheet.width() > 0.;
         let anchor = still.then(|| self.anchor());
         self.frame = frame;
+        self.dry_out();
         self.sheet.sync(&self.editor, frame.width);
         if self.coloured != Some(self.editor.version()) {
             self.coloured = Some(self.editor.version());
@@ -395,6 +409,7 @@ impl Writer {
         if let Some(to) = self.sheet.caret(self.editor.head(), self.late) {
             self.caret.go(to, now);
         }
+        moving |= self.is_ink_moving();
         moving |= now.duration_since(self.caret.moved).as_secs_f32() < GLIDE;
         let (_, wait) = self.caret.glow(now);
         if self.focus.is_focused(window) && self.editor.selection().is_caret() {
@@ -857,6 +872,7 @@ impl Writer {
             .map(|t| (self.editor.head().block, self.editor.head().slot / t.columns(), self.editor.head().slot % t.columns()));
         match *what {
             Do::Enter | Do::EnterBack => self.editor.enter(),
+            Do::Ask => return self.ask(window, cx),
             Do::Zoom(by) => return self.zoom(if by == 0 { 1. } else { self.zoom + f32::from(by) / 10. }, cx),
             Do::Leave | Do::Find | Do::Link => return cx.propagate(),
             Do::Tab => {

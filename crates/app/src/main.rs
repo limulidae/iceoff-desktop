@@ -1,6 +1,7 @@
 //! iceoff on the desktop.
 #![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
 
+mod ask;
 mod bar;
 mod canvas;
 mod clip;
@@ -9,6 +10,7 @@ mod field;
 mod find;
 mod layers;
 mod look;
+mod note;
 mod paper;
 mod rail;
 mod sample;
@@ -48,7 +50,7 @@ macro_rules! icons {
     };
 }
 
-icons!("plus" "down" "bold" "italic" "underline" "strike" "marker" "bullet" "number" "task" "undo" "redo" "moon" "sun" "table" "picture" "quote" "row-add" "column-add" "row-remove" "column-remove" "head" "trash" "close" "minimize" "maximize" "check" "find" "up" "out" "link" "page" "folder");
+icons!("plus" "down" "bold" "italic" "underline" "strike" "marker" "bullet" "number" "task" "undo" "redo" "moon" "sun" "table" "picture" "quote" "row-add" "column-add" "row-remove" "column-remove" "head" "trash" "close" "minimize" "maximize" "check" "find" "up" "out" "link" "page" "folder" "drop");
 
 macro_rules! fonts {
     ($($name:literal)*) => { vec![$(Cow::Borrowed(include_bytes!(concat!("../../../assets/fonts/Inter-", $name, ".ttf")).as_slice())),*] };
@@ -139,6 +141,7 @@ fn keys(cx: &App) -> Vec<KeyBinding> {
         ("escape", Do::Leave),
         ("secondary-f", Do::Find),
         ("secondary-k", Do::Link),
+        ("secondary-j", Do::Ask),
         ("secondary-=", Do::Zoom(1)),
         ("secondary-+", Do::Zoom(1)),
         ("secondary--", Do::Zoom(-1)),

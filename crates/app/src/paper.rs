@@ -1,5 +1,6 @@
 //! Paints the sheet and hears the mouse on it.
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{
@@ -12,6 +13,7 @@ use iceoff_doc::{Block, Extent, Role};
 use crate::canvas::{Canvas, Picture};
 use crate::layers;
 use crate::look::{Light, QUOTE, STEP};
+use crate::note;
 use crate::rail;
 use crate::set::{Area, At, small};
 use crate::sheet::{Body, Row, Shown};
@@ -59,7 +61,9 @@ impl Element for Paper {
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let mut over = vec![];
         let focused = self.writer.read(cx).focus.is_focused(window);
-        for (mut element, at) in if focused { self.beside(cx) } else { vec![] } {
+        let mut beside = if focused { self.beside(cx) } else { vec![] };
+        beside.extend(note::all(&self.writer, cx));
+        for (mut element, at) in beside {
             window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
                 element.prepaint_as_root(at, size(AvailableSpace::MaxContent, AvailableSpace::MaxContent), window, cx);
             });
@@ -144,6 +148,12 @@ impl Paper {
             );
             made.push((name.into_any_element(), at.point(0., r.top + middle) - point(at.len(w.frame.margin) - px(6.), px(15.))));
         }
+        if shown > 0.02 && w.editor.selection().is_caret() && layers::over(w, w.mouse).is_none() {
+            made.extend(note::beside(&self.writer, w, named, shown));
+        }
+        // The note beside a table stands where its buttons would.
+        let asked = w.asks.iter().any(|a| a.place(w.editor.blocks()).is_some_and(|p| p.contains(&here.block)));
+        let wet = w.editor.wet().iter().any(|p| p.start == here.block);
         let bar: Option<(Vec<Tool>, f32, f32)> = match row.shown.as_deref() {
             Some(Shown { body: Body::Table(g), .. }) => Some((
                 vec![
@@ -162,11 +172,12 @@ impl Paper {
             }
             _ => None,
         };
-        if let Some((tools, right, y)) = bar.filter(|_| shown > 0.02 && w.hold.is_none()) {
+        if let Some((tools, right, y)) = bar.filter(|_| shown > 0.02 && w.hold.is_none() && !asked) {
             // Beside the table, where it covers nothing; above it only where there is no room beside it.
             let beside = tools.len() > 1 && w.frame.margin * at.zoom >= 60.;
             let wide = 30. * tools.len() as f32 + 8.;
-            let corner = at.point(right, y);
+            // Under what there is to say to the wet ink.
+            let corner = at.point(right, y) + point(px(0.), px(if beside && wet { 34. } else { 0. }));
             let place = if beside {
                 corner + point(px(14.), px(0.))
             } else if tools.len() > 1 {
@@ -296,8 +307,10 @@ impl Paper {
                 let over = f32::from(u8::from(hit.is_hovered(window) && near));
                 let named = w.named();
                 let layer = layers::over(w, e.position);
+                let inked = moved && w.point(e.position, window);
                 if moved
-                    && (std::mem::replace(&mut w.was_over, layer) != layer
+                    && (inked
+                        || std::mem::replace(&mut w.was_over, layer) != layer
                         || over != w.rail.to
                         || w.quiet.to != 0.
                         || over > 0.
@@ -385,6 +398,7 @@ fn paint_sheet(w: &Writer, focused: bool, window: &mut Window) {
         words.paint(origin.to(right - 29. - words.end_of(0), y - words.line_height() / 2.), light.faint, light, window);
     }
 
+    paint_asked(w, origin, window);
     let (blocks, slide) = (&w.marked.0, w.marked.1.now.min(1.));
     if slide > 0.01
         && let Some(rows) = w.sheet.rows.get(blocks.clone()).filter(|r| !r.is_empty())
@@ -490,6 +504,36 @@ fn paint_sheet(w: &Writer, focused: bool, window: &mut Window) {
     layers::paint_carried(w, &layers, window);
 }
 
+/// What the AI is asked about, and a light that goes over it while it is at it.
+fn paint_asked(w: &Writer, at: At, window: &mut Window) {
+    let light = &w.light;
+    for a in &w.asks {
+        let Some(range) = a.place(w.editor.blocks()) else { continue };
+        let (top, bottom) = (w.sheet.rows[range.start].top - 7., w.sheet.rows[range.end - 1].bottom() + 7.);
+        let area = Area { h: bottom - top, w: w.frame.width + 32., x: -16., y: top };
+        let round = at.len(10.);
+        // Where it is about a few words, those are what stands out.
+        if a.few.is_none() || a.scope != crate::ask::Scope::Here || a.is_working() {
+            window.paint_quad(fill(at.area(area), light.wet.opacity(if light.night { 0.12 } else { 0.06 })).corner_radii(round));
+        }
+        window.paint_quad(fill(at.area(Area { w: 3., ..area }), light.wet.opacity(0.75)).corner_radii(at.len(1.5)));
+        if a.is_working() {
+            let t = (a.since.elapsed().as_secs_f32() / 1.9).fract();
+            let wide = 220.;
+            let x = area.x - wide + (area.w + 2. * wide) * t;
+            let (from, to) = (x.max(area.x + 3.), (x + wide).min(area.right()));
+            if to > from {
+                let glow = |x: f32| light.wet.opacity(0.1 * (1. - ((x - from.midpoint(to)).abs() / (wide / 2.)).min(1.)));
+                let middle = from.midpoint(to);
+                for (a, b) in [(from, middle), (middle, to)] {
+                    let back = gpui::linear_gradient(90., gpui::linear_color_stop(glow(a), 0.), gpui::linear_color_stop(glow(b), 1.));
+                    window.paint_quad(fill(at.area(Area { w: b - a, x: a, ..area }), back));
+                }
+            }
+        }
+    }
+}
+
 /// Lines selected one under the other, rounded where the whole of them has a corner.
 fn paint_selection(areas: &[Area], at: At, color: Hsla, window: &mut Window) {
     for (k, a) in areas.iter().enumerate() {
@@ -509,6 +553,8 @@ fn paint_selection(areas: &[Area], at: At, color: Hsla, window: &mut Window) {
 /// What of a block is only there while it is written: hints in what is empty, the frame around what the caret is in.
 fn paint_row(w: &Writer, (i, r, shown): (usize, &Row, &Shown), layers: &[layers::Shown], focused: bool, at: At, window: &mut Window) {
     let mut light = w.light;
+    light.wet = light.wet.blend(light.ink.opacity(w.dried(&r.block)));
+    let new = w.fresh.iter().rev().find(|f| Arc::ptr_eq(&f.block, &r.block)).map(|f| (f.from, f.since.elapsed().as_secs_f32()));
     if let Some(l) = layers.iter().find(|l| l.block == i && r.role().is_heading()) {
         light.ink = if l.i == 0 { layers::color(&light, w.hue, l.t).1 } else { layers::ink(&light, w.hue, l.t) };
     }
@@ -529,10 +575,10 @@ fn paint_row(w: &Writer, (i, r, shown): (usize, &Row, &Shown), layers: &[layers:
                 );
                 ghost.paint(at.to(*x, *y), light.faint.opacity(0.6), light, window);
             }
-            paint_block(&w.sheet.rows, i, shown, w.frame.width, at, light, window);
+            paint_block((&w.sheet.rows, i), shown, w.frame.width, at, light, new, window);
         }
         Body::Picture(_, a) => {
-            paint_block(&w.sheet.rows, i, shown, w.frame.width, at, light, window);
+            paint_block((&w.sheet.rows, i), shown, w.frame.width, at, light, new, window);
             let on = here.block == i && focused;
             if on {
                 window.paint_quad(
@@ -574,13 +620,16 @@ fn paint_row(w: &Writer, (i, r, shown): (usize, &Row, &Shown), layers: &[layers:
                         .corner_radii(at.len(4.)),
                 );
             }
-            paint_block(&w.sheet.rows, i, shown, w.frame.width, at, light, window);
+            paint_block((&w.sheet.rows, i), shown, w.frame.width, at, light, new, window);
         }
     }
 }
 
+/// Letters that are just being written: from which on, and for how many seconds.
+type New = Option<(usize, f32)>;
+
 /// A block as it is in the document, on the screen or on a printed page.
-pub fn paint_block(rows: &[Row], i: usize, shown: &Shown, wide: f32, at: At, light: &Light, canvas: &mut dyn Canvas) {
+pub fn paint_block((rows, i): (&[Row], usize), shown: &Shown, wide: f32, at: At, light: &Light, new: New, canvas: &mut dyn Canvas) {
     let r = &rows[i];
     match &shown.body {
         Body::Para => {
@@ -604,7 +653,7 @@ pub fn paint_block(rows: &[Row], i: usize, shown: &Shown, wide: f32, at: At, lig
             if role.is_list() {
                 paint_sign(r, at.to(*x, *y), words.base(), words.size(), light, canvas);
             }
-            words.paint(at.to(*x, *y), color, light, canvas);
+            words.paint_new(at.to(*x, *y), color, light, new, canvas);
         }
         Body::Picture(picture, a) => {
             let bounds = at.area(*a);
@@ -614,7 +663,7 @@ pub fn paint_block(rows: &[Row], i: usize, shown: &Shown, wide: f32, at: At, lig
             }
             let (x, y, words) = &shown.slots[0];
             canvas.slot(1);
-            words.paint(at.to(*x, *y), light.soft, light, canvas);
+            words.paint_new(at.to(*x, *y), light.soft, light, new, canvas);
         }
         Body::Table(g) => {
             for (k, (y, h)) in g.rows.iter().enumerate() {
@@ -627,7 +676,7 @@ pub fn paint_block(rows: &[Row], i: usize, shown: &Shown, wide: f32, at: At, lig
             }
             for (s, (x, y, words)) in shown.slots.iter().enumerate() {
                 canvas.slot(s);
-                words.paint(at.to(*x, *y), if g.head && s < g.columns.len() { light.soft } else { light.ink }, light, canvas);
+                words.paint_new(at.to(*x, *y), if g.head && s < g.columns.len() { light.soft } else { light.ink }, light, new, canvas);
             }
         }
     }

@@ -227,6 +227,11 @@ impl Words {
     }
 
     pub fn paint(&self, at: At, color: Hsla, light: &Light, canvas: &mut dyn Canvas) {
+        self.paint_new(at, color, light, None, canvas);
+    }
+
+    /// The same, with letters that were just written still coming: those from the first number on, for so many seconds.
+    pub fn paint_new(&self, at: At, color: Hsla, light: &Light, new: Option<(usize, f32)>, canvas: &mut dyn Canvas) {
         let em = at.len(self.setting.size);
         let mut line = 0;
         let mut before = None;
@@ -240,7 +245,15 @@ impl Words {
             while run.as_ref().is_some_and(|r| r.0.end <= l.at) {
                 run = runs.next();
             }
-            let ink = if run.as_ref().is_some_and(|r| r.1.link.is_some()) { light.accent } else { color };
+            let ink = match &run {
+                Some((_, l)) if l.wet.is_some() => light.wet,
+                Some((_, l)) if l.link.is_some() => light.accent,
+                _ => color,
+            };
+            // They come one after the other, as fast as the eye goes over them.
+            let come =
+                new.map_or(1., |(from, passed)| (if g.letter < from { 1. } else { (passed * 260. - (g.letter - from) as f32) / 14. }).clamp(0., 1.));
+            let ink = if come < 1. && run.as_ref().is_some_and(|r| r.1.wet.is_some()) { ink.opacity(come) } else { ink };
             let x = self.left(line) + self.lines.spots[g.letter].draw;
             let foot = at.point(x, line as f32 * self.setting.line + self.base) + g.off * at.zoom;
             let end = self.letters.get(g.letter + 1).map_or(self.rich.len(), |n| n.at);
@@ -257,7 +270,13 @@ impl Words {
         let thick = (em / 15.).max(1.).round();
         for (range, look) in self.rich.runs_in(0..self.rich.len()) {
             if look.underline || look.strike || look.link.is_some() {
-                let ink = if look.link.is_some() { light.accent } else { color };
+                let ink = if look.wet.is_some() {
+                    light.wet
+                } else if look.link.is_some() {
+                    light.accent
+                } else {
+                    color
+                };
                 for a in self.areas(&range, false) {
                     if look.underline || look.link.is_some() {
                         let y = a.y + self.base + em * 0.17;

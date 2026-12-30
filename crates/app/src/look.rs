@@ -15,6 +15,8 @@ pub struct Light {
     /// Menus and what else lies above the sheet.
     pub raised: Hsla,
     pub ink: Hsla,
+    /// Ink that has not dried.
+    pub wet: Hsla,
     pub soft: Hsla,
     pub faint: Hsla,
     pub line: Hsla,
@@ -50,6 +52,7 @@ impl Light {
             shadow: c(0x1b2b_3b26),
             sheet: c(0xffff_ffff),
             soft: c(0x5c68_75ff),
+            wet: c(0x0a6f_d6ff),
         }
     }
 
@@ -69,6 +72,7 @@ impl Light {
             shadow: c(0x0000_0066),
             sheet: c(0x1a1e_23ff),
             soft: c(0xa3ad_b8ff),
+            wet: c(0x6fc0_ffff),
         }
     }
 

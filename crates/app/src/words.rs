@@ -72,6 +72,46 @@ words! {
     link_remove: "Remove link", "拿掉連結";
     not_an_address: "That isn’t an address a link can open.", "這不是連結打得開的網址。";
     find: "Find", "尋找";
+    ask: "Ask AI", "叫 AI 改";
+    ask_here: "Ask AI about this", "叫 AI 改這裡";
+    begin_with_ai: "Or say what this should be, and let AI begin", "也可以說說要寫什麼，讓 AI 起頭";
+    wish: "What should change?", "想怎麼改？";
+    wish_new: "What should be written here?", "這裡要寫什麼？";
+    this_chapter: "This chapter", "這一章";
+    all_of_it: "The whole document", "整份文件";
+    these_words: "These words", "選的字";
+    right_here: "Here", "這裡";
+    this_table: "This table", "這張表格";
+    wider: "Press for more of the document", "按一下，換成更大的範圍";
+    working: "Writing…", "正在寫…";
+    thinking: "Reading…", "正在看…";
+    stop: "Stop", "停";
+    keep_it: "Keep", "留下";
+    put_back: "Put back", "換回原本";
+    turn_to: "Turn into", "換成";
+    was_nothing: "New. Press to take it out.", "這是新加的，按一下拿掉。";
+    nothing_to_change: "Nothing here needs changing.", "這裡沒有要改的地方。";
+    you_changed_it: "You changed this part meanwhile, so yours stayed.", "這裡你剛才自己改過，所以留你的。";
+    owl_missing: "iceoff writes with the AI you already have, through AnyOwl. It’s free, and iceoff goes on by itself once it’s there.", "iceoff 用你自己的 AI 幫忙，要先裝 AnyOwl。它是免費的，裝好這裡會自己接著做。";
+    owl_get: "Get AnyOwl", "下載 AnyOwl";
+    owl_allow: "Press Allow in your browser. It shows the same code:", "請在瀏覽器按允許，那裡的字會跟這個一樣：";
+    owl_open: "Open the page", "打開那一頁";
+    about_iceoff: "Writes in your documents where you ask it to", "在你的文件裡，照你說的寫和改";
+    ai_refused: "You didn’t allow it in the browser, so nothing was sent.", "你在瀏覽器沒有允許，所以什麼都沒送出去。";
+    ai_none: "No AI is ready yet. Set one up on the AnyOwl page.", "還沒有準備好的 AI，到 AnyOwl 那一頁設定一個。";
+    ai_used_up: "Your AI has reached its limit for now. Try again later.", "你的 AI 這段時間的用量滿了，晚點再試。";
+    ai_paused: "AnyOwl is paused. Resume it on its page.", "AnyOwl 暫停了，到它那一頁按繼續。";
+    ai_too_long: "That’s too much at once. Ask about a smaller part.", "一次太多了，選小一點的範圍再試。";
+    ai_failed: "The AI didn’t answer. Nothing was changed.", "AI 沒有回答，文件沒有動到。";
+    again: "Try again", "再試一次";
+    fine: "OK", "好";
+    ready_shorter: "Shorter", "更短";
+    ready_clearer: "Clearer", "更好懂";
+    ready_mistakes: "Fix mistakes", "挑錯字";
+    ready_go_on: "Go on writing", "接著寫下去";
+    ready_outline: "Outline it", "先列大綱";
+    ready_total: "Add totals", "加上合計";
+    ready_in_words: "Say it in words", "寫成文字說明";
     next: "Next", "下一個";
     previous: "Previous", "上一個";
     nothing: "Not found", "找不到";
@@ -101,6 +141,15 @@ words! {
     not_saved: "Your latest changes aren’t saved: this computer won’t let iceoff write its file.", "剛才的修改沒有存到：這台電腦不讓 iceoff 寫入檔案。";
 }
 
+pub fn paragraphs(count: usize) -> String {
+    match (is_chinese(), count) {
+        (true, 0 | 1) => "這一段".into(),
+        (true, n) => format!("這 {n} 段"),
+        (false, 0 | 1) => "This paragraph".into(),
+        (false, n) => format!("These {n} paragraphs"),
+    }
+}
+
 pub fn more_chapters(count: usize) -> String {
     if is_chinese() { format!("還有 {count} 章") } else { format!("{count} more chapters") }
 }
@@ -111,6 +160,11 @@ pub fn count(letters: usize) -> String {
 
 pub fn selected(letters: usize) -> String {
     if is_chinese() { format!("選了 {}", count(letters)) } else { format!("{} selected", count(letters)) }
+}
+
+/// To keep all that the AI wrote, in so many places.
+pub fn keep_all(places: usize) -> String {
+    if is_chinese() { format!("{places} 處新的字，全部留下") } else { format!("Keep all {places} changes") }
 }
 
 pub fn cells(cells: usize) -> String {

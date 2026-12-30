@@ -2356,8 +2356,10 @@ dependencies = [
  "anyhow",
  "arboard",
  "dirs",
+ "futures",
  "gpui",
  "gpui_platform",
+ "iceoff-ai",
  "iceoff-doc",
  "iceoff-typeset",
  "iceoff-web",
@@ -2366,6 +2368,18 @@ dependencies = [
  "serde_json",
  "smallvec",
  "sys-locale",
+]
+
+[[package]]
+name = "iceoff-ai"
+version = "0.0.0"
+dependencies = [
+ "getrandom 0.4.4",
+ "hmac",
+ "iceoff-doc",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]

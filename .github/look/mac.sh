@@ -13,6 +13,12 @@ picture opened
 osascript -e 'tell application "System Events" to keystroke "Typed on a Mac. "' || echo "Typing is not allowed on this machine."
 sleep 2
 picture typed
+osascript -e 'tell application "System Events" to keystroke "j" using command down'
+sleep 1
+picture asking
+osascript -e 'tell application "System Events" to keystroke "shorter" & return'
+sleep 2
+picture asked
 cat look/errors.txt
 if ! kill -0 $app 2> /dev/null; then echo "iceoff closed by itself"; exit 1; fi
 ps -o rss= -p $app | awk '{ print "Memory: " int($1 / 1024) " MB" }'

@@ -5,8 +5,10 @@ mod editor;
 mod place;
 mod rich;
 mod typed;
+mod wet;
 
 pub use block::{Block, DEEPEST, Para, Picture, Role, Table};
 pub use editor::{Editor, Line, Reach};
 pub use place::{Extent, Place, Selection};
 pub use rich::{Look, Marker, Rich, Run, Trait};
+pub use wet::{soak, wet_in};
