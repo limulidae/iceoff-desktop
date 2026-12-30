@@ -258,9 +258,12 @@ impl Desk {
         let (light, look, role) = (w.light, w.look(), w.editor.role());
         let be = |icon, name, of: Role| self.tool(icon, (name, ""), Do::Be(of), role == Some(of), cx).into_any_element();
         let turn = |icon, name, key: &str, t: Trait| self.tool(icon, (name, key), Do::Turn(t), look.has(t), cx).into_any_element();
-        let marker = button("marker", words::marker().to_owned(), look.marker.is_some() || self.open.is_some_and(|o| o.0 == Open::Marker), light)
+        let is_open = |what| self.open.is_some_and(|o| o.0 == what);
+        let tip = |open: bool, text: String| if open { String::new() } else { text };
+        let marking = is_open(Open::Marker);
+        let marker = button("marker", tip(marking, words::marker().to_owned()), look.marker.is_some() || marking, light)
             .on_click(cx.listener(|d, e: &gpui::ClickEvent, _, cx| d.opens(Open::Marker, below(e.position()), cx)));
-        let link = button("link", format!("{}  {}", words::link(), keys("⌘K", "Ctrl+K")), look.link.is_some(), light)
+        let link = button("link", tip(self.linking.is_some(), format!("{}  {}", words::link(), keys("⌘K", "Ctrl+K"))), look.link.is_some(), light)
             .on_click(cx.listener(|d, e: &gpui::ClickEvent, window, cx| d.link(Some(below(e.position())), window, cx)));
         [
             (0, turn("bold", words::bold(), &keys("⌘B", "Ctrl+B"), Trait::Bold)),
@@ -337,9 +340,10 @@ impl Desk {
             tools = tools.when(t.group != last, |d| d.child(gap())).child(t.button);
             last = t.group;
         }
+        let more = self.open.is_some_and(|o| o.0 == Open::More);
         let tools = tools.when(count < TOOLS, |d| {
             d.child(
-                button("more", words::more().to_owned(), self.open.is_some_and(|o| o.0 == Open::More), light)
+                button("more", if more { String::new() } else { words::more().to_owned() }, more, light)
                     .on_click(cx.listener(|d, e: &gpui::ClickEvent, _, cx| d.opens(Open::More, below(e.position()), cx))),
             )
         });

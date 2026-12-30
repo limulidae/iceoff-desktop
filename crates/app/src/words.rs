@@ -11,9 +11,14 @@ enum Tongue {
 fn tongue() -> Tongue {
     static TONGUE: OnceLock<Tongue> = OnceLock::new();
     *TONGUE.get_or_init(|| {
-        let locale = std::env::var("ICEOFF_LANG").ok().or_else(sys_locale::get_locale).unwrap_or_default();
+        let locale = locale();
         if locale.starts_with("zh") { Tongue::Chinese } else { Tongue::English }
     })
+}
+
+/// The language the computer is set to, as in `zh-TW`.
+pub fn locale() -> String {
+    std::env::var("ICEOFF_LANG").ok().or_else(sys_locale::get_locale).unwrap_or_default().replace('_', "-")
 }
 
 pub fn is_chinese() -> bool {

@@ -1,6 +1,6 @@
 //! Colours, letters and measures: everything about how iceoff looks is said here once.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use gpui::{Font, FontFallbacks, FontFeatures, FontStyle, FontWeight, Hsla, SharedString, rgba};
 use iceoff_doc::{Marker, Role};
@@ -96,7 +96,7 @@ pub fn face(weight: FontWeight, italic: bool, figures: bool) -> Font {
         features.push(("tnum".to_owned(), 1));
     }
     Font {
-        fallbacks: Some(FontFallbacks::from_fonts(chinese().iter().map(|f| (*f).to_owned()).collect())),
+        fallbacks: Some(FontFallbacks::from_fonts(chinese())),
         family: SharedString::new_static(FAMILY),
         features: FontFeatures(Arc::new(features)),
         style: if italic { FontStyle::Italic } else { FontStyle::Normal },
@@ -104,14 +104,40 @@ pub fn face(weight: FontWeight, italic: bool, figures: bool) -> Font {
     }
 }
 
-fn chinese() -> &'static [&'static str] {
-    if cfg!(target_os = "macos") {
-        &["PingFang TC", "Hiragino Sans GB"]
-    } else if cfg!(target_os = "windows") {
-        &["Microsoft JhengHei UI", "Microsoft YaHei UI", "Yu Gothic UI"]
-    } else {
-        &["Noto Sans CJK TC", "Noto Sans TC", "Source Han Sans TC", "WenQuanYi Zen Hei"]
-    }
+/// The fonts for Chinese, Japanese and Korean, best first. The same character is drawn a little differently in each place, so the ones of
+/// the person's own come before the others.
+fn chinese() -> Vec<String> {
+    static FONTS: OnceLock<Vec<String>> = OnceLock::new();
+    let find = || {
+        let locale = crate::words::locale();
+        let mine = match locale.split('-').next() {
+            Some("zh") if ["CN", "SG", "Hans"].iter().any(|p| locale.contains(p)) => "SC",
+            Some("ja") => "JP",
+            Some("ko") => "KR",
+            _ => "TC",
+        };
+        let mut places = ["TC", "SC", "JP", "KR"];
+        places.sort_by_key(|p| *p != mine);
+        let of = |place: &str| -> &[&str] {
+            match (std::env::consts::OS, place) {
+                ("macos", "TC") => &["PingFang TC"],
+                ("macos", "SC") => &["PingFang SC"],
+                ("macos", "JP") => &["Hiragino Sans"],
+                ("macos", _) => &["Apple SD Gothic Neo"],
+                // Newer Windows brings Noto, which goes with Inter better than Microsoft's own, thinner ones.
+                ("windows", "TC") => &["Noto Sans TC", "Microsoft JhengHei UI"],
+                ("windows", "SC") => &["Noto Sans SC", "Microsoft YaHei UI"],
+                ("windows", "JP") => &["Noto Sans JP", "Yu Gothic UI"],
+                ("windows", _) => &["Noto Sans KR", "Malgun Gothic"],
+                (_, "TC") => &["Noto Sans CJK TC", "Noto Sans TC", "Source Han Sans TC"],
+                (_, "SC") => &["Noto Sans CJK SC", "Noto Sans SC", "WenQuanYi Zen Hei"],
+                (_, "JP") => &["Noto Sans CJK JP", "Noto Sans JP"],
+                _ => &["Noto Sans CJK KR", "Noto Sans KR"],
+            }
+        };
+        places.iter().flat_map(|p| of(p)).map(|f| (*f).to_owned()).collect()
+    };
+    FONTS.get_or_init(find).clone()
 }
 
 /// How the words of a paragraph are set.

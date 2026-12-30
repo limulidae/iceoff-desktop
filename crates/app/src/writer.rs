@@ -203,6 +203,8 @@ pub struct Writer {
     pub rail: Slide,
     /// Where on it the mouse was last.
     pub rail_at: f32,
+    /// What was just gone to or moved, which stays marked for a moment.
+    pub marked: (std::ops::Range<usize>, Slide),
     pub found: Option<Found>,
     stepped: Instant,
     typed: Instant,
@@ -310,6 +312,7 @@ impl Writer {
             laying: None,
             light,
             mouse: Point::default(),
+            marked: (0..0, Slide::default()),
             quiet: Slide::default(),
             rail: Slide::default(),
             rail_at: 0.,
@@ -366,7 +369,7 @@ impl Writer {
             self.sheet.lay(i, window);
             i += 1;
         }
-        moving |= self.quiet.step(passed, 0.12) | self.rail.step(passed, 0.07);
+        moving |= self.quiet.step(passed, 0.12) | self.rail.step(passed, 0.07) | self.marked.1.step(passed, 0.35);
         if let Some(to) = self.sheet.caret(self.editor.head(), self.late) {
             self.caret.go(to, now);
         }
@@ -676,6 +679,10 @@ impl Writer {
         });
     }
 
+    pub fn mark(&mut self, blocks: std::ops::Range<usize>) {
+        self.marked = (blocks, Slide { now: 1.8, to: 0. });
+    }
+
     pub fn release(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.hold.take() {
             Some(Hold::Column { .. } | Hold::Side { .. }) => self.editor.pause(),
@@ -694,9 +701,20 @@ impl Writer {
                 self.follow = false;
             }
             Some(Hold::Blocks { blocks, to: Some(to), .. }) => {
-                self.editor.carry(blocks, to);
-                self.changed(cx);
-                self.follow = false;
+                if to < blocks.start || to > blocks.end {
+                    // The caret goes along, and so taking it back shows where it was.
+                    let head = self.editor.head();
+                    if !blocks.contains(&head.block) {
+                        self.editor.go(Place::new(blocks.start, 0, 0), false);
+                    }
+                    let into = self.editor.head().block - blocks.start;
+                    let count = blocks.len();
+                    self.editor.carry(blocks, to);
+                    let first = self.editor.head().block - into;
+                    self.mark(first..first + count);
+                    self.changed(cx);
+                    self.follow = false;
+                }
             }
             Some(Hold::Blocks { blocks, from, to: None }) => {
                 window.focus(&self.focus, cx);

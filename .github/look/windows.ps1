@@ -15,6 +15,8 @@ function Picture($name) {
   "END"
 }
 Picture "opened"
+$fonts = (New-Object System.Drawing.Text.InstalledFontCollection).Families.Name
+"Fonts: " + (($fonts | Where-Object { $_ -match "Noto|JhengHei|YaHei|Yu Gothic|Malgun|Segoe UI" }) -join ", ")
 $shell = New-Object -ComObject WScript.Shell
 $shell.AppActivate($app.Id) | Out-Null
 Start-Sleep 1

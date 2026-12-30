@@ -256,6 +256,7 @@ impl Paper {
                 w.mouse = e.position;
                 if let Some(block) = rail::over(w, e.position) {
                     let y = w.sheet.rows[block].top + HEAD + DESK - w.frame.high() * 0.14;
+                    w.mark(block..block + 1);
                     return w.scroll_to(y, true, cx);
                 }
                 if rail::is_over(w, e.position).0 {
@@ -374,6 +375,16 @@ fn paint_sheet(w: &Writer, focused: bool, window: &mut Window) {
         let y = *y - 6.;
         window.paint_quad(fill(origin.area(Area { h: 1., w: 22., x: right - 22., y }), light.line));
         words.paint(origin.to(right - 29. - words.end_of(0), y - words.line_height() / 2.), light.faint, light, window);
+    }
+
+    let (blocks, slide) = (&w.marked.0, w.marked.1.now.min(1.));
+    if slide > 0.01
+        && let Some(rows) = w.sheet.rows.get(blocks.clone()).filter(|r| !r.is_empty())
+    {
+        let (a, b) = (rows[0].top - 6., rows[rows.len() - 1].bottom() + 6.);
+        window.paint_quad(
+            fill(origin.area(Area { h: b - a, w: f.width + 24., x: -12., y: a }), light.accent.opacity(0.11 * slide)).corner_radii(origin.len(8.)),
+        );
     }
 
     let extent = w.editor.extent();

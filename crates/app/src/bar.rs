@@ -4,12 +4,13 @@ use gpui::{AnyView, App, Context, Div, IntoElement, MouseButton, Render, SharedS
 
 use crate::look::Light;
 
-/// A button with a picture on it. Pressing it never takes the caret away from the words.
+/// A button with a picture on it. Pressing it never takes the caret away from the words. While what it opens is open, it has no tip,
+/// which would lie on top.
 pub fn button(icon: &'static str, tip: String, on: bool, light: Light) -> Stateful<Div> {
     pressable(icon, on, light)
         .size(px(32.))
         .justify_center()
-        .tooltip(hint(tip, light))
+        .when(!tip.is_empty(), |d| d.tooltip(hint(tip, light)))
         .child(svg().path(SharedString::new_static(icon)).size(px(20.)).text_color(if on { light.accent } else { light.ink.opacity(0.82) }))
 }
 
