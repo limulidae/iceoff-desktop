@@ -5,7 +5,7 @@
 use gpui::{Hsla, PathBuilder, Pixels, Point, Window, fill, hsla, linear_color_stop, linear_gradient};
 use iceoff_doc::Role;
 
-use crate::look::{BAR, Light};
+use crate::look::{BAR, Light, Tone};
 use crate::set::{Area, At, small};
 use crate::sheet::Sheet;
 use crate::writer::{HEAD, Hold, Writer};
@@ -67,13 +67,13 @@ fn depths(w: &Writer, all: &[Layer]) -> Vec<f32> {
 }
 
 /// The colours of a layer, and of the letters on it.
-pub fn color(light: &Light, hue: f32, t: f32) -> (Hsla, Hsla) {
+pub fn color(light: &Light, tone: Tone, t: f32) -> (Hsla, Hsla) {
     let (s, l) = if light.night { (0.42 + 0.1 * t, 0.27 - 0.14 * t) } else { (0.56 + 0.14 * t, 0.86 - 0.62 * t) };
-    let back = hsla((hue + 14. * t) / 360., s, l, 1.);
+    let back = hsla((tone.hue + 14. * t) / 360., s * tone.strong, l, 1.);
     let front = if light.night {
-        hsla(hue / 360., 0.4, 0.93, 1.)
+        hsla(tone.hue / 360., 0.4 * tone.strong, 0.93, 1.)
     } else if l > 0.6 {
-        hsla((hue + 10.) / 360., 0.62, 0.16, 1.)
+        hsla((tone.hue + 10.) / 360., 0.62 * tone.strong, 0.16, 1.)
     } else {
         gpui::white()
     };
@@ -173,9 +173,9 @@ fn mix(a: Hsla, b: Hsla, t: f32) -> Hsla {
 }
 
 /// The colour of a chapter's name on the sheet itself.
-pub fn ink(light: &Light, hue: f32, t: f32) -> Hsla {
-    let (back, _) = color(light, hue, t);
-    if light.night { Hsla { l: 0.74, s: 0.62, ..back } } else { Hsla { l: back.l.min(0.33), s: 0.72, ..back } }
+pub fn ink(light: &Light, tone: Tone, t: f32) -> Hsla {
+    let (back, _) = color(light, tone, t);
+    if light.night { Hsla { l: 0.74, s: 0.62 * tone.strong, ..back } } else { Hsla { l: back.l.min(0.33), s: 0.72 * tone.strong, ..back } }
 }
 
 fn paint_band(w: &Writer, s: &Shown, wide: f32, color: impl Into<gpui::Background>, h: f32, window: &mut Window) {
@@ -205,11 +205,11 @@ fn paint_band(w: &Writer, s: &Shown, wide: f32, color: impl Into<gpui::Backgroun
 pub fn paint_under(w: &Writer, all: &[Shown], window: &mut Window) {
     let wide = f32::from(w.frame.view.size.width);
     for s in all.iter().filter(|s| s.open >= 1. && s.held <= 0.) {
-        let back = color(&w.light, w.hue, s.t).0;
+        let back = color(&w.light, w.tone, s.t).0;
         if s.i == 0 {
             paint_band(w, s, wide, back, s.h, window);
         } else {
-            let tint = if w.light.night { back.opacity(0.6) } else { Hsla { l: 0.62, s: 0.78, ..back }.opacity(0.3) };
+            let tint = if w.light.night { back.opacity(0.6) } else { Hsla { l: 0.62, s: 0.78 * w.tone.strong, ..back }.opacity(0.3) };
             let from = linear_color_stop(tint, 0.);
             paint_band(w, s, wide, linear_gradient(180., from, linear_color_stop(tint.opacity(0.), 1.)), s.h * 1.9, window);
         }
@@ -222,7 +222,7 @@ pub fn paint_over(w: &Writer, all: &[Shown], window: &mut Window) {
     let (wide, tall, z) = (f32::from(w.frame.view.size.width), f32::from(w.frame.view.size.height), w.frame.zoom);
     let over = over(w, w.mouse).filter(|_| w.hold.is_none());
     for s in all.iter().filter(|s| s.open < 1. || s.held > 0.) {
-        let (mut back, front) = color(&w.light, w.hue, s.t);
+        let (mut back, front) = color(&w.light, w.tone, s.t);
         if over == Some(s.block) {
             back = back.blend(front.opacity(0.14));
         }
@@ -256,7 +256,7 @@ pub fn paint_over(w: &Writer, all: &[Shown], window: &mut Window) {
         let y = if s.i == 0 { ((HEAD - w.scroll) * z).max((BAR - line) / 2.) * part + (BAR - line) / 2. * (1. - part) } else { middle + 1. };
         if s.h > 16. {
             let shown = ((s.h - 16.) / 10.).min(1.) * seen;
-            let front = mix(if s.i == 0 { front } else { ink(&w.light, w.hue, s.t) }, front, solid(s) * 2.2);
+            let front = mix(if s.i == 0 { front } else { ink(&w.light, w.tone, s.t) }, front, solid(s) * 2.2);
             words.paint(one.to(0., y / size), front.opacity(shown), &w.light, window);
             if s.open < 0.5 {
                 let next = all.get(s.i + 1).map_or(w.sheet.rows.len(), |n| n.block);
@@ -293,7 +293,7 @@ pub fn paint_others(w: &Writer, all: &[Shown], window: &mut Window) {
     }
     let told = small(&crate::words::more_chapters(others), 12., gpui::FontWeight::NORMAL, window);
     let at = At::plain(w.frame.view.origin).to((w.frame.left) * w.frame.zoom, tall - 22. - told.line_height() / 2.);
-    told.paint(at, color(&w.light, w.hue, 1.).1.opacity(0.7 * calm), &w.light, window);
+    told.paint(at, color(&w.light, w.tone, 1.).1.opacity(0.7 * calm), &w.light, window);
 }
 
 /// While a layer is carried: a line where it would come to lie.
@@ -314,7 +314,7 @@ pub fn paint_carried(w: &Writer, all: &[Shown], window: &mut Window) {
 pub fn bar(w: &Writer) -> (Light, usize) {
     let all = shown(w);
     let (i, t) = all.iter().rev().find(|s| s.y < BAR / 2.).map_or((0, 0.), |s| (s.i, s.t));
-    let (_, front) = color(&w.light, w.hue, t);
+    let (_, front) = color(&w.light, w.tone, t);
     (
         Light {
             accent: front,

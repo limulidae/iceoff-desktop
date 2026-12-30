@@ -85,6 +85,7 @@ pub struct Words {
     base: f32,
     width: f32,
     pub right: bool,
+    cell: bool,
 }
 
 pub struct Way {
@@ -143,7 +144,7 @@ impl Words {
             }
         }
         let lines = iceoff_typeset::set(rich.text(), &letters, Rules { balance: way.balance, hang: way.hang, width: way.width });
-        Self { base, glyphs, letters, lines, rich: rich.clone(), right: false, setting, width: way.width }
+        Self { base, cell: way.figures, glyphs, letters, lines, rich: rich.clone(), right: false, setting, width: way.width }
     }
 
     pub fn height(&self) -> f32 {
@@ -264,10 +265,16 @@ impl Words {
         self.paint_lines(at, color, light, canvas);
     }
 
+    /// Whether all of it is ink that has not dried. Never said of a table's cells.
+    pub fn is_new(&self) -> bool {
+        !self.cell && !self.rich.is_empty() && self.rich.runs_in(0..self.rich.len()).all(|(_, l)| l.wet.is_some())
+    }
+
     /// Lines under and through the letters, and the dots that stress Chinese.
     fn paint_lines(&self, at: At, color: Hsla, light: &Light, canvas: &mut dyn Canvas) {
         let em = self.setting.size;
         let thick = (em / 15.).max(1.).round();
+        let new = self.is_new();
         for (range, look) in self.rich.runs_in(0..self.rich.len()) {
             if look.underline || look.strike || look.link.is_some() {
                 let ink = if look.wet.is_some() {
@@ -285,6 +292,15 @@ impl Words {
                     if look.strike {
                         canvas.quad(fill(at.area(Area { h: thick, y: a.y + self.base - em * 0.33, ..a }), ink));
                     }
+                }
+            }
+            if look.wet.is_some() && !new && !look.underline && light.ripple.a > 0. {
+                // Not by colour alone: wet ink ripples, links have a straight line, names of chapters none.
+                for a in self.areas(&range, false) {
+                    let y = a.y + self.base + em * 0.24;
+                    let points: Vec<_> =
+                        (0..=(a.w / 1.5) as usize).map(|i| i as f32 * 1.5).map(|x| at.point(a.x + x, y + (x * 0.78).sin() * 1.15)).collect();
+                    canvas.stroke(&points, at.len(1.1), light.ripple);
                 }
             }
             if look.italic {

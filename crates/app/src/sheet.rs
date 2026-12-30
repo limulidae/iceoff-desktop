@@ -9,7 +9,7 @@ use gpui::{RenderImage, Window};
 use iceoff_doc::{Block, Editor, Place, Role, Table};
 use smallvec::SmallVec;
 
-use crate::look::{self, CAPTION, CELL, QUOTE, STEP, gap, setting_of};
+use crate::look::{self, CAPTION, CELL, QUOTE, STEP, Tone, gap, setting_of};
 use crate::set::{Area, Way, Words};
 use crate::words;
 
@@ -97,10 +97,11 @@ impl Sheet {
         self.done == self.rows.len() && self.paged
     }
 
-    /// The colour of the first picture, if it has one: where it is on the wheel, in degrees.
-    pub fn hue(&mut self) -> Option<f32> {
-        let file = self.rows.iter().find_map(|r| if let Block::Picture(p) = &*r.block { Some(p.file.clone()) } else { None })?;
-        hue_of(&*self.picture(&file)?)
+    /// The colour of the first picture.
+    pub fn tone(&mut self) -> Tone {
+        let first = self.rows.iter().find_map(|r| if let Block::Picture(p) = &*r.block { Some(p.file.clone()) } else { None });
+        let Some(picture) = first.and_then(|f| self.picture(&f)) else { return Tone::LAKE };
+        hue_of(&picture).map_or(Tone::SLATE, |hue| Tone { hue, strong: 1. })
     }
 
     pub fn length(&self) -> usize {
@@ -439,7 +440,7 @@ fn hue_of(picture: &RenderImage) -> Option<f32> {
 
 /// A picture's file made into points, ready to be painted.
 fn drawn(file: &[u8]) -> Option<Arc<RenderImage>> {
-    let mut points = image::load_from_memory(file).ok()?.into_rgba8();
+    let mut points = crate::clip::points_of(file)?;
     // The window wants blue first.
     points.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2));
     let frames: SmallVec<[image::Frame; 1]> = SmallVec::from_elem(image::Frame::new(points), 1);

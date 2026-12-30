@@ -10,7 +10,7 @@ use iceoff_doc::Place;
 
 use crate::ask::{Ask, NOTE, State};
 use crate::bar::{hint, pressable};
-use crate::look::{BAR, Light};
+use crate::look::{BAR, Light, Tone};
 use crate::words;
 use crate::writer::Writer;
 
@@ -20,8 +20,8 @@ const APART: f32 = 24.;
 type Placed = (AnyElement, Point<Pixels>);
 
 /// The paper a note is written on: the document's own colour, very light.
-fn paper(light: &Light, hue: f32) -> Hsla {
-    if light.night { hsla(hue / 360., 0.24, 0.19, 1.) } else { hsla(hue / 360., 0.62, 0.945, 1.) }
+fn paper(light: &Light, tone: Tone) -> Hsla {
+    if light.night { hsla(tone.hue / 360., 0.24 * tone.strong, 0.19, 1.) } else { hsla(tone.hue / 360., 0.62 * tone.strong, 0.945, 1.) }
 }
 
 /// Whether there is room for notes beside the words, or else they lie under them.
@@ -61,10 +61,20 @@ pub fn all(writer: &Entity<Writer>, cx: &App) -> Vec<Placed> {
             notes.push((top, bottom, 118., note(writer, a, w, !roomy, cx)));
         }
     }
+    let (mut above, mut below) = (vec![], vec![]);
     for range in w.editor.wet() {
         let busy = asked.iter().any(|(r, _)| r.start < range.end && range.start < r.end) || w.dried(&blocks[range.start]) > 0.;
         let (top, bottom) = (rows[range.start].top, rows[range.end - 1].bottom());
-        if !busy && near(top, bottom) {
+        // What can be done to ink that nobody sees is not offered.
+        let foot = f32::from(w.frame.view.bottom()) - crate::layers::foot(w) - 20.;
+        if busy {
+            continue;
+        }
+        if f32::from(w.at().point(0., top).y) >= foot {
+            below.push(top);
+        } else if f32::from(w.at().point(0., bottom).y) <= f32::from(w.frame.view.top()) + BAR + 14. {
+            above.push(top);
+        } else {
             notes.push((top, bottom, 32., ink(writer, range.clone(), w, !roomy)));
         }
     }
@@ -72,8 +82,46 @@ pub fn all(writer: &Entity<Writer>, cx: &App) -> Vec<Placed> {
     for (top, bottom, high, one) in notes {
         made.push((one, place(top, bottom, high)));
     }
+    made.extend(above.last().map(|to| away(writer, w, false, above.len(), *to)));
+    made.extend(below.first().map(|to| away(writer, w, true, below.len(), *to)));
     made.extend(turning(writer, w));
     made
+}
+
+/// Says that there is new ink out of sight. A press goes to the nearest.
+fn away(writer: &Entity<Writer>, w: &Writer, below: bool, places: usize, to: f32) -> Placed {
+    const WIDE: f32 = 186.;
+    let light = w.light;
+    let one = div()
+        .id(if below { "wet-below" } else { "wet-above" })
+        .occlude()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(4.))
+        .w(px(WIDE))
+        .h(px(32.))
+        .rounded(px(16.))
+        .bg(light.raised)
+        .border_1()
+        .border_color(light.line)
+        .shadow(shadow(&light))
+        .text_size(px(13.))
+        .text_color(light.wet)
+        .cursor(CursorStyle::PointingHand)
+        .hover(move |s| s.bg(light.raised.blend(light.hover)))
+        .child(svg().path(if below { "down" } else { "up" }).size(px(17.)).text_color(light.wet))
+        .child(words::wet_away(below, places));
+    let one = does(writer, one, move |w, _, cx| {
+        let to = to - 120.;
+        w.scroll_to(to, true, cx);
+    });
+    let view = w.frame.view;
+    let middle = f32::from(w.at().point(w.frame.width / 2., 0.).x);
+    // Beside the words where there is room, so that it covers none of them.
+    let x = if is_roomy(w) { f32::from(w.at().point(w.frame.width, 0.).x) + APART } else { middle - WIDE / 2. };
+    let y = if below { f32::from(view.bottom()) - crate::layers::foot(w) - 46. } else { f32::from(view.top()) + BAR + 14. };
+    (one.into_any_element(), point(px(x), px(y)))
 }
 
 fn shadow(light: &Light) -> Vec<BoxShadow> {
@@ -87,7 +135,7 @@ fn card(id: impl Into<ElementId>, w: &Writer, over: bool) -> Stateful<Div> {
         .occlude()
         .w(px(NOTE))
         .rounded(px(12.))
-        .bg(paper(&light, w.hue))
+        .bg(paper(&light, w.tone))
         .text_size(px(13.5))
         .line_height(px(20.))
         .text_color(light.ink)

@@ -15,8 +15,9 @@ pub struct Light {
     /// Menus and what else lies above the sheet.
     pub raised: Hsla,
     pub ink: Hsla,
-    /// Ink that has not dried.
+    /// Ink that has not dried, and the ripple under it.
     pub wet: Hsla,
+    pub ripple: Hsla,
     pub soft: Hsla,
     pub faint: Hsla,
     pub line: Hsla,
@@ -29,6 +30,20 @@ pub struct Light {
     pub shadow: Hsla,
     /// Under words that were found.
     pub found: Hsla,
+}
+
+/// The colour a document has, from its first picture: where it is on the wheel, in degrees, and how strong it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tone {
+    pub hue: f32,
+    pub strong: f32,
+}
+
+impl Tone {
+    /// Of a document without pictures.
+    pub const LAKE: Self = Self { hue: 201., strong: 1. };
+    /// Of one whose picture has no colour: slate.
+    pub const SLATE: Self = Self { hue: 214., strong: 0.24 };
 }
 
 fn c(hex: u32) -> Hsla {
@@ -52,6 +67,7 @@ impl Light {
             shadow: c(0x1b2b_3b26),
             sheet: c(0xffff_ffff),
             soft: c(0x5c68_75ff),
+            ripple: c(0x0a6f_d6c0),
             wet: c(0x0a6f_d6ff),
         }
     }
@@ -72,6 +88,7 @@ impl Light {
             shadow: c(0x0000_0066),
             sheet: c(0x1a1e_23ff),
             soft: c(0xa3ad_b8ff),
+            ripple: c(0x6fc0_ffc0),
             wet: c(0x6fc0_ffff),
         }
     }

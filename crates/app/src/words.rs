@@ -162,6 +162,16 @@ pub fn selected(letters: usize) -> String {
     if is_chinese() { format!("選了 {}", count(letters)) } else { format!("{} selected", count(letters)) }
 }
 
+/// That the AI wrote something further up or down.
+pub fn wet_away(below: bool, places: usize) -> String {
+    match (is_chinese(), below) {
+        (true, true) => format!("下面有 {places} 處新的字"),
+        (true, false) => format!("上面有 {places} 處新的字"),
+        (false, true) => format!("{places} new further down"),
+        (false, false) => format!("{places} new further up"),
+    }
+}
+
 /// To keep all that the AI wrote, in so many places.
 pub fn keep_all(places: usize) -> String {
     if is_chinese() { format!("{places} 處新的字，全部留下") } else { format!("Keep all {places} changes") }

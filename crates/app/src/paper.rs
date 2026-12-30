@@ -553,10 +553,12 @@ fn paint_selection(areas: &[Area], at: At, color: Hsla, window: &mut Window) {
 /// What of a block is only there while it is written: hints in what is empty, the frame around what the caret is in.
 fn paint_row(w: &Writer, (i, r, shown): (usize, &Row, &Shown), layers: &[layers::Shown], focused: bool, at: At, window: &mut Window) {
     let mut light = w.light;
-    light.wet = light.wet.blend(light.ink.opacity(w.dried(&r.block)));
+    let dried = w.dried(&r.block);
+    light.wet = light.wet.blend(light.ink.opacity(dried));
+    light.ripple = light.ripple.opacity(1. - dried);
     let new = w.fresh.iter().rev().find(|f| Arc::ptr_eq(&f.block, &r.block)).map(|f| (f.from, f.since.elapsed().as_secs_f32()));
     if let Some(l) = layers.iter().find(|l| l.block == i && r.role().is_heading()) {
-        light.ink = if l.i == 0 { layers::color(&light, w.hue, l.t).1 } else { layers::ink(&light, w.hue, l.t) };
+        light.ink = if l.i == 0 { layers::color(&light, w.tone, l.t).1 } else { layers::ink(&light, w.tone, l.t) };
     }
     let light = &light;
     let here = w.editor.head();
@@ -574,6 +576,18 @@ fn paint_row(w: &Writer, (i, r, shown): (usize, &Row, &Shown), layers: &[layers:
                     window,
                 );
                 ghost.paint(at.to(*x, *y), light.faint.opacity(0.6), light, window);
+            }
+            if words.is_new() && light.ripple.a > 0. {
+                // A line that is new as a whole has its ripple beside it, in one with that of the next.
+                let next = w.sheet.rows.get(i + 1).filter(|n| {
+                    n.shown.as_ref().is_some_and(|s| matches!(s.body, Body::Para) && s.slots[0].2.is_new()) && !w.dried(&n.block).is_normal()
+                });
+                let high = next.map_or(words.height(), |n| n.top - r.top + 1.5);
+                let points: Vec<_> = (0..=(high / 1.5) as usize)
+                    .map(|i| i as f32 * 1.5)
+                    .map(|down| at.point(-13. + ((r.top + down) * 0.5).sin() * 1.4, y + down))
+                    .collect();
+                crate::canvas::Canvas::stroke(window, &points, at.len(1.4), light.ripple);
             }
             paint_block((&w.sheet.rows, i), shown, w.frame.width, at, light, new, window);
         }

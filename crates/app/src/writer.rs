@@ -14,7 +14,7 @@ use iceoff_doc::{Block, Editor, Extent, Line, Look, Marker, Picture, Place, Reac
 use crate::ask::{Ask, Fresh};
 use crate::clip;
 use crate::find::{Hit, find};
-use crate::look::{COLUMN, Light};
+use crate::look::{COLUMN, Light, Tone};
 use crate::paper::Paper;
 use crate::set::{Area, At};
 use crate::sheet::{Body, Sheet};
@@ -213,7 +213,7 @@ pub struct Writer {
     pub scroll: f32,
     pub zoom: f32,
     /// The colour its layers are made of.
-    pub hue: f32,
+    pub tone: Tone,
     coloured: Option<u64>,
     target: f32,
     /// The caret is to be brought into view.
@@ -263,8 +263,6 @@ pub struct Caret {
     lit: Instant,
 }
 
-/// The colour of a document without a picture.
-const LAKE: f32 = 201.;
 const GLIDE: f32 = 0.085;
 
 impl Caret {
@@ -335,7 +333,7 @@ impl Writer {
             frame: Frame { zoom: 1., ..Frame::default() },
             goal: None,
             hold: None,
-            hue: LAKE,
+            tone: Tone::LAKE,
             coloured: None,
             late: false,
             laying: None,
@@ -372,7 +370,7 @@ impl Writer {
         self.sheet.sync(&self.editor, frame.width);
         if self.coloured != Some(self.editor.version()) {
             self.coloured = Some(self.editor.version());
-            self.hue = self.sheet.hue().unwrap_or(LAKE);
+            self.tone = self.sheet.tone();
         }
         // The words changed under what was found: it is looked for again, and the caret stays.
         if let Some(f) = self.found.as_mut().filter(|f| f.version != self.editor.version()) {

@@ -1,5 +1,8 @@
 //! What goes to other programs and comes from them. GPUI carries plain words and pictures; this adds how they look.
 
+use std::io::Cursor;
+
+use image::ImageDecoder;
 use std::sync::Mutex;
 
 use iceoff_doc::Block;
@@ -33,5 +36,20 @@ pub fn take() -> Vec<Block> {
 
 /// How large a picture is, if the file is one.
 pub fn size_of(file: &[u8]) -> Option<(u32, u32)> {
-    image::ImageReader::new(std::io::Cursor::new(file)).with_guessed_format().ok()?.into_dimensions().ok().filter(|s| s.0 > 0 && s.1 > 0)
+    use image::metadata::Orientation::{Rotate90, Rotate90FlipH, Rotate270, Rotate270FlipH};
+    let mut picture = image::ImageReader::new(Cursor::new(file)).with_guessed_format().ok()?.into_decoder().ok()?;
+    let (w, h) = picture.dimensions();
+    let lies = matches!(picture.orientation(), Ok(Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH));
+    Some(if lies { (h, w) } else { (w, h) }).filter(|s| s.0 > 0 && s.1 > 0)
+}
+
+/// A picture's points, the way up it was taken: phones keep it lying and say so beside it.
+pub fn points_of(file: &[u8]) -> Option<image::RgbaImage> {
+    let mut picture = image::ImageReader::new(Cursor::new(file)).with_guessed_format().ok()?.into_decoder().ok()?;
+    let way = picture.orientation().ok();
+    let mut points = image::DynamicImage::from_decoder(picture).ok()?;
+    if let Some(way) = way {
+        points.apply_orientation(way);
+    }
+    Some(points.into_rgba8())
 }
