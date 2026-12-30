@@ -1,10 +1,12 @@
 //! Pages that iceoff draws from what is written on them: when that is done, and writing in the drawing itself.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{Context, Pixels, Point, Window};
-use iceoff_sketch::{Kind as Way, Paper, Ruler};
+use iceoff_sketch::icons::Icon;
+use iceoff_sketch::{Cover, Kind as Way, Paper, Ruler};
 use iceoff_slides::{Affine, Body, Deck, Page, Role, Source, Spot, Thing, What};
 
 use super::paint::Brush;
@@ -82,6 +84,76 @@ fn redrawn(deck: &Deck, page: &mut Page, ground: &text::Page, way: Option<Way>, 
     iceoff_sketch::redraw(page, &title, &paper, way, writing);
 }
 
+/// Whether a presentation is dressed by iceoff, so that it may draw whole pages.
+fn is_ours(deck: &Deck) -> bool {
+    iceoff_power::look(deck).is_some()
+}
+
+/// A page with a title and little else, in a presentation of iceoff's own.
+fn is_first(deck: &Deck, page: &Page) -> bool {
+    &*deck.layout(page).kind == "title" && is_ours(deck)
+}
+
+fn cover_of(page: &Page) -> Option<Cover> {
+    page.source.as_ref().and_then(|s| Cover::of(&s.how))
+}
+
+/// What a presentation is about, in icons: first what the title says, and then what its pages say, one of each before the next.
+fn hints(deck: &Deck, page: &Page) -> Vec<&'static Icon> {
+    let title = page.title().unwrap_or_default();
+    let under =
+        page.things.iter().filter(|t| t.holder.is_some_and(|h| h.role == Role::Subtitle)).find_map(|t| t.body().map(Body::text)).unwrap_or_default();
+    let mut said: Vec<String> =
+        title.split(['：', ':', '，', ',', '、', '。', '；']).chain([title.as_str(), under.as_str()]).map(str::to_owned).collect();
+    let pages: Vec<(String, Vec<String>)> = deck
+        .pages
+        .iter()
+        .filter(|p| p.id != page.id)
+        .map(|p| {
+            let own = p.source.as_ref().map(|s| &s.body).or_else(|| written(p).and_then(|id| p.thing(id)).and_then(|t| t.body()));
+            (p.title().unwrap_or_default(), own.map_or_else(Vec::new, |b| b.paras.iter().map(|p| p.text.clone()).collect()))
+        })
+        .collect();
+    said.extend(pages.iter().map(|p| p.0.clone()));
+    let most = pages.iter().map(|p| p.1.len()).max().unwrap_or(0).min(6);
+    said.extend((0..most).flat_map(|i| pages.iter().filter_map(move |p| p.1.get(i).cloned())));
+    said.retain(|s| !s.trim().is_empty());
+    let all: Vec<(&str, &str)> = said.iter().map(|s| (s.as_str(), "")).collect();
+    iceoff_sketch::icons::choose(&all).into_iter().flatten().take(8).collect()
+}
+
+fn covered(deck: &Deck, page: &mut Page, ground: &text::Page, way: Cover, chosen: bool, window: &Window) {
+    let ruler = Measure { page: ground, window };
+    let paper = Paper { area: area(deck, page), base: deck.usual.clone(), palette: ground.palette, ruler: &ruler, size: deck.size };
+    let hints = hints(deck, page);
+    iceoff_sketch::cover(page, way, chosen, &paper, &hints, &deck.layout(page).places);
+}
+
+/// A page of which only the title is written, as one that stands between the others.
+fn as_first(deck: &Deck, page: &Page) -> Option<Page> {
+    let layout = deck.layouts.iter().position(|l| &*l.kind == "title").filter(|_| is_ours(deck))?;
+    let is_open = |t: &Thing| t.holder.is_some_and(|h| matches!(h.role, Role::Words | Role::Any)) && t.body().is_some_and(Body::is_empty);
+    let is_alone = page.things.iter().all(|t| t.holder.is_some_and(|h| h.role.is_title() || h.role.is_foot()) || is_open(t));
+    if page.source.is_some() || !is_alone || page.title().is_none_or(|t| t.trim().is_empty()) || is_first(deck, page) {
+        return None;
+    }
+    let mut p = Page { layout, ..page.clone() };
+    p.things.retain(|t| !is_open(t));
+    let place = deck.layouts[layout].places.iter().find(|t| t.holder.is_some_and(|h| h.role.is_title()))?;
+    for t in p.things.iter_mut().filter(|t| t.holder.is_some_and(|h| h.role.is_title())) {
+        let words = t.body().map(|b| b.paras.clone()).unwrap_or_default();
+        let mut n = Thing { follows: true, id: t.id, origin: None, ..place.clone() };
+        n.body_mut()?.paras = words;
+        *t = Arc::new(n);
+    }
+    Some(p)
+}
+
+/// The way that suits a page best: tiles at the very beginning, and a page all in colour between chapters.
+fn best_cover(n: usize) -> Cover {
+    if n == 0 { Cover::Tiles } else { Cover::Field }
+}
+
 /// What pages were drawn from is found again when a file is opened.
 pub fn recall(deck: &mut Deck) {
     for i in 0..deck.pages.len() {
@@ -93,14 +165,42 @@ pub fn recall(deck: &mut Deck) {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Manner {
+    Cover(Cover),
+    Way(Way),
+    /// Only a list, as it was written.
+    Words,
+}
+
 /// Another way a page could look, with its own words.
 #[derive(Clone)]
 pub struct Look {
-    /// Without one it is only a list, as it was written.
-    pub way: Option<Way>,
+    pub way: Manner,
     pub page: Arc<Page>,
     pub is_now: bool,
 }
+
+/// Draws again what was drawn, on one page or on all of them, because the colours are others now.
+fn redress(deck: &mut Deck, easel: &super::paint::Easel, only: Option<usize>, window: &Window) {
+    for n in (0..deck.pages.len()).filter(|n| only.is_none_or(|o| o == *n)) {
+        let Some(s) = deck.pages[n].source.clone() else { continue };
+        let ground = super::leaf::brush(easel, deck, &deck.pages[n], n, window.scale_factor()).ground;
+        let mut p = (*deck.pages[n]).clone();
+        match Cover::of(&s.how) {
+            Some(way) => covered(deck, &mut p, &ground, way, s.chosen, window),
+            None => redrawn(deck, &mut p, &ground, Way::of(&s.how), None, window),
+        }
+        deck.pages[n] = Arc::new(p);
+    }
+}
+
+/// The page that is seen in all looks a presentation can have.
+#[derive(Default)]
+pub struct Dresses(RefCell<Option<(u64, usize, Worn)>>);
+
+/// One page after the other, each with a presentation that is dressed for it.
+pub type Worn = Rc<Vec<(Deck, Arc<Page>)>>;
 
 /// The looks of one state of a page.
 #[derive(Default)]
@@ -199,7 +299,8 @@ impl Stage {
     /// Draws again what has to be. Whoever knows the window calls this before anything is asked about where words are.
     pub fn freshen(&mut self, window: &Window) {
         let Some(stale) = self.stale.take() else { return };
-        let Some(page) = self.now().filter(|p| p.source.is_some()).cloned() else { return };
+        self.draw_covers(stale, window);
+        let Some(page) = self.now().filter(|p| p.source.is_some() && cover_of(p).is_none()).cloned() else { return };
         let Some(ground) = self.brush(window).map(|b| b.ground) else { return };
         let way = page.source.as_ref().filter(|s| stale == Stale::Same || s.chosen).and_then(|s| Way::of(&s.how));
         let writing = self.typing.as_ref().filter(|_| self.writes_source()).map(|t| t.head.para);
@@ -215,6 +316,63 @@ impl Stage {
         let n = self.page;
         self.deck.pages[n] = page;
         self.picked.retain(|id| self.deck.pages[n].thing(*id).is_some());
+    }
+
+    /// First pages show what the others are about, so they are drawn again whenever one of those has been.
+    fn draw_covers(&mut self, stale: Stale, window: &Window) {
+        for n in 0..self.deck.pages.len() {
+            let page = self.deck.pages[n].clone();
+            let Some(way) = cover_of(&page).filter(|_| n == self.page || stale == Stale::Best) else { continue };
+            let Some(s) = &page.source else { continue };
+            let ground = super::leaf::brush(&self.easel, &self.deck, &page, n, window.scale_factor()).ground;
+            let mut new = (*page).clone();
+            covered(&self.deck, &mut new, &ground, way, s.chosen, window);
+            if new != *page {
+                self.deck.pages[n] = Arc::new(new);
+            }
+        }
+    }
+
+    /// Whether the look of all pages can be changed.
+    pub fn can_dress(&self) -> bool {
+        is_ours(&self.deck)
+    }
+
+    pub fn dresses(&self, window: &Window) -> Worn {
+        if let Some((v, n, all)) = &*self.dresses.0.borrow()
+            && (*v, *n) == (self.version, self.page)
+        {
+            return all.clone();
+        }
+        let one = |look: &'static iceoff_power::Look| {
+            let mut deck = Deck { layouts: iceoff_power::dressed(&self.deck, look)?, ..self.deck.clone() };
+            redress(&mut deck, &self.easel, Some(self.page), window);
+            let page = deck.pages.get(self.page)?.clone();
+            Some((deck, page))
+        };
+        let all = Rc::new(iceoff_power::LOOKS.iter().filter_map(one).collect::<Vec<_>>());
+        *self.dresses.0.borrow_mut() = Some((self.version, self.page, all.clone()));
+        all
+    }
+
+    /// Which of them it has.
+    pub fn dress_now(&self) -> Option<usize> {
+        let own = iceoff_power::look(&self.deck)?.name;
+        iceoff_power::LOOKS.iter().position(|l| l.name == own)
+    }
+
+    pub fn wear(&mut self, nth: usize, window: &Window, cx: &mut Context<Self>) {
+        if self.dress_now() == Some(nth) {
+            return;
+        }
+        self.quit_words(cx);
+        self.freshen(window);
+        let Some(all) = iceoff_power::LOOKS.get(nth).and_then(|l| iceoff_power::dressed(&self.deck, l)) else { return };
+        // One look after the other is tried, and one step back leads to how it was before.
+        self.note(Kind::Dress(vec![], "all"));
+        self.deck.layouts = all;
+        redress(&mut self.deck, &self.easel, None, window);
+        self.changed(cx);
     }
 
     /// Leaves the words somebody is in. A page that was written in is drawn then.
@@ -241,6 +399,15 @@ impl Stage {
             self.stale = Some(Stale::Best);
             return cx.notify();
         }
+        if t.is_new && is_first(&self.deck, &page) && page.title().is_some_and(|t| !t.trim().is_empty()) && !self.left_alone.contains(&page.id) {
+            self.typing = Some(t);
+            self.note(Kind::One);
+            self.typing = None;
+            Arc::make_mut(&mut self.deck.pages[n]).source =
+                Some(Arc::new(Source { body: Body::default(), chosen: false, how: best_cover(n).code().into() }));
+            self.stale = Some(Stale::Best);
+            return self.changed(cx);
+        }
         if t.is_new && self.draws_itself(&page, t.target.path[0]) {
             self.typing = Some(t);
             self.note(Kind::One);
@@ -252,7 +419,7 @@ impl Stage {
 
     /// Whether a page is drawn by itself once its points are written: in presentations iceoff has begun, unless somebody took that back.
     fn draws_itself(&self, page: &Page, id: u32) -> bool {
-        let is_ours = &*self.deck.layout(page).theme.name == "iceoff";
+        let is_ours = is_ours(&self.deck);
         let Some(t) = page.thing(id) else { return false };
         let is_place = t.holder.is_some_and(|h| matches!(h.role, Role::Words | Role::Any)) && t.follows;
         is_ours && is_place && !self.left_alone.contains(&page.id) && t.body().is_some_and(|b| !b.is_empty())
@@ -308,7 +475,10 @@ impl Stage {
     pub fn has_looks(&self) -> bool {
         let Some(p) = self.now() else { return false };
         self.typing.is_none()
-            && (p.source.is_some() || written(p).and_then(|id| p.thing(id)).and_then(|t| t.body()).is_some_and(|b| b.text().chars().count() > 3))
+            && (as_first(&self.deck, p).is_some()
+                || is_first(&self.deck, p) && p.title().is_some_and(|t| !t.trim().is_empty())
+                || cover_of(p).is_none() && p.source.is_some()
+                || written(p).and_then(|id| p.thing(id)).and_then(|t| t.body()).is_some_and(|b| b.text().chars().count() > 3))
     }
 
     /// Where each of the looks is shown, and the one under the mouse.
@@ -340,6 +510,25 @@ impl Stage {
 
     fn make_looks(&self, page: &Arc<Page>, window: &Window) -> Vec<Look> {
         let Some(ground) = self.brush(window).map(|b| b.ground) else { return vec![] };
+        if let Some(first) = as_first(&self.deck, page) {
+            let one = |way: Cover| {
+                let mut p = first.clone();
+                covered(&self.deck, &mut p, &ground, way, true, window);
+                Look { is_now: false, page: Arc::new(p), way: Manner::Cover(way) }
+            };
+            let mut all: Vec<Look> = [Cover::Field, Cover::Tiles, Cover::Band].map(one).into();
+            all.push(Look { is_now: true, page: page.clone(), way: Manner::Words });
+            return all;
+        }
+        if is_first(&self.deck, page) {
+            let now = cover_of(page).unwrap_or(Cover::Plain);
+            let one = |way: Cover| {
+                let mut p = (**page).clone();
+                covered(&self.deck, &mut p, &ground, way, true, window);
+                Look { is_now: now == way, page: Arc::new(p), way: Manner::Cover(way) }
+            };
+            return iceoff_sketch::COVERS.into_iter().map(one).collect();
+        }
         let title = page.title().unwrap_or_default();
         let plain = written(page);
         let source = match (&page.source, plain.and_then(|id| page.thing(id)).and_then(|t| t.body())) {
@@ -362,7 +551,7 @@ impl Stage {
                 let mut p = Page { source: Some(Arc::new(source.clone())), ..(**page).clone() };
                 p.things.retain(|t| Some(t.id) != plain);
                 redrawn(&self.deck, &mut p, &ground, Some(way), None, window);
-                Look { is_now: now == Some(way), page: Arc::new(p), way: Some(way) }
+                Look { is_now: now == Some(way), page: Arc::new(p), way: Manner::Way(way) }
             })
             .collect();
         // As it was written.
@@ -380,21 +569,33 @@ impl Stage {
                 p.things.push(Arc::new(t));
             }
         }
-        made.push(Look { is_now: page.source.is_none(), page: Arc::new(p), way: None });
+        made.push(Look { is_now: page.source.is_none(), page: Arc::new(p), way: Manner::Words });
         made
     }
 
     /// Draws the page in the way somebody has chosen.
-    pub fn choose_look(&mut self, way: Option<Way>, cx: &mut Context<Self>) {
+    pub fn choose_look(&mut self, way: Manner, cx: &mut Context<Self>) {
         self.quit_words(cx);
         let Some(page) = self.now().cloned() else { return };
         self.note(Kind::One);
         self.picked.clear();
-        let Some(way) = way else {
-            if page.source.is_some() {
-                self.write_out(cx);
+        let way = match way {
+            Manner::Way(w) => w,
+            Manner::Cover(w) => {
+                let n = self.page;
+                if let Some(p) = as_first(&self.deck, &page) {
+                    self.deck.pages[n] = Arc::new(p);
+                }
+                Arc::make_mut(&mut self.deck.pages[n]).source = Some(Arc::new(Source { body: Body::default(), chosen: true, how: w.code().into() }));
+                self.stale = Some(Stale::Same);
+                return self.changed(cx);
             }
-            return;
+            Manner::Words => {
+                if page.source.is_some() {
+                    self.write_out(cx);
+                }
+                return;
+            }
         };
         self.left_alone.remove(&page.id);
         match &page.source {
@@ -561,6 +762,13 @@ fn point_of(t: &Thing) -> Option<usize> {
 #[cfg(debug_assertions)]
 pub fn from_words(text: &str, window: &Window) -> anyhow::Result<(super::Keep, Deck)> {
     let (keep, mut deck) = super::fresh()?;
+    // For looking at them one after the other: how it is dressed, and how it begins.
+    let nth = |n: &str| std::env::var(n).ok().and_then(|v| v.parse::<usize>().ok());
+    if let Some(look) = nth("ICEOFF_LOOK").and_then(|n| iceoff_power::LOOKS.get(n))
+        && let Some(all) = iceoff_power::dressed(&deck, look)
+    {
+        deck.layouts = all;
+    }
     let like = deck.pages[0].clone();
     deck.pages.clear();
     for (i, page) in text.split("\n\n").filter(|p| !p.trim().is_empty()).enumerate() {
@@ -592,11 +800,25 @@ pub fn from_words(text: &str, window: &Window) -> anyhow::Result<(super::Keep, D
             .iter()
             .map(|l| iceoff_slides::Para { level: u8::from(l.starts_with('\t')), ..iceoff_slides::Para::plain(l.trim()) }.into())
             .collect();
+        if points.is_empty()
+            && let Some(mut p) = as_first(&deck, &p)
+        {
+            let ground = super::leaf::brush(&super::paint::Easel::default(), &deck, &Arc::new(p.clone()), i, 2.).ground;
+            covered(&deck, &mut p, &ground, Cover::Field, false, window);
+            deck.pages.push(Arc::new(p));
+            continue;
+        }
         let how = ways.first().map_or("", |w| w[1..].trim());
         p.source = Some(Arc::new(Source { body: Body { paras, ..base }, chosen: !how.is_empty(), how: how.into() }));
         let ground = super::leaf::brush(&super::paint::Easel::default(), &deck, &Arc::new(p.clone()), i, 2.).ground;
         redrawn(&deck, &mut p, &ground, Way::of(how), None, window);
         deck.pages.push(Arc::new(p));
+    }
+    if let Some(way) = nth("ICEOFF_COVER").and_then(|n| iceoff_sketch::COVERS.get(n)) {
+        let mut p = (*deck.pages[0]).clone();
+        let ground = super::leaf::brush(&super::paint::Easel::default(), &deck, &deck.pages[0], 0, 2.).ground;
+        covered(&deck, &mut p, &ground, *way, true, window);
+        deck.pages[0] = Arc::new(p);
     }
     Ok((keep, deck))
 }

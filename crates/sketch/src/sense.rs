@@ -72,6 +72,8 @@ pub struct Talk {
     /// What each paragraph says.
     pub paras: Vec<String>,
     pub points: Vec<Point>,
+    /// One sentence that stands over all the points.
+    pub lead: Option<usize>,
     /// They were written as a list that counts, or say themselves which comes first.
     pub ordered: bool,
     /// What matters most: what the title speaks of.
@@ -84,6 +86,8 @@ pub enum Kind {
     Cards,
     Steps,
     Timeline,
+    /// One number, time after time.
+    Trend,
     Ranking,
     Metrics,
     Parts,
@@ -96,10 +100,11 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Cards,
         Self::Steps,
         Self::Timeline,
+        Self::Trend,
         Self::Ranking,
         Self::Metrics,
         Self::Parts,
@@ -117,6 +122,7 @@ impl Kind {
             Self::Cards => "cards",
             Self::Steps => "steps",
             Self::Timeline => "timeline",
+            Self::Trend => "trend",
             Self::Ranking => "ranking",
             Self::Metrics => "numbers",
             Self::Parts => "parts",
@@ -628,6 +634,12 @@ fn split(text: &str) -> Option<(usize, usize)> {
             '：' | '—' | '–' | '｜' | '|' => true,
             ':' => after.starts_with(' ') || after.is_empty() || after.chars().next().is_some_and(is_wide),
             '-' => before == Some(' ') && after.starts_with(' '),
+            // A question, and its answer right behind it.
+            '？' | '?' if !after.trim().is_empty() && !after.starts_with(['」', '”', '"', '）', ')', '』', '？', '?', '！', '!']) => {
+                let end = i + c.len_utf8();
+                let next = end + after.len() - after.trim_start().len();
+                return (length(&text[..end]) <= 22.).then_some((end, next));
+            }
             _ => false,
         };
         if cuts {
@@ -693,6 +705,7 @@ pub fn read(title: &str, body: &Body, writing: Option<usize>) -> Talk {
     if seen().filter(|(_, p)| p.level == top).count() == 1 && seen().count() > 2 && seen().next().is_some_and(|(_, p)| p.level == top) {
         top += 1;
     }
+    let lead = seen().next().filter(|(_, p)| p.level < top).map(|(i, _)| i);
     let mut points: Vec<Point> = vec![];
     for (i, p) in seen().filter(|(_, p)| p.level >= top) {
         if p.level > top
@@ -704,6 +717,7 @@ pub fn read(title: &str, body: &Body, writing: Option<usize>) -> Talk {
         points.push(Point { all: trimmed(&p.text, 0..p.text.len()), para: i, ..Point::default() });
     }
     // A → B → C
+    let mut goes = false;
     if let [one] = points.as_slice() {
         let text = &paras[one.para];
         let cuts: Vec<(usize, &str)> = text.match_indices(['→', '➜', '⇒']).chain(text.match_indices("->")).collect();
@@ -718,13 +732,17 @@ pub fn read(title: &str, body: &Body, writing: Option<usize>) -> Talk {
                 from = at + s.len();
             }
             if made.len() > 1 {
-                points = made;
+                (goes, points) = (true, made);
             }
+        } else if let Some(made) = counted_in_one(text, one.para) {
+            points = made;
         }
     }
     let text_of = |p: &Point| &paras[p.para][p.all.clone()];
     let hard: Vec<Option<(usize, usize)>> = points.iter().map(|p| split(text_of(p))).collect();
-    let soft: Vec<Option<(usize, usize)>> = points.iter().zip(&hard).map(|(p, h)| h.or_else(|| soft(text_of(p)))).collect();
+    // What stands alone is one sentence.
+    let soft: Vec<Option<(usize, usize)>> =
+        points.iter().zip(&hard).map(|(p, h)| h.or_else(|| soft(text_of(p)).filter(|_| points.len() > 1))).collect();
     // A comma only parts them if it does so in all of them.
     let cuts = if soft.iter().all(Option::is_some) { soft } else { hard };
     let whens: Vec<Option<(usize, When)>> = points.iter().map(|p| when(text_of(p), 0).filter(|w| w.0 > 0)).collect();
@@ -752,44 +770,113 @@ pub fn read(title: &str, body: &Body, writing: Option<usize>) -> Talk {
         let moved = |n: &Num| Num { digits: own(n.digits.clone()), unit: own(n.unit.clone()), ..n.clone() };
         p.pair = pair(text, &all).map(|(a, b)| (moved(&a), moved(&b)));
         // The number it is about: one that counts something, and rather the last one of two that go from one to the other.
-        p.num = p.pair.as_ref().map(|p| p.1.clone()).or_else(|| all.iter().find(|n| !n.of.is_empty()).or(all.first()).map(moved));
+        p.num = p.pair.as_ref().map(|p| p.1.clone()).or_else(|| meant(text, &all).map(moved));
     }
     let counted = points.len() > 1 && points.iter().all(|p| matches!(body.set_of(&body.paras[p.para]).dot, Some(Dot::Count(..))));
     let lower = |i: usize| points.get(i).map_or_else(String::new, |p| text_of(p).to_lowercase());
     let said =
         points.len() > 1 && FIRST.iter().any(|f| lower(0).starts_with(f)) && LAST.iter().any(|f| (1..points.len()).any(|i| lower(i).starts_with(f)));
-    let same = points.len() > 1 && points.iter().all(|p| p.para == points[0].para);
-    let ordered = counted || said || same || points.len() > 2 && goes_on(title);
+    let ordered = counted || said || goes || points.len() > 2 && goes_on(title);
     let strong = strong(title, &paras, &points);
-    Talk { ordered, paras, points, strong, title: title.trim().to_owned() }
+    Talk { lead, ordered, paras, points, strong, title: title.trim().to_owned() }
+}
+
+/// From an empty lot to the first harvest, 從想法到上市: a way, if it speaks of no numbers.
+fn from_to(title: &str) -> bool {
+    numbers(title).is_empty()
+        && (title.starts_with("from ") && title.contains(" to ")
+            || title.starts_with(['從', '从']) && title.contains('到') && title.chars().count() > 4)
 }
 
 /// Whether a title promises something that is done one step after the other.
 fn goes_on(title: &str) -> bool {
     let low = title.to_lowercase();
     let words: Vec<&str> = low.split(|c: char| !c.is_alphanumeric()).collect();
-    any(
-        title,
-        &[
-            "流程",
-            "步驟",
-            "步骤",
-            "做法",
-            "怎麼做",
-            "怎么做",
-            "怎麼用",
-            "怎么用",
-            "怎麼運作",
-            "怎么运作",
-            "如何進行",
-            "如何进行",
-            "三步",
-            "四步",
-            "五步",
-        ],
-    ) || words.iter().any(|w| matches!(*w, "steps" | "process" | "workflow"))
+    let two = title.trim_end_matches(['？', '?']);
+    let ends = ["怎麼", "怎么"].iter().any(|w| two.rfind(w).is_some_and(|i| two[i + w.len()..].chars().count() <= 2));
+    ends || from_to(&low)
+        || any(
+            title,
+            &[
+                "流程",
+                "步驟",
+                "步骤",
+                "做法",
+                "怎麼做",
+                "怎么做",
+                "怎麼用",
+                "怎么用",
+                "怎麼運作",
+                "怎么运作",
+                "如何進行",
+                "如何进行",
+                "三步",
+                "四步",
+                "五步",
+            ],
+        )
+        || words.iter().any(|w| matches!(*w, "steps" | "process" | "workflow"))
         || words[0] == "how"
             && words[1..].iter().any(|w| matches!(*w, "to" | "works" | "work" | "moves" | "goes" | "happens" | "made" | "make" | "get" | "begin"))
+}
+
+/// 沖馬桶 27%，洗澡 21%，其他 52%: as many points as there are numbers of one kind.
+fn counted_in_one(text: &str, para: usize) -> Option<Vec<Point>> {
+    let mut made = vec![];
+    let mut from = 0;
+    let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
+    let cuts = text.char_indices().filter(|(i, c)| match c {
+        '，' | '、' | '；' | ';' => true,
+        ',' => !(digit(text[..*i].chars().next_back()) && digit(text[i + 1..].chars().next())),
+        _ => false,
+    });
+    for (at, len) in cuts.map(|(i, c)| (i, c.len_utf8())).chain([(text.len(), 0)]) {
+        let all = trimmed(text, from..at);
+        if !all.is_empty() {
+            made.push(Point { all, para, ..Point::default() });
+        }
+        from = at + len;
+    }
+    let of = |p: &Point| match numbers(&text[p.all.clone()]).as_slice() {
+        [n] if !n.of.is_empty() && length(&text[p.all.clone()]) <= 14. => Some(n.of.clone()),
+        _ => None,
+    };
+    let first = of(made.first()?)?;
+    (made.len() > 2 && made.iter().all(|p| of(p).as_ref() == Some(&first))).then_some(made)
+}
+
+/// The number a point is about: rather what there is than how long it took or what was hoped for, and else the first that counts something.
+fn meant<'a>(text: &str, all: &'a [Num]) -> Option<&'a Num> {
+    const TIMES: [&str; 18] = [
+        "天",
+        "週",
+        "周",
+        "年",
+        "個月",
+        "个月",
+        "小時",
+        "小时",
+        "分鐘",
+        "分钟",
+        "秒",
+        "工作天",
+        "days",
+        "weeks",
+        "months",
+        "years",
+        "hours",
+        "minutes",
+    ];
+    const HOPES: [&str; 9] = ["目標", "目标", "目標是", "目标是", "超過", "超过", "target", "over", "goal of"];
+    let worth = |n: &Num| {
+        let before = text[..n.digits.start].trim_end().to_lowercase();
+        let is_time = TIMES.contains(&n.of.as_str()) && all.len() > 1;
+        4 * i32::from(!n.of.is_empty()) + i32::from(before.ends_with(['有', '達', '达', '佔', '占', '共', '剩', '賺', '赚']))
+            - 2 * i32::from(is_time)
+            - i32::from(HOPES.iter().any(|w| before.ends_with(w)))
+    };
+    // Of those that are worth the same the first one counts.
+    all.iter().rev().max_by_key(|n| worth(n))
 }
 
 /// The one point the title speaks of.
@@ -801,6 +888,25 @@ fn strong(title: &str, paras: &[String], points: &[Point]) -> Option<usize> {
     let mut all = points.iter().enumerate().filter(|(_, p)| named(p));
     let one = all.next()?;
     all.next().is_none().then_some(one.0)
+}
+
+/// 陳冠宇: two to four letters that begin with a family's name.
+fn is_name(s: &str) -> bool {
+    const FAMILIES: &str = "王李張张劉刘陳陈楊杨黃黄趙赵吳吴周徐孫孙馬马朱胡郭何高林鄭郑謝谢羅罗梁宋唐許许韓韩馮冯鄧邓曹彭曾蕭萧田董潘袁蔡蔣蒋余于杜葉叶程魏蘇苏呂吕丁任盧卢姚沈鍾钟姜崔譚谭陸陆范汪廖石金韋韦賈贾夏付方鄒邹熊白孟秦邱侯江尹薛閻阎段雷龍龙史陶賀贺毛郝顧顾龔龚邵萬万覃武錢钱戴嚴严莫孔向湯汤洪游簡简施翁柯古詹卓溫温賴赖";
+    let n = s.chars().count();
+    (2..=4).contains(&n) && s.chars().all(is_wide) && s.chars().next().is_some_and(|c| FAMILIES.contains(c))
+}
+
+/// 王主任, 李經理, Dr. Lee: somebody who is called by what they do.
+pub fn is_somebody(head: &str) -> bool {
+    const HAN: [&str; 26] = [
+        "主任", "經理", "经理", "老師", "老师", "醫師", "医师", "醫生", "医生", "先生", "小姐", "女士", "組長", "组长", "課長", "课长", "店長",
+        "店长", "教授", "博士", "律師", "律师", "總監", "总监", "同學", "同学",
+    ];
+    const LATIN: [&str; 5] = ["mr. ", "ms. ", "mrs. ", "dr. ", "prof. "];
+    let head = head.trim();
+    let n = head.chars().count();
+    (3..=5).contains(&n) && HAN.iter().any(|w| head.ends_with(w)) || LATIN.iter().any(|w| head.to_lowercase().starts_with(w))
 }
 
 fn any(s: &str, words: &[&str]) -> bool {
@@ -825,6 +931,7 @@ impl Talk {
         match kind {
             Kind::Cards | Kind::Timeline | Kind::Parts => (2..=8).contains(&n),
             Kind::Steps => (2..=6).contains(&n),
+            Kind::Trend => (3..=12).contains(&n) && self.points.iter().all(|p| p.num.is_some()),
             Kind::Metrics => (2..=5).contains(&n),
             Kind::Ranking | Kind::People => (2..=10).contains(&n),
             Kind::Versus => n == 2,
@@ -881,11 +988,19 @@ impl Talk {
         let people = any(
             &self.title,
             &["團隊", "团队", "成員", "成员", "講師", "讲师", "講者", "講者", "team", "speakers", "founders", "創辦人", "创办人", "主管"],
-        ) && all(&|q| q.rest.is_some() && length(&self.paras[q.para][q.head.clone()]) <= 9.);
+        ) && all(&|q| q.rest.is_some() && length(&self.paras[q.para][q.head.clone()]) <= 9.)
+            || n > 1
+                && any(&self.title, &["分工", "組員", "组员", "名單", "名单", "負責", "负责", "誰", "谁"])
+                && all(&|q| q.rest.is_some() && is_name(self.paras[q.para][q.head.clone()].trim()))
+            || n > 1 && all(&|q| q.rest.is_some() && is_somebody(&self.paras[q.para][q.head.clone()]));
         let against = n == 2
             && (all(&|p| !p.subs.is_empty())
                 || any(self.head(0), &["以前", "過去", "过去", "現在", "现在", "before", "原本", "舊", "旧", "優點", "优点", "pros", "do"])
                     && self.rest(0).len() + self.rest(1).len() > 0);
+        // One number at one time after the other.
+        if times.is_some() && same_unit && (3..=12).contains(&n) && all(&alone) && few_subs {
+            made.push(Kind::Trend);
+        }
         if times.is_some() && n <= 7 {
             made.push(Kind::Timeline);
         }
@@ -906,7 +1021,7 @@ impl Talk {
             && (3..=8).contains(&n)
             && few_subs
             && short
-            && num(&p[0]).is_some_and(|n| !n.of.is_empty())
+            && (all(&alone) || num(&p[0]).is_some_and(|n| !n.of.is_empty()))
             && all(&|q| q.pair.is_none())
         {
             made.push(Kind::Ranking);
@@ -1013,6 +1128,8 @@ mod tests {
     #[test]
     fn a_page_is_drawn_as_what_it_says() {
         assert_eq!(first("接下來 18 個月", "2027 Q1：推出多店管理\n2027 Q3：付費店家達到 5,000 家\n2028 Q1：進入馬來西亞"), Kind::Timeline);
+        assert_eq!(first("剩食重量", "第 1 週 86 公斤\n第 2 週 71 公斤\n第 3 週 52 公斤"), Kind::Trend);
+        assert_eq!(first("分工", "陳冠宇：後端\n黃品妤：畫面"), Kind::People);
         assert_eq!(first("市場有 62 萬家小店", "餐飲：21 萬家\n零售：18 萬家\n美容美髮：9 萬家"), Kind::Ranking);
         assert_eq!(first("資金用途", "產品研發：45%\n業務和通路：35%\n客服：20%"), Kind::Parts);
         assert_eq!(

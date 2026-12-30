@@ -96,7 +96,7 @@ pub struct Hand<'a> {
 impl<'a> Hand<'a> {
     pub fn new(paper: &'a Paper<'a>, source: &'a Body) -> Self {
         let ground = paper.palette.get(Slot::Ground);
-        let lead = (0..6).find(|n| paper.palette.get(Slot::Accent(*n)).against(ground) > 2.).unwrap_or(0);
+        let lead = (0..6).find(|n| paper.palette.get(Slot::Accent(*n)).against(ground) > 1.5).unwrap_or(0);
         Self { lead, made: vec![], paper, source, u: (paper.size.0 / 960.).min(paper.size.1 / 540.).max(0.05) }
     }
 
@@ -151,6 +151,16 @@ impl<'a> Hand<'a> {
         let steps = [1., 0.92, 0.84, 0.76].map(|v| if v < 1. { self.accent(n).with(Mod::LumMod, v) } else { self.accent(n) });
         let found = steps.iter().find(|c| light.against(c.ink(&self.paper.palette)) > 3.);
         found.unwrap_or(&steps[0]).clone()
+    }
+
+    /// A colour of the theme for words and thin lines on the ground: darker or lighter if it could not be read there.
+    pub fn word(&self, n: usize) -> Colour {
+        let p = &self.paper.palette;
+        let ground = p.get(Slot::Ground);
+        let c = self.accent(n);
+        let other = |v: f32| if self.is_dark() { c.clone().with(Mod::LumMod, v).with(Mod::LumOff, 1. - v) } else { c.clone().with(Mod::LumMod, v) };
+        let steps = [0.9, 0.8, 0.7, 0.6, 0.5, 0.4].map(other);
+        if ground.against(c.ink(p)) > 3. { c } else { steps.iter().find(|c| ground.against(c.ink(p)) > 3.).unwrap_or(&steps[5]).clone() }
     }
 
     /// The leading colour, a little deeper to one side.

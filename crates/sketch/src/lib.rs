@@ -4,6 +4,7 @@
 //! number that is drawn is reckoned from what is written. In a file there are only ordinary shapes. Their names say which words they show, so the
 //! source can be put together again from them.
 
+mod cover;
 mod forms;
 mod hand;
 pub mod icons;
@@ -13,6 +14,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
+pub use cover::{ALL as COVERS, Cover, cover};
 pub use hand::{Hand, Paper, Ruler, Says, Style};
 use iceoff_slides::{Body, Dot, Marks, Page, Para, Portion, Set, Source, Spot, Thing};
 pub use sense::{Kind, Talk};
@@ -22,9 +24,27 @@ pub fn draw(kind: Kind, talk: &Talk, source: &Body, paper: &Paper) -> Vec<Thing>
     if talk.points.is_empty() {
         return vec![];
     }
+    let Some(lead) = talk.lead else {
+        let mut h = Hand::new(paper, source);
+        forms::draw(kind, talk, &mut h);
+        return h.made;
+    };
+    // What stands over all of them comes first, and the drawing has the room below it.
     let mut h = Hand::new(paper, source);
+    let [x, y, w, all] = paper.area;
+    let says = Says { para: lead, range: 0..source.paras.get(lead).map_or(0, |p| p.text.len()) };
+    let size =
+        h.fit(&[28., 26., 24., 22., 20., 18., 16.], &|s| h.high(&says, &Style { lines: 1.25, ..Style::new(s, Hand::ink()) }.bold(), w) <= s * 3.4);
+    let style = Style { lines: 1.25, ..Style::new(size, Hand::ink()) }.bold();
+    let high = h.high(&says, &style, w).min(all * 0.4);
+    h.says('q', &says, &style, [x, y, w, high]);
+    let mut made = std::mem::take(&mut h.made);
+    let down = high + 22. * h.u;
+    let below = Paper { area: [x, y + down, w, all - down], base: paper.base.clone(), palette: paper.palette, ruler: paper.ruler, size: paper.size };
+    let mut h = Hand::new(&below, source);
     forms::draw(kind, talk, &mut h);
-    h.made
+    made.append(&mut h.made);
+    made
 }
 
 /// By which a drawn thing is known in a file: how the page was drawn, whether somebody chose that, which piece it is, and where it was put.
@@ -49,9 +69,16 @@ impl<'a> Name<'a> {
         let how = f.next()?;
         let (piece, sum) = (f.next()?, f.next()?);
         let own = how.trim_end_matches('!');
-        Kind::of(own)?;
+        if Kind::of(own).is_none() && Cover::of(own).is_none() {
+            return None;
+        }
         Some(Self { chosen: own.len() < how.len(), how: own, piece, sum })
     }
+}
+
+/// The way in which something was drawn, as its name says it.
+fn how(t: &Thing) -> Option<&str> {
+    Name::read(&t.name).map(|n| n.how)
 }
 
 pub fn is_drawn(t: &Thing) -> bool {
@@ -69,7 +96,10 @@ fn parted(talk: &Talk, body: &Body) -> Option<Body> {
         let cut = body.cut(&(Spot::new(q.para, q.all.start)..Spot::new(q.para, q.all.end))).into_iter().next().unwrap_or_default();
         Arc::new(Para {
             level: old.level,
-            set: Set { dot: Some(Dot::Count(iceoff_slides::Count::Arabic(Marks::Stop), 1)), ..old.set.clone() },
+            set: Set {
+                dot: if talk.ordered { Some(Dot::Count(iceoff_slides::Count::Arabic(Marks::Stop), 1)) } else { old.set.dot.clone() },
+                ..old.set.clone()
+            },
             ..cut
         })
     };
@@ -94,6 +124,26 @@ pub fn redraw(page: &mut Page, title: &str, paper: &Paper, kind: Option<Kind>, w
     let kind = kind.filter(|k| talk.has_room(*k)).or_else(|| kinds.first().copied()).unwrap_or(Kind::List);
     source.how = kind.code().into();
     let mut made = draw(kind, &talk, &source.body, paper);
+    made.iter_mut().for_each(|t| glued(t, &source.body));
+    lay(page, made, &source.how, source.chosen, false);
+    page.source = Some(Arc::new(source));
+}
+
+/// What stood between two pieces of a point is said by the letter of the second one, unless it is a colon.
+fn glued(t: &mut Thing, body: &Body) {
+    let Some(part) = t.part.as_ref().filter(|_| t.name.ends_with('b')) else { return };
+    let before = body.paras.get(part.para).and_then(|p| p.text.get(..part.range.start)).unwrap_or("");
+    let letter = match before.chars().next_back() {
+        Some(' ') if !before.trim_end().ends_with([':', '：', ',', '，', '-', '–', '—', '|', '｜']) => 'S',
+        Some('，') => 'M',
+        Some('：' | ' ' | ':' | '—' | '–' | '｜' | '|') | None => return,
+        Some(_) => 'N',
+    };
+    t.name = format!("{}{letter}", t.name.trim_end_matches('b')).into();
+}
+
+/// Puts what was drawn where it was before, or else over what fills the page. `under` everything on first pages.
+fn lay(page: &mut Page, mut made: Vec<Thing>, how: &str, chosen: bool, under: bool) {
     // Whoever is known by the same piece keeps its number, so that what comes and goes with a press still does.
     let mut known: HashMap<String, Vec<u32>> = HashMap::new();
     let at = page.things.iter().position(|t| is_drawn(t));
@@ -112,14 +162,16 @@ pub fn redraw(page: &mut Page, title: &str, paper: &Paper, kind: Option<Kind>, w
                 next - 1
             }
         };
-        t.name = format!("iceoff:{}{}:{}:{}", source.how, if source.chosen { "!" } else { "" }, t.name, sum(t)).into();
+        t.name = format!("iceoff:{how}{}:{}:{}", if chosen { "!" } else { "" }, t.name, sum(t)).into();
     }
     let at = at.unwrap_or_else(|| {
+        if under {
+            return 0;
+        }
         // Over what fills the page, and under what somebody has put on it.
         page.things.iter().rposition(|t| t.holder.is_some_and(|h| h.role.is_title())).map_or(0, |i| i + 1)
     });
     page.things.splice(at.min(page.things.len())..at.min(page.things.len()), made.into_iter().map(Arc::new));
-    page.source = Some(Arc::new(source));
 }
 
 /// Finds out what a page of a file was drawn from. If something was moved by hand, it is nothing but shapes from now on.
@@ -130,26 +182,40 @@ pub fn recall(page: &mut Page, like: &Body) {
     if named.iter().any(|(i, n)| n.how != how || n.sum != sum(&page.things[*i])) {
         return;
     }
-    let mut pieces: Vec<(usize, char, usize, String)> = vec![];
+    if Cover::of(&how).is_some() {
+        page.source = Some(Arc::new(Source { body: Body::default(), chosen, how: how.into() }));
+        return;
+    }
+    let mut pieces: Vec<(usize, char, usize, String, Option<&str>)> = vec![];
     for (i, n) in &named {
         let digits: String = n.piece.chars().take_while(char::is_ascii_digit).collect();
         let (Ok(para), mut kind) = (digits.parse::<usize>(), n.piece[digits.len()..].chars()) else { continue };
-        let (Some(k @ ('a' | 'b' | 's')), None) = (kind.next(), kind.next()) else { continue };
+        let (Some(k @ ('a' | 'b' | 's' | 'q' | 'S' | 'M' | 'N')), None) = (kind.next(), kind.next()) else { continue };
         let Some(b) = page.things[*i].body() else { continue };
-        pieces.push((para, k, *i, b.text().replace('\n', " ")));
+        // Shapes without a word have a body in a file too.
+        if b.is_empty() {
+            continue;
+        }
+        let glue = match k {
+            'S' => Some(" "),
+            'M' => Some("，"),
+            'N' => Some(""),
+            _ => None,
+        };
+        pieces.push((para, if glue.is_some() { 'b' } else { k }, *i, b.text().replace('\n', " "), glue));
     }
     pieces.sort_by_key(|p| (p.0, p.1));
     if pieces.is_empty() {
         return;
     }
+    let under = u8::from(pieces.iter().any(|p| p.1 == 'q'));
     let mut paras: Vec<Para> = vec![];
     let mut parts: Vec<(usize, usize, Range<usize>)> = vec![];
     let mut last = None;
-    for (para, k, i, text) in pieces {
+    for (para, k, i, text, glue) in pieces {
         if last == Some(para) && k == 'b' {
             if let Some(p) = paras.last_mut() {
-                let glue = if p.text.chars().chain(text.chars()).any(sense::is_wide) { "：" } else { ": " };
-                let glue = if how == "quote" { "" } else { glue };
+                let glue = glue.unwrap_or(if p.text.chars().chain(text.chars()).any(sense::is_wide) { "：" } else { ": " });
                 let from = p.text.len() + glue.len();
                 p.push(&format!("{glue}{text}"), Arc::default(), iceoff_slides::Kind::Plain);
                 parts.push((i, paras.len() - 1, from..from + text.len()));
@@ -159,12 +225,13 @@ pub fn recall(page: &mut Page, like: &Body) {
         // The marks around what somebody said are drawn, and not written.
         let quoted = how == "quote" && k == 'a';
         let (text, all) = if quoted {
-            (format!("「{text}」"), 3..3 + text.len())
+            let (from, to) = if text.chars().any(sense::is_wide) { ("「", "」") } else { ("\"", "\"") };
+            (format!("{from}{text}{to}"), from.len()..from.len() + text.len())
         } else {
             let all = 0..text.len();
             (text, all)
         };
-        paras.push(Para { level: u8::from(k == 's'), ..Para::plain(&text) });
+        paras.push(Para { level: if k == 'q' { 0 } else { under + u8::from(k == 's') }, ..Para::plain(&text) });
         parts.push((i, paras.len() - 1, all));
         last = Some(para);
     }
@@ -190,7 +257,7 @@ pub fn set_free(page: &mut Page) {
 
 #[cfg(test)]
 mod tests {
-    use iceoff_slides::{Palette, Room};
+    use iceoff_slides::{Holder, Palette, Place, Role, Room, Shape, What};
 
     use super::*;
 
@@ -289,6 +356,96 @@ mod tests {
             p.source = None;
             recall(&mut p, &Body::default());
             assert!(p.source.is_none());
+        }
+    }
+
+    /// A first page with a title and what is said under it.
+    fn first(title: &str) -> (Page, Vec<Thing>) {
+        let place = |id: u32, role: Role, at: Place, text: &str| {
+            let mut t = Thing::new(
+                id,
+                at,
+                What::Shape(Shape { body: Some(Body::new(vec![Para::plain(text)], Room::default(), Arc::default())), ..Shape::default() }),
+            );
+            (t.holder, t.follows) = (Some(Holder { nth: 0, role }), true);
+            t
+        };
+        let places =
+            [place(2, Role::MainTitle, Place::new(80., 150., 800., 130.), ""), place(3, Role::Subtitle, Place::new(80., 296., 800., 80.), "")];
+        let mut own = places.clone();
+        for (t, text) in own.iter_mut().zip([title, "2027"]) {
+            t.body_mut().unwrap().paras = vec![Para::plain(text).into()];
+        }
+        (Page { id: 256, things: own.into_iter().map(Arc::new).collect(), ..Page::default() }, places.to_vec())
+    }
+
+    #[test]
+    fn a_first_page_is_drawn_and_drawn_otherwise() {
+        let (mut page, places) = first("咖啡店第一年");
+        let was = page.clone();
+        let base = Arc::default();
+        let paper = Paper { area: [60., 124., 840., 356.], base, palette: Palette::default(), ruler: &Plain, size: (960., 540.) };
+        let icons = icons::choose(&[("咖啡", ""), ("提醒", "")]).into_iter().flatten().collect::<Vec<_>>();
+        for way in [Cover::Tiles, Cover::Field, Cover::Band, Cover::Tiles] {
+            cover(&mut page, way, false, &paper, &icons, &places);
+            assert_eq!(page.source.as_ref().unwrap().how, way.code().into());
+            assert!(page.things.len() > 6 && page.things.iter().filter(|t| t.holder.is_some()).all(|t| !t.follows));
+            let mut ids: Vec<u32> = page.things.iter().map(|t| t.id).collect();
+            ids.sort_unstable();
+            ids.dedup();
+            assert_eq!(ids.len(), page.things.len());
+            // It is known again from the file.
+            let mut again = Page { source: None, ..page.clone() };
+            recall(&mut again, &Body::default());
+            assert_eq!(again.source.as_ref().map(|s| s.how.clone()), Some(way.code().into()));
+        }
+        cover(&mut page, Cover::Plain, true, &paper, &icons, &places);
+        assert_eq!(page.things, was.things);
+        // What somebody has moved stays there.
+        Arc::make_mut(&mut page.things[0]).at.x = 11.;
+        Arc::make_mut(&mut page.things[0]).follows = false;
+        cover(&mut page, Cover::Field, true, &paper, &icons, &places);
+        assert!(page.things.iter().any(|t| t.at.x == 11. && t.holder.is_some()));
+    }
+
+    #[test]
+    fn what_was_written_is_found_again() {
+        let paper = |base| Paper { area: [60., 124., 840., 356.], base, palette: Palette::default(), ruler: &Plain, size: (960., 540.) };
+        for text in [
+            "先問為什麼\n寫下來再開會\n小的先上線",
+            "蒸發：太陽把水曬熱\n凝結：變成小水滴",
+            "9:00 報到，領筆電\n9:30 認識團隊\n11:00 資安說明",
+            "北區 5,200 萬\n中區 2,900 萬\n海外 1,200 萬",
+            "第 1 週 86 公斤\n第 2 週 71 公斤\n第 3 週 52 公斤",
+            "拍照，拍下當天的日結單\n比對，自動跟銀行核對",
+            "Cloud\n\tPay for what we use\n\tUpdated for us\nOur own\n\tOne large bill",
+            "要不要開據點\n\t好處：當天到\n\t壞處：每年多 480 萬元",
+            "薪水什麼時候發？每月 5 日\n可以在家上班嗎？每週兩天",
+            "\"I know my street now.\" Maria",
+            "「終於可以準時關店了。」老闆",
+            "Repeat customers 64%\nRevenue: $1.2M\nBread sold 410,000",
+        ] {
+            let paras = text.lines().map(|l| Para { level: u8::from(l.starts_with('\t')), ..Para::plain(l.trim_start()) }.into()).collect::<Vec<_>>();
+            let body = Body::new(vec![], Room::default(), Arc::default());
+            let source = Source { body: Body { paras, ..body.clone() }, chosen: false, how: "".into() };
+            let talk = sense::read("", &source.body, None);
+            for kind in talk.kinds() {
+                let mut page = Page { source: Some(Arc::new(source.clone())), ..Page::default() };
+                redraw(&mut page, "", &paper(Arc::default()), Some(kind), None);
+                page.source = None;
+                for t in &mut page.things {
+                    let t = Arc::make_mut(t);
+                    t.part = None;
+                    // As a file has it, where every shape could be written in.
+                    if let What::Shape(s) = &mut t.what {
+                        s.body.get_or_insert_with(|| Body::new(vec![Para::default()], Room::default(), Arc::default()));
+                    }
+                }
+                recall(&mut page, &body);
+                let found = page.source.as_ref().map(|s| s.body.paras.iter().map(|p| (p.level, p.text.clone())).collect::<Vec<_>>());
+                let was = source.body.paras.iter().map(|p| (p.level, p.text.clone())).collect::<Vec<_>>();
+                assert_eq!(found, Some(was), "{kind:?}");
+            }
         }
     }
 }

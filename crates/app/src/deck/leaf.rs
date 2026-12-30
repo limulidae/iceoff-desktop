@@ -15,7 +15,7 @@ use crate::look::Light;
 pub fn brush<'a>(easel: &'a Easel, deck: &Deck, page: &Arc<Page>, nth: usize, dense: f32) -> Brush<'a> {
     let layout = deck.layout(page);
     let ground = text::Page {
-        fine: &*layout.theme.name == "iceoff",
+        fine: layout.theme.name.starts_with("iceoff"),
         number: (deck.first as usize + nth).to_string(),
         palette: deck.palette(page),
         theme: layout.theme.clone(),

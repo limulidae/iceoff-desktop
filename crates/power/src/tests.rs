@@ -401,6 +401,22 @@ fn page(deck: &Deck, id: u32, layout: usize, says: &[&str]) -> Arc<Page> {
 }
 
 #[test]
+fn it_is_dressed_otherwise_and_read_again() {
+    let (power, mut deck) = new_one();
+    deck.pages.push(page(&deck, 256, 0, &["第一季", "營收"]));
+    let (_, mut deck) = Power::open(power.save(&deck).unwrap()).unwrap();
+    for look in &crate::LOOKS {
+        let layouts = crate::dressed(&deck, look).unwrap();
+        assert_eq!(layouts.iter().map(|l| &l.part).collect::<Vec<_>>(), deck.layouts.iter().map(|l| &l.part).collect::<Vec<_>>());
+        deck.layouts = layouts;
+        let (_, again) = Power::open(power.save(&deck).unwrap()).unwrap();
+        assert_eq!(again.layouts, deck.layouts, "{}", look.name);
+        assert_eq!(crate::look(&again).unwrap().name, look.name);
+        assert_eq!(again.palette(&again.pages[0]).get(iceoff_slides::Slot::Ground).light() < 0.3, look.is_dark);
+    }
+}
+
+#[test]
 fn a_new_one_is_written_and_read_again() {
     let (power, mut deck) = new_one();
     assert_eq!((deck.pages.len(), deck.layouts.len(), deck.size), (0, 3, crate::SIZE));

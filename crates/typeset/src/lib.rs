@@ -383,12 +383,12 @@ fn balanced(m: &Measured, stops: &[usize], text: &str, needed: &[Range<usize>], 
             _ if rules.fine && "和與跟或及並但而".contains(next) => 0.04,
             _ if rules.fine && last == '的' => 0.08,
             _ if words.binary_search(&m.letters[i].at).is_err() => 0.5,
-            _ if "的之和與跟或在是把被對從向給為不很最更太".contains(last) || "的了嗎呢吧啊著過們裡上下中".contains(next) => {
+            _ if "的之和與跟或在是把被對從向給為不很最更太每各第這那幾".contains(last) || "的了嗎呢吧啊著過們裡上下中".contains(next) => {
                 0.3
             }
             Kind::Close => 0.02,
             _ if last.is_ascii_digit() && !next.is_ascii() => 0.4,
-            _ if last.is_ascii_digit() && text[m.letters[i].at..].chars().take_while(|c| c.is_alphabetic()).count() < 5 => 0.3,
+            _ if last.is_ascii_digit() && text[m.letters[i].at..].chars().take_while(|c| c.is_alphabetic()).count() < 8 => 0.3,
             _ if rules.fine && words.binary_search(&m.letters[i].at).is_ok_and(|k| alone(k) || k > 0 && alone(k - 1)) => 0.16,
             _ if m.letters[i - 1].kind == Kind::Space => 0.05,
             _ => 0.08,

@@ -11,20 +11,66 @@ const TYPES: &str = "http://schemas.openxmlformats.org/package/2006/content-type
 const PACKAGE: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 const KIND: &str = "application/vnd.openxmlformats-officedocument.presentationml";
 
-/// Dark and light, the second ones of each, six others, and links.
-const COLOURS: [(&str, &str); 12] = [
-    ("dk1", "1A2027"),
-    ("lt1", "FFFFFF"),
-    ("dk2", "123B5D"),
-    ("lt2", "EEF3F8"),
-    ("accent1", "0B6BCB"),
-    ("accent2", "12A594"),
-    ("accent3", "E5862D"),
-    ("accent4", "7A5AF8"),
-    ("accent5", "D6409F"),
-    ("accent6", "6B7885"),
-    ("hlink", "0B6BCB"),
-    ("folHlink", "7A5AF8"),
+/// How a presentation of iceoff's own is dressed. Its name stands in the file, so it is known again.
+pub struct Look {
+    pub name: &'static str,
+    /// Light letters on a dark ground.
+    pub is_dark: bool,
+    /// Dark and light, the second ones of each, and six others.
+    colours: [&'static str; 10],
+}
+
+pub static LOOKS: [Look; 10] = [
+    Look {
+        name: "iceoff",
+        is_dark: false,
+        colours: ["1A2027", "FFFFFF", "123B5D", "EEF3F8", "0B6BCB", "12A594", "E5862D", "7A5AF8", "D6409F", "6B7885"],
+    },
+    Look {
+        name: "iceoff pine",
+        is_dark: false,
+        colours: ["1B2420", "FFFFFF", "14463A", "EEF5F1", "1E7A5A", "D99A1C", "2F6FB0", "C2553B", "7C5CB8", "66756E"],
+    },
+    Look {
+        name: "iceoff sea",
+        is_dark: false,
+        colours: ["142426", "FFFFFF", "0E4A4F", "EAF5F5", "0E7C86", "F08A4B", "3F6FC4", "B5487A", "8BA63A", "637679"],
+    },
+    Look {
+        name: "iceoff wisteria",
+        is_dark: false,
+        colours: ["1E1B33", "FFFFFF", "322A7A", "F1F0FC", "5B4FD6", "12A594", "EE7B4D", "C44BB0", "3D8BD9", "6C6A83"],
+    },
+    Look {
+        name: "iceoff berry",
+        is_dark: false,
+        colours: ["2A1722", "FFFFFF", "5C1A3C", "FBEFF4", "B72E6B", "2F7F86", "E08A2C", "6A5BD0", "4F8F4A", "7C6A74"],
+    },
+    Look {
+        name: "iceoff clay",
+        is_dark: false,
+        colours: ["2A211C", "FBF7F1", "5A2E1F", "F3EAE0", "C2502E", "2C7475", "D9982A", "6B5B95", "7F8F4E", "7D6F66"],
+    },
+    Look {
+        name: "iceoff sun",
+        is_dark: false,
+        colours: ["2A2410", "FFFDF6", "5B4700", "FBF3DA", "F2B705", "2D6A6A", "D9542B", "4B6CB7", "8C5A9E", "7A7058"],
+    },
+    Look {
+        name: "iceoff ink",
+        is_dark: false,
+        colours: ["16181B", "FFFFFF", "2B2F36", "F2F3F4", "22262B", "E4572E", "8A939C", "3C6E9F", "C9A227", "6E757C"],
+    },
+    Look {
+        name: "iceoff night",
+        is_dark: true,
+        colours: ["101B2D", "F4F7FB", "1C2C45", "B9C7DA", "5AA9FF", "3ED6B5", "FFB454", "B79CFF", "FF7E9D", "93A4BA"],
+    },
+    Look {
+        name: "iceoff coal",
+        is_dark: true,
+        colours: ["17171A", "F6F4F1", "29292E", "C9C5BF", "FF7A45", "4FC3D9", "F5C84C", "B79CFF", "7BD88F", "A19D97"],
+    },
 ];
 
 fn ties(all: &[(&str, &str)]) -> String {
@@ -32,14 +78,18 @@ fn ties(all: &[(&str, &str)]) -> String {
     format!("{HEAD}<Relationships xmlns=\"{PACKAGE}\">{}</Relationships>", all.iter().enumerate().map(one).collect::<String>())
 }
 
-fn theme(han: &str) -> String {
-    let colours: String = COLOURS.iter().map(|(n, c)| format!("<a:{n}><a:srgbClr val=\"{c}\"/></a:{n}>")).collect();
+fn theme(look: &Look, han: &str) -> String {
+    let c = &look.colours;
+    let names = ["dk1", "lt1", "dk2", "lt2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "hlink", "folHlink"];
+    let own = look.name;
+    // Links are of the leading colour.
+    let colours: String = names.iter().zip(c.iter().chain([&c[4], &c[7]])).map(|(n, c)| format!("<a:{n}><a:srgbClr val=\"{c}\"/></a:{n}>")).collect();
     let font = |n: &str| format!("<a:{n}Font><a:latin typeface=\"Calibri\"/><a:ea typeface=\"{}\"/><a:cs typeface=\"\"/></a:{n}Font>", escaped(han));
     let fill = "<a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill>";
     let line = |w: u32| format!("<a:ln w=\"{w}\">{fill}<a:prstDash val=\"solid\"/></a:ln>");
     let quiet = "<a:effectStyle><a:effectLst/></a:effectStyle>";
     format!(
-        "{HEAD}<a:theme xmlns:a=\"{DRAWN}\" name=\"iceoff\"><a:themeElements><a:clrScheme name=\"iceoff\">{colours}</a:clrScheme>\
+        "{HEAD}<a:theme xmlns:a=\"{DRAWN}\" name=\"{own}\"><a:themeElements><a:clrScheme name=\"{own}\">{colours}</a:clrScheme>\
          <a:fontScheme name=\"iceoff\">{}{}</a:fontScheme><a:fmtScheme name=\"iceoff\"><a:fillStyleLst>{}</a:fillStyleLst>\
          <a:lnStyleLst>{}{}{}</a:lnStyleLst><a:effectStyleLst>{}</a:effectStyleLst><a:bgFillStyleLst>{}</a:bgFillStyleLst></a:fmtScheme>\
          </a:themeElements></a:theme>",
@@ -95,7 +145,12 @@ pub struct Names<'a> {
 /// How large a page is, in points.
 pub const SIZE: (f32, f32) = (960., 540.);
 
-pub fn file(han: &str, language: &str, n: &Names) -> anyhow::Result<Vec<u8>> {
+pub fn file(look: &Look, han: &str, language: &str, n: &Names) -> anyhow::Result<Vec<u8>> {
+    iceoff_office::package::made(&parts(look, han, language, n))
+}
+
+/// What a file is made of.
+pub fn parts(look: &Look, han: &str, language: &str, n: &Names) -> Vec<(&'static str, String)> {
     let ink = |c: &str| format!("<a:solidFill><a:schemeClr val=\"{c}\"/></a:solidFill>");
     let letters = |size: u32, bold: bool, c: &str, which: &str| {
         format!(
@@ -142,13 +197,14 @@ pub fn file(han: &str, language: &str, n: &Names) -> anyhow::Result<Vec<u8>> {
     };
     let master = format!(
         "{HEAD}<p:sldMaster xmlns:a=\"{DRAWN}\" xmlns:r=\"{TIES}\" xmlns:p=\"{MAIN}\"><p:cSld><p:bg><p:bgPr>{}<a:effectLst/></p:bgPr></p:bg><p:spTree>{NOBODY}{}{}{}</p:spTree></p:cSld>\
-         <p:clrMap bg1=\"lt1\" tx1=\"dk1\" bg2=\"lt2\" tx2=\"dk2\" accent1=\"accent1\" accent2=\"accent2\" accent3=\"accent3\" accent4=\"accent4\" accent5=\"accent5\" accent6=\"accent6\" hlink=\"hlink\" folHlink=\"folHlink\"/>\
+         <p:clrMap {} accent1=\"accent1\" accent2=\"accent2\" accent3=\"accent3\" accent4=\"accent4\" accent5=\"accent5\" accent6=\"accent6\" hlink=\"hlink\" folHlink=\"folHlink\"/>\
          <p:sldLayoutIdLst><p:sldLayoutId id=\"2147483649\" r:id=\"rId1\"/><p:sldLayoutId id=\"2147483650\" r:id=\"rId2\"/><p:sldLayoutId id=\"2147483651\" r:id=\"rId3\"/></p:sldLayoutIdLst>\
          <p:txStyles><p:titleStyle>{title}</p:titleStyle><p:bodyStyle>{words}</p:bodyStyle><p:otherStyle>{others}</p:otherStyle></p:txStyles></p:sldMaster>",
         ink("bg1"),
         place(2, "type=\"title\"", n.title, Some(title_at), &format!("{no_pad} anchor=\"t\"><a:normAutofit/>"), ""),
         place(3, "type=\"body\" idx=\"1\"", n.words, Some(words_at), &format!("{no_pad}><a:normAutofit/>"), ""),
-        feet(true, 4)
+        feet(true, 4),
+        if look.is_dark { "bg1=\"dk1\" tx1=\"lt1\" bg2=\"dk2\" tx2=\"lt2\"" } else { "bg1=\"lt1\" tx1=\"dk1\" bg2=\"lt2\" tx2=\"dk2\"" }
     );
     let big = format!("<a:lvl1pPr algn=\"l\">{}</a:lvl1pPr>", letters(4800, true, "tx1", "mj"));
     let under = format!("<a:lvl1pPr marL=\"0\" indent=\"0\" algn=\"l\"><a:buNone/>{}</a:lvl1pPr>", letters(2200, false, "accent6", "mn"));
@@ -170,7 +226,7 @@ pub fn file(han: &str, language: &str, n: &Names) -> anyhow::Result<Vec<u8>> {
          <p:sldSz cx=\"12192000\" cy=\"6858000\"/><p:notesSz cx=\"6858000\" cy=\"9144000\"/><p:defaultTextStyle><a:defPPr><a:defRPr lang=\"{language}\"/></a:defPPr>{others}</p:defaultTextStyle></p:presentation>"
     );
     let up = ties(&[("slideMaster", "../slideMasters/slideMaster1.xml")]);
-    iceoff_office::package::made(&[
+    vec![
         ("[Content_Types].xml", types),
         ("_rels/.rels", ties(&[("officeDocument", "ppt/presentation.xml")])),
         ("ppt/presentation.xml", presentation),
@@ -191,6 +247,6 @@ pub fn file(han: &str, language: &str, n: &Names) -> anyhow::Result<Vec<u8>> {
         ("ppt/slideLayouts/_rels/slideLayout1.xml.rels", up.clone()),
         ("ppt/slideLayouts/_rels/slideLayout2.xml.rels", up.clone()),
         ("ppt/slideLayouts/_rels/slideLayout3.xml.rels", up),
-        ("ppt/theme/theme1.xml", theme(han)),
-    ])
+        ("ppt/theme/theme1.xml", theme(look, han)),
+    ]
 }

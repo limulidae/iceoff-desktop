@@ -11,6 +11,7 @@ pub fn draw(kind: Kind, t: &Talk, h: &mut Hand) {
         Kind::Cards => cards(t, h),
         Kind::Steps => steps(t, h),
         Kind::Timeline => timeline(t, h),
+        Kind::Trend => trend(t, h),
         Kind::Ranking => ranking(t, h),
         Kind::Metrics => metrics(t, h),
         Kind::Parts => parts(t, h),
@@ -84,6 +85,17 @@ impl Stack {
         y
     }
 
+    /// Whether no word is so long that it would have to be cut.
+    fn whole(&self, h: &Hand, t: &Talk, p: &Point, wide: f32) -> bool {
+        let ok = |s: &Says, style: &Style, wide: f32| {
+            let words = h.text(s).split(|c: char| c.is_whitespace() || is_wide(c)).filter(|w| w.len() > 5);
+            words.max_by_key(|w| w.len()).is_none_or(|w| h.wide_of(w, style) <= wide)
+        };
+        ok(&head(p), &self.head, wide)
+            && rest(p).is_none_or(|r| ok(&r, &self.rest, wide))
+            && subs(t, p).all(|s| ok(&s, &self.rest, wide - self.rest.size))
+    }
+
     /// Puts them there, and says how far down they go.
     fn put(&self, h: &mut Hand, t: &Talk, p: &Point, [x, y, w]: [f32; 3], dot: &Colour) -> f32 {
         let mut y = y;
@@ -153,7 +165,7 @@ fn cards(t: &Talk, h: &mut Hand) {
     };
     let size = h.fit(&TEXT, &|s| {
         let k = Stack::new(s, &ink, &soft);
-        t.points.iter().all(|p| k.high(h, t, p, room(s)) + above <= ch - pad * 2.)
+        t.points.iter().all(|p| k.high(h, t, p, room(s)) + above <= ch - pad * 2. && k.whole(h, t, p, room(s)))
     });
     let k = Stack::new(size, &ink, &soft);
     let most = t.points.iter().map(|p| k.high(h, t, p, room(size))).fold(0., f32::max);
@@ -194,7 +206,7 @@ fn cards(t: &Talk, h: &mut Hand) {
             let high = k.high(h, t, p, wide);
             let top = cy + (ch - high) / 2.;
             if !has_icons {
-                h.panel(&format!("{}b", p.para), Fill::Solid(accent.clone()), 2. * u, [cx + pad, top + 3. * u, tile, (high - 6. * u).max(tile)]);
+                h.panel(&format!("{}e", p.para), Fill::Solid(accent.clone()), 2. * u, [cx + pad, top + 3. * u, tile, (high - 6. * u).max(tile)]);
             } else if let Some(icon) = icons[i] {
                 h.icon(&p.para.to_string(), icon, &accent, &behind, [cx + pad, cy + (ch - tile) / 2., tile, tile]);
             }
@@ -204,7 +216,7 @@ fn cards(t: &Talk, h: &mut Hand) {
                 h.icon(&p.para.to_string(), icon, &accent, &behind, [cx + pad - tile * 0.06, cy + pad, tile, tile]);
             }
             if !has_icons {
-                h.panel(&format!("{}b", p.para), Fill::Solid(accent.clone()), 2. * u, [cx + pad, cy + pad + 4. * u, 30. * u, 4. * u]);
+                h.panel(&format!("{}e", p.para), Fill::Solid(accent.clone()), 2. * u, [cx + pad, cy + pad + 4. * u, 30. * u, 4. * u]);
             }
             let top = if has_icons { cy + ch - pad - most } else { cy + pad };
             k.put(h, t, p, [cx + pad, top.max(cy + pad + above), cw - pad * 2.], &accent);
@@ -225,9 +237,21 @@ fn steps(t: &Talk, h: &mut Hand) {
     let wide = cw - pad * 2. - point * 0.4;
     let white = h.over(&h.accent(0));
     let soft = white.clone().with(Mod::Alpha, 0.84);
+    // One colour of letters can be read on all of them.
+    let is_pale = white.ink(&h.paper.palette).light() < 0.5;
+    let (from, by) = match (is_pale, h.is_dark()) {
+        (false, _) => (1., 0.42),
+        (true, true) => (0.8, 0.36),
+        (true, false) => (1., 0.2),
+    };
     let tile = (cw * 0.28).clamp(46. * u, 76. * u);
     let top = 54. * u + if has_icons { tile + 20. * u } else { 0. };
-    let size = h.fit(&TEXT, &|s| t.points.iter().all(|p| Stack::new(s, &white, &soft).high(h, t, p, wide) + top + pad * 2. <= all));
+    let size = h.fit(&TEXT, &|s| {
+        t.points.iter().all(|p| {
+            let k = Stack::new(s, &white, &soft);
+            k.high(h, t, p, wide) + top + pad * 2. <= all && k.whole(h, t, p, wide)
+        })
+    });
     let k = Stack::new(size, &white, &soft);
     let most = t.points.iter().map(|p| k.high(h, t, p, wide)).fold(0., f32::max);
     let ch = (most + top + pad * 2.).max(all * 0.84).min(all);
@@ -246,7 +270,10 @@ fn steps(t: &Talk, h: &mut Hand) {
         s.push(Step::Close);
         // Deeper from one to the next.
         let deep = if n > 1 { i as f32 / (nf - 1.) } else { 0. };
-        let fill = h.accent(0).with(Mod::LumMod, 1. - 0.42 * deep);
+        let fill = h.accent(0).with(Mod::LumMod, from - by * deep);
+        let white = h.over(&fill);
+        let soft = white.clone().with(Mod::Alpha, 0.84);
+        let k = Stack::new(size, &white, &soft);
         h.drawn(&format!("{}p", p.para), Fill::Solid(fill), &s);
         let left = l + pad + if i > 0 { point * 0.8 } else { 0. };
         h.puts(&format!("{}c", p.para), &(i + 1).to_string(), &Style::new(36. * u, white.clone()).bold(), [left, y + pad - 6. * u, wide, 44. * u]);
@@ -304,13 +331,14 @@ fn timeline(t: &Talk, h: &mut Hand) {
         xs[0] = ends.0;
         xs[n - 1] = ends.1;
     }
-    let ink = h.accent(0);
+    let ink = h.word(0);
     let half = if turns { all / 2. - 26. * u } else { all * 0.62 };
     let styles = |s: f32| {
         let text = Style { lines: 1.2, ..Style::new(s, Hand::ink()) };
         (Style::new(s * 1.55, ink.clone()).bold(), text.clone(), Style { ink: Hand::soft(), size: s * 0.88, ..text })
     };
-    let room = |i: usize| if turns { (x + w - xs[i] + 9. * u).min(wide) } else { wide };
+    // As far as the next one on the same side.
+    let room = |i: usize| if turns { (xs.get(i + 2).map_or(x + w + 9. * u, |n| n - 16. * u) - xs[i]).min(wide) } else { wide };
     let high = |h: &Hand, i: usize, s: f32| {
         let (day, text, small) = styles(s);
         let p = &t.points[i];
@@ -360,7 +388,7 @@ fn timeline(t: &Talk, h: &mut Hand) {
 }
 
 /// Which words say the number, and which what it is.
-fn sides(p: &Point) -> Option<(Says, Option<Says>, &Num)> {
+fn sides<'a>(t: &Talk, p: &'a Point) -> Option<(Says, Option<Says>, &'a Num)> {
     let n = p.num.as_ref()?;
     let number = n.all();
     let pure = |r: &std::ops::Range<usize>| number.start <= r.start + 1 && number.end + 1 >= r.end;
@@ -370,7 +398,8 @@ fn sides(p: &Point) -> Option<(Says, Option<Says>, &Num)> {
     if let Some(r) = p.rest.as_ref().filter(|r| pure(r)) {
         return Some((Says { para: p.para, range: r.clone() }, Some(head(p)), n));
     }
-    None
+    // The number is what it ends with, so it needs no saying twice.
+    before(t, p).map(|l| (Says { para: p.para, range: number }, Some(l), n))
 }
 
 fn ranking(t: &Talk, h: &mut Hand) {
@@ -383,7 +412,7 @@ fn ranking(t: &Talk, h: &mut Hand) {
     let bar = row * 0.62;
     let size = (bar * 0.46).clamp(14. * u, 23. * u);
     let name = Style::new(size, Hand::ink()).at(Align::Left, Anchor::Middle);
-    let sides: Vec<_> = t.points.iter().map(sides).collect();
+    let sides: Vec<_> = t.points.iter().map(|p| sides(t, p)).collect();
     let label = |i: usize| match &sides[i] {
         Some((_, Some(l), _)) => l.clone(),
         _ => whole(&t.points[i]),
@@ -412,7 +441,7 @@ fn ranking(t: &Talk, h: &mut Hand) {
             b.at.turn = 90.;
         }
         h.says(if sides[i].as_ref().is_some_and(|s| s.0 == head(p)) { 'b' } else { 'a' }, &label(i), &name, [x, cy - row / 2., wide - 12. * u, row]);
-        let ink = if is { h.accent(0) } else { Hand::ink() };
+        let ink = if is { h.word(0) } else { Hand::ink() };
         let (says, piece) = match &sides[i] {
             Some((s, ..)) => (s.clone(), if *s == head(p) { 'a' } else { 'b' }),
             None => (Says { para: p.para, range: m.all() }, 'n'),
@@ -476,11 +505,9 @@ fn metrics(t: &Talk, h: &mut Hand) {
     let icons = icons_of(t);
     let number = |i: usize| -> (Says, char, Option<Says>) {
         let p = &t.points[i];
-        match sides(p) {
+        match sides(t, p) {
             Some((s, r, _)) if s == head(p) => (s, 'a', r),
             Some((s, l, _)) => (s, 'b', l),
-            // The number is what it ends with, so it needs no saying twice.
-            None if let Some(l) = before(t, p) => (Says { para: p.para, range: p.num.as_ref().map_or(p.head.clone(), Num::all) }, 'b', Some(l)),
             None => (Says { para: p.para, range: p.num.as_ref().map_or(p.head.clone(), Num::all) }, 'n', Some(whole(p))),
         }
     };
@@ -509,13 +536,22 @@ fn metrics(t: &Talk, h: &mut Hand) {
         (0..n).all(|i| number(i).2.is_none_or(|l| h.high(&l, &label(s, ink.clone()), wide) <= all * 0.32))
     });
     let most = (0..n).filter_map(|i| number(i).2).map(|l| h.high(&l, &label(text, ink.clone()), wide)).fold(0., f32::max);
-    let picture = (all - pad * 2. - line - most - 40. * u).clamp(0., 136. * u);
-    let ch = (pad * 2. + line + 10. * u + most + if picture > 40. * u { picture + 26. * u } else { 0. }).max(all * 0.86).min(all);
+    // Something to look at in all of them, or in none.
+    let shown = |i: usize| {
+        let p = &t.points[i];
+        p.pair.is_some() || p.num.as_ref().and_then(Num::part).is_some() || icons[i].is_some()
+    };
+    let has_all = (0..n).all(|i| shown(i) || length(&t.paras[t.points[i].para]) < 2.);
+    let picture = if has_all { (all - pad * 2. - line - most - 40. * u).clamp(0., 136. * u) } else { 0. };
+    let ch = (pad * 2. + line + 10. * u + most + if picture > 40. * u { picture + 26. * u } else { 0. })
+        .max(all * if has_all { 0.86 } else { 0.5 })
+        .min(all);
+    let y = y + (all - ch) * if has_all { 0. } else { 0.34 };
     for (i, p) in t.points.iter().enumerate() {
         let cx = x + i as f32 * (cw + gap);
         let is = i == strong;
-        let c = h.accent(0);
-        let on = h.over(&c);
+        let c = h.word(0);
+        let on = h.over(&h.accent(0));
         if is {
             h.panel(&format!("{}p", p.para), h.lit(0), 16. * u, [cx, y, cw, ch]);
         } else {
@@ -545,7 +581,7 @@ fn metrics(t: &Talk, h: &mut Hand) {
         } else if let Some(part) = p.num.as_ref().and_then(Num::part) {
             let r = picture / 2.;
             ring(h, &code, part, (left + r, top + r), r, &main, &back);
-        } else if let Some(icon) = icons[i].or_else(|| icons::for_unit(&p.num.as_ref()?.of)) {
+        } else if let Some(icon) = icons[i] {
             let s = picture * 0.86;
             h.icon(&code, icon, &main, &back, [left - s * 0.06, top + picture - s, s, s]);
         }
@@ -648,8 +684,8 @@ fn parts(t: &Talk, h: &mut Hand) {
             h.line(&format!("{}l", p.para), u, Hand::hair(), (left, ty), (left + wide, ty));
         }
         let d = size * 0.7;
-        h.panel(&format!("{}q", p.para), Fill::Solid(colour(h, i)), d * 0.3, [left, ty + (row - d) / 2., d, d]);
-        let (number, piece, said) = match sides(p) {
+        h.panel(&format!("{}k", p.para), Fill::Solid(colour(h, i)), d * 0.3, [left, ty + (row - d) / 2., d, d]);
+        let (number, piece, said) = match sides(t, p) {
             Some((s, l, _)) if s == head(p) => (s, 'a', l),
             Some((s, l, _)) => (s, 'b', l),
             None => (Says { para: p.para, range: p.num.as_ref().map_or(p.head.clone(), Num::all) }, 'n', Some(whole(p))),
@@ -673,10 +709,91 @@ fn parts(t: &Talk, h: &mut Hand) {
     }
 }
 
+/// Whether the second is what became of the first.
+fn is_change(a: &str, b: &str) -> bool {
+    const PAST: [&str; 14] = ["以前", "之前", "過去", "过去", "原本", "原來", "原来", "舊", "旧", "目前", "before", "old", "today", "from"];
+    const NOW: [&str; 14] = ["現在", "现在", "之後", "之后", "以後", "以后", "未來", "未来", "新", "改", "after", "new", "tomorrow", "to"];
+    let starts = |s: &str, all: &[&str]| {
+        let low = s.trim().to_lowercase();
+        let first = low.split(|c: char| !c.is_alphanumeric()).next().unwrap_or("").to_owned();
+        all.iter().any(|w| if w.is_ascii() { first == *w } else { low.starts_with(w) || low.ends_with(w) })
+    };
+    starts(a, &PAST) || starts(b, &NOW)
+}
+
+/// A column for each time, as high as its number, and how much has become of it from the first to the last.
+fn trend(t: &Talk, h: &mut Hand) {
+    let [x, y, w, all] = h.paper.area;
+    let (n, u) = (t.points.len(), h.u);
+    let value = |i: usize| t.points[i].num.as_ref().map_or(0., |n| n.value);
+    let most = (0..n).map(value).fold(0., f64::max).max(1e-9);
+    let (first, last) = (value(0), value(n - 1));
+    let change = if first > 0. { (last - first) / first * 100. } else { 0. };
+    let says_change = change.abs() >= 1. && change.abs() < 1000.;
+    let side = if says_change { w * 0.27 } else { 0. };
+    let gap = if n > 7 { 14. } else { 26. } * u;
+    let wide = w - side - if says_change { 40. * u } else { 0. };
+    let slot = (wide + gap) / n as f32;
+    let bar = (slot - gap).min(110. * u);
+    let strong = t.strong.unwrap_or(n - 1);
+    let day = |s: f32| Style::new(s, Hand::soft()).at(Align::Middle, Anchor::Top);
+    let digits = |s: f32, ink: Colour| Style { lines: 1., ..Style::new(s * 1.2, ink) }.bold().at(Align::Middle, Anchor::Bottom);
+    let number = |i: usize| {
+        let p = &t.points[i];
+        sides(t, p).map_or_else(|| (whole(p), None), |(s, l, _)| (s, l))
+    };
+    let size = h.fit(&[20., 19., 18., 17., 16., 15., 14., 13., 12., 11.], &|s| {
+        (0..n).all(|i| {
+            let (v, d) = number(i);
+            h.measure(&v, &digits(s, Hand::ink()), 1e4).0 <= slot - 4. * u && d.is_none_or(|d| h.measure(&d, &day(s), 1e4).0 <= slot - 4. * u)
+        })
+    });
+    let (above, below) = (size * 1.9, size * 1.9);
+    let base = y + all - below;
+    let high = all - above - below;
+    let word = h.word(0);
+    for (i, p) in t.points.iter().enumerate() {
+        let cx = x + slot * i as f32 + (slot - gap) / 2.;
+        let tall = (high * (value(i).max(0.) / most) as f32).max(3. * u);
+        let is = i == strong;
+        let form = Form::Named("round2SameRect".into(), vec![("adj1".into(), 9_000.), ("adj2".into(), 0.)]);
+        let fill = if is { h.lit(0) } else { Fill::Solid(h.faded(0, 0.3)) };
+        h.put(&format!("{}p", p.para), Shape { fill, form, ..Shape::default() }, [cx - bar / 2., base - tall, bar, tall]);
+        let (v, d) = number(i);
+        let piece = if v == head(p) { 'a' } else { 'b' };
+        let ink = if is { word.clone() } else { Hand::ink() };
+        h.says(piece, &v, &digits(size, ink), [cx - slot / 2., base - tall - above, slot, above - 6. * u]);
+        if let Some(d) = d {
+            h.says(if piece == 'a' { 'b' } else { 'a' }, &d, &day(size), [cx - slot / 2., base + 8. * u, slot, below - 8. * u]);
+        }
+    }
+    h.line("axis", 1.2 * u, Hand::hair(), (x, base), (x + wide, base));
+    if !says_change {
+        return;
+    }
+    let left = x + w - side;
+    let said = format!("{}{}%", if change < 0. { "−" } else { "+" }, change.abs().round());
+    let big = h.fit(&[72., 64., 56., 48., 42., 36.], &|s| h.wide_of(&said, &Style::new(s, word.clone()).bold()) <= side - 44. * u);
+    let from = |i: usize| number(i).1.map(|d| h.text(&d).to_owned()).unwrap_or_default();
+    let span = format!("{} → {}", from(0), from(n - 1));
+    let ph = big * 1.2 + 78. * u;
+    let top = y + (all - ph) / 2.;
+    h.panel("side", Fill::Solid(h.tint(0)), 16. * u, [left, top, side, ph]);
+    h.puts(
+        "change",
+        &said,
+        &Style { lines: 1., ..Style::new(big, word) }.bold().at(Align::Middle, Anchor::Bottom),
+        [left, top + 22. * u, side, big * 1.1],
+    );
+    let small = h.fit(&[18., 17., 16., 15., 14., 13., 12., 11.], &|s| h.wide_of(&span, &Style::new(s, Hand::soft())) <= side - 28. * u);
+    h.puts("span", &span, &Style::new(small, Hand::soft()).at(Align::Middle, Anchor::Top), [left, top + 30. * u + big * 1.1, side, 30. * u]);
+}
+
 fn versus(t: &Talk, h: &mut Hand) {
     let [x, y, w, all] = h.paper.area;
     let u = h.u;
-    let gap = 56. * u;
+    let goes = is_change(t.head(0), t.head(1));
+    let gap = if goes { 56. } else { 22. } * u;
     let cw = (w - gap) / 2.;
     let pad = 28. * u;
     let wide = cw - pad * 2.;
@@ -684,15 +801,25 @@ fn versus(t: &Talk, h: &mut Hand) {
     let on = h.over(&c);
     let (ink, soft) = (Hand::ink(), Hand::soft());
     let airy = |s: f32, ink: &Colour, soft: &Colour| Stack { gap: s * 0.62, ..Stack::new(s, ink, soft) };
-    let size = h.fit(&TEXT, &|s| t.points.iter().all(|p| airy(s, &ink, &soft).high(h, t, p, wide) <= all - pad * 2.));
+    let size = h.fit(&TEXT, &|s| {
+        t.points.iter().all(|p| airy(s, &ink, &soft).high(h, t, p, wide) <= all - pad * 2. && airy(s, &ink, &soft).whole(h, t, p, wide))
+    });
     let most = t.points.iter().map(|p| airy(size, &ink, &soft).high(h, t, p, wide)).fold(0., f32::max);
     let ch = (most + pad * 2.).max(all * 0.88).min(all);
     for (i, p) in t.points.iter().take(2).enumerate() {
         let cx = x + i as f32 * (cw + gap);
-        let after = i == 1;
-        h.panel(&format!("{}p", p.para), if after { h.lit(0) } else { Fill::Solid(h.tint(0)) }, 16. * u, [cx, y, cw, ch]);
+        // From one to the other only if one comes after the other; else they stand beside each other.
+        let after = goes && i == 1;
+        h.panel(&format!("{}p", p.para), if after { h.lit(0) } else { Fill::Solid(h.tint(if goes { 0 } else { i })) }, 16. * u, [cx, y, cw, ch]);
+        let c = if goes { c.clone() } else { h.accent(i) };
+        if !goes {
+            h.panel(&format!("{}e", p.para), Fill::Solid(c.clone()), 2.5 * u, [cx + pad, y + pad - 2. * u, 44. * u, 5. * u]);
+        }
         let k = if after { airy(size, &on, &on.clone().with(Mod::Alpha, 0.86)) } else { airy(size, &ink, &soft) };
-        k.put(h, t, p, [cx + pad, y + pad, wide], if after { &on } else { &c });
+        k.put(h, t, p, [cx + pad, y + pad + if goes { 0. } else { 20. * u }, wide], if after { &on } else { &c });
+    }
+    if !goes {
+        return;
     }
     let s = 26. * u;
     let (mx, my) = (x + w / 2., y + ch / 2.);
@@ -704,7 +831,9 @@ fn initials(name: &str) -> String {
     let name = name.trim();
     if name.chars().next().is_some_and(is_wide) {
         let all: Vec<char> = name.chars().filter(|c| is_wide(*c)).collect();
-        return all[all.len().saturating_sub(2)..].iter().collect();
+        // 王主任 is called by the family's name.
+        let from = if crate::sense::is_somebody(name) { 0..1 } else { all.len().saturating_sub(2)..all.len() };
+        return all[from].iter().collect();
     }
     name.split_whitespace().filter_map(|w| w.chars().next()).take(2).flat_map(char::to_uppercase).collect()
 }
@@ -723,7 +852,7 @@ fn people(t: &Talk, h: &mut Hand) {
             let k = Stack::new(s, &ink, &soft);
             Stack { head: k.head.at(Align::Middle, Anchor::Top), rest: k.rest.at(Align::Middle, Anchor::Top), gap: s * 0.35 }
         };
-        let size = h.fit(&TEXT, &|s| t.points.iter().all(|p| k(s).high(h, t, p, wide) + r * 2. + 72. * u <= all));
+        let size = h.fit(&TEXT, &|s| t.points.iter().all(|p| k(s).high(h, t, p, wide) + r * 2. + 72. * u <= all && k(s).whole(h, t, p, wide)));
         let most = t.points.iter().map(|p| k(size).high(h, t, p, wide)).fold(0., f32::max);
         let ch = (most + r * 2. + 74. * u).max(all * 0.86).min(all);
         for (i, p) in t.points.iter().enumerate() {
@@ -772,7 +901,7 @@ fn figure(t: &Talk, h: &mut Hand) {
     let u = h.u;
     let p = &t.points[0];
     let Some(m) = p.num.clone() else { return statement(t, h) };
-    let c = h.accent(0);
+    let c = h.word(0);
     let left = w * 0.54;
     let base = m.digits.start;
     let big = |s: f32| {
@@ -894,7 +1023,7 @@ fn quote(t: &Talk, h: &mut Hand) {
     let last = text[said.clone()].chars().next_back().map_or(0, char::len_utf8);
     let words = Says { para: p.para, range: start + said.start + first..start + said.end - last };
     let by = by.map(|r| Says { para: p.para, range: start + r.start..start + r.end });
-    let c = h.accent(0);
+    let c = h.word(0);
     let wide = w - 110. * u;
     let big = |s: f32| Style { lines: 1.34, ..Style::new(s, Hand::ink()) };
     let size = h.fit(&[44., 40., 36., 32., 28., 25., 22., 20.], &|s| h.high(&words, &big(s), wide) <= all * 0.66);

@@ -39,7 +39,19 @@ pub fn write_all(files: &[std::path::PathBuf], to: std::path::PathBuf, cx: &mut 
                         let all: Vec<usize> = (0..deck.pages.len()).collect();
                         let paper = leaf::draft(&deck, &all, name.clone(), window).write()?;
                         std::fs::write(to.join(format!("{name}.pdf")), paper)?;
-                        std::fs::write(to.join(format!("{name}.pptx")), keep.kind.save(&deck)?)?;
+                        let file = keep.kind.save(&deck)?;
+                        std::fs::write(to.join(format!("{name}.pptx")), &file)?;
+                        // What was written has to be found again.
+                        let mut again = iceoff_power::Power::open(file)?.1;
+                        drawn::recall(&mut again);
+                        for (i, (a, b)) in deck.pages.iter().zip(&again.pages).enumerate() {
+                            let said = |p: &iceoff_slides::Page| {
+                                p.source.as_ref().map(|s| (s.how.clone(), s.body.paras.iter().map(|p| (p.level, p.text.clone())).collect::<Vec<_>>()))
+                            };
+                            if said(a) != said(b) {
+                                eprintln!("{name} page {}: {:?}\n   became {:?}", i + 1, said(a), said(b));
+                            }
+                        }
                         anyhow::Ok(())
                     });
                     eprintln!("{name}: {made:?}");

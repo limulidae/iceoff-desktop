@@ -32,6 +32,8 @@ use crate::writer::Do;
 enum Open {
     Aligned,
     Document,
+    /// The look of all pages.
+    Dress,
     Edge,
     Fill,
     Ink,
@@ -479,8 +481,11 @@ impl Podium {
             _ => "left",
         };
         let picture = button("picture", words::a_picture().to_owned(), false, light).on_click(cx.listener(|d, _, _, cx| d.ask_picture(cx)));
-        vec![
-            (0, 32., only(true, does("slide-add", format!("{}  {}", words::new_page(), keys("⌘M", "Ctrl+M")), Act::NewPage))),
+        let mut all = vec![(0, 32., only(true, does("slide-add", format!("{}  {}", words::new_page(), keys("⌘M", "Ctrl+M")), Act::NewPage)))];
+        if s.can_dress() {
+            all.push((1, 32., only(true, self.opener("palette", words::slides_look(), Open::Dress, light, cx))));
+        }
+        all.extend([
             (0, 11., gap()),
             (0, 32., only(true, does("words-box", words::words_box().to_owned(), Act::PutWords))),
             (0, 32., only(true, self.opener("shape", words::a_shape(), Open::Shape, light, cx))),
@@ -497,7 +502,8 @@ impl Podium {
             (3, 11., gap()),
             (2, 32., only(has_shape, self.opener("fill", words::fill(), Open::Fill, light, cx))),
             (4, 32., only(has_shape, self.opener("stroke", words::stroke(), Open::Edge, light, cx))),
-        ]
+        ]);
+        all
     }
 
     /// The tools there is room for, and the others for a card of their own.
@@ -522,7 +528,7 @@ impl Podium {
         let mac = cfg!(target_os = "macos");
         let newer = !matches!(renew::the(cx).read(cx).stage, Newer::Quiet);
         let room = wide - 4. * 33. - if mac { 10. } else { 140. } - if newer { 130. } else { 0. } - 60. - if mac { 78. } else { 8. };
-        let named = (room - 610.).clamp(72., 260.);
+        let named = (room - if self.stage.read(cx).can_dress() { 643. } else { 610. }).clamp(72., 260.);
         (room - named, named)
     }
 
@@ -763,6 +769,45 @@ impl Podium {
         div().p(px(7.)).w(px(5. * 42. + 16.)).flex().flex_wrap().children(FORMS.into_iter().enumerate().map(|(i, n)| one(i, n)))
     }
 
+    /// The page that is seen, in every look it could have. The card stays, so that one can be tried after the other.
+    fn dresses(&self, light: Light, window: &Window, cx: &Context<Self>) -> Div {
+        const WIDE: f32 = 164.;
+        let s = self.stage.read(cx);
+        let now = s.dress_now();
+        let high = (WIDE * s.deck.size.1 / s.deck.size.0.max(1.)).round();
+        let all = s.dresses(window);
+        let one = |i: usize| {
+            let (all, stage) = (all.clone(), self.stage.clone());
+            let drawing = canvas(
+                |_, _, _| {},
+                move |b, (), window, cx| {
+                    let s = stage.read(cx);
+                    let (deck, page) = &all[i];
+                    let k = f32::from(b.size.width) / deck.size.0.max(1.);
+                    let to = Affine::scaled(k, k).then(Affine::moved(b.origin.x.into(), b.origin.y.into()));
+                    window.with_content_mask(Some(gpui::ContentMask { bounds: b }), |window| {
+                        super::leaf::brush(&s.easel, deck, page, s.page, window.scale_factor()).page(deck, page, to, window);
+                    });
+                },
+            );
+            let ring = if now == Some(i) { light.accent } else { gpui::transparent_black() };
+            div()
+                .id(("dress", i))
+                .p(px(3.))
+                .rounded(px(7.))
+                .border_2()
+                .border_color(ring)
+                .cursor_pointer()
+                .when(now != Some(i), |d| d.hover(|d| d.border_color(light.accent.opacity(0.4))))
+                .child(div().border_1().border_color(light.line).child(drawing.w(px(WIDE)).h(px(high))))
+                .on_click(cx.listener(move |d, _, window, cx| {
+                    d.stage.update(cx, |s, cx| s.wear(i, window, cx));
+                    cx.notify();
+                }))
+        };
+        div().p(px(8.)).w(px(2. * (WIDE + 12.) + 20.)).flex().flex_wrap().gap(px(2.)).children((0..all.len()).map(one))
+    }
+
     fn documents(&self, light: Light, cx: &mut Context<Self>) -> Div {
         let line = || div().h(px(1.)).mx(px(9.)).my(px(5.)).bg(light.line);
         let one = |id: &'static str, icon: &'static str, name: &'static str, key: String| {
@@ -822,11 +867,12 @@ impl Podium {
         })
     }
 
-    fn menu(&self, light: Light, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn menu(&self, light: Light, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (open, at) = self.open?;
         let inner = match open {
             Open::Things => self.things_menu(light, cx),
             Open::Document => self.documents(light, cx),
+            Open::Dress => self.dresses(light, window, cx),
             Open::Ink | Open::Fill | Open::Edge => self.colours(open, light, cx),
             Open::Shape => self.shapes(light, cx),
             Open::More => {
@@ -952,7 +998,7 @@ impl Render for Podium {
             let _ = window.drop_image(old);
         }
         let bar = self.bar(window, light, cx);
-        let menu = self.menu(light, cx);
+        let menu = self.menu(light, window, cx);
         let finder = self.finder(light, cx);
         let still = renew::the(cx).read(cx).is_still();
         window.set_window_edited(self.unsaved);
@@ -1003,7 +1049,7 @@ impl Render for Podium {
             .on_action(cx.listener(Self::show_file))
             .on_action(cx.listener(Self::close_window))
             .children(menu)
-            .children(self.sorry.clone().map(|s| frame::toast(s, light)))
+            .children(self.sorry.clone().map(|s| frame::toast(s, light).bottom(px(104.))))
             .children(still.then(|| frame::resting(&self.rest, light)));
         framed(inner, true, light, window)
     }

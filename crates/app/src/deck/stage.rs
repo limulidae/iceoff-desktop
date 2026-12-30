@@ -167,6 +167,7 @@ pub struct Stage {
     /// Pages that stay as they were written, because somebody wanted it so.
     pub left_alone: std::collections::HashSet<u32>,
     pub looks: Looks,
+    pub dresses: super::drawn::Dresses,
     /// How far the wheel was turned towards another page, and when.
     turned: (f32, Instant),
 }
@@ -225,6 +226,7 @@ impl Stage {
             last: None,
             left_alone: std::collections::HashSet::new(),
             looks: Looks::default(),
+            dresses: super::drawn::Dresses::default(),
             light,
             mouse: Point::default(),
             off: (0., 0.),

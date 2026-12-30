@@ -93,7 +93,9 @@ pub struct Hit {
 /// What is on top where the mouse is. `slack` is how near is near enough.
 pub fn hit(brush: &Brush, page: &Page, to: Affine, (x, y): (f32, f32), window: &Window) -> Option<Hit> {
     let mut faint = None;
-    let all = page.things.iter().rev().map(|t| Seen { at: t.at, thing: t, to });
+    // What is drawn on a first page is its ground: another one is chosen below it.
+    let is_cover = page.source.as_ref().is_some_and(|s| iceoff_sketch::Cover::of(&s.how).is_some());
+    let all = page.things.iter().rev().filter(|t| !is_cover || !iceoff_sketch::is_drawn(t)).map(|t| Seen { at: t.at, thing: t, to });
     for s in all {
         match over(brush, &s, (x, y), window) {
             Some((h, true)) => return Some(h),

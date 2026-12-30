@@ -704,6 +704,16 @@ impl Power {
             self.page(&mut store, deck, p, was, &all, &mut left).with_context(|| format!("page {}", p.id))?;
         }
         self.pages(&mut store, deck, &all.parts, &mut left)?;
+        // It is dressed otherwise now.
+        if let Some(look) = crate::look(deck).filter(|l| crate::look(&self.was).is_some_and(|w| w.name != l.name)) {
+            let clothes = crate::clothes(deck, look).context("a look without its parts")?;
+            for (part, text) in clothes
+                .into_iter()
+                .filter(|(p, _)| ["ppt/theme/", "ppt/slideMasters/slideMaster", "ppt/slideLayouts/slideLayout"].iter().any(|d| p.starts_with(d)))
+            {
+                store.put(part, text.into_bytes());
+            }
+        }
         if store.is_same() {
             return Ok(self.package.file().to_vec());
         }

@@ -94,6 +94,7 @@ words! {
     content: "Points", "寫重點";
     words_box: "Text", "文字";
     a_shape: "Shape", "圖形";
+    slides_look: "Look of all slides", "整份的樣子";
     a_group: "Group", "群組";
     new_page: "New slide", "新的一頁";
     twice: "Duplicate", "再來一份";
