@@ -34,12 +34,13 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y clang cmake pkg-config libfontconfig-dev libssl-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev
       - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
+        id: had
         with:
           path: |
             ~/.cargo/registry
             target
-          key: pack-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          key: pack-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: pack-${{ matrix.os }}-
       - name: Build it twice
         run: |
@@ -56,6 +57,14 @@ jobs:
             esac
             python pack/latest.py $build $out notes.json || python3 pack/latest.py $build $out notes.json
           done
+      # Kept before anything is tried, so that the next try is a short one.
+      - if: steps.had.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: pack-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
       - if: runner.os == 'Linux'
         name: Try it
         run: |

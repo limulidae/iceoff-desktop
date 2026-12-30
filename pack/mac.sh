@@ -36,7 +36,12 @@ if [ -n "${NOTARY_KEY:-}" ]; then
   xcrun stapler staple "$app"
 fi
 ln -s /Applications "$work/dmg/Applications"
-hdiutil create -volname iceoff -srcfolder "$work/dmg" -fs HFS+ -format UDZO -ov "$out/iceoff-mac.dmg"
+# The Mac now and then says that it is busy, and is not a moment later.
+for left in 5 4 3 2 1 0; do
+  hdiutil create -volname iceoff -srcfolder "$work/dmg" -fs HFS+ -format UDZO -ov "$out/iceoff-mac.dmg" && break
+  [ $left != 0 ] || exit 1
+  sleep 5
+done
 if [ -n "${SIGN_AS:-}" ]; then codesign --force --timestamp --sign "$SIGN_AS" "$out/iceoff-mac.dmg"; fi
 if [ -n "${NOTARY_KEY:-}" ]; then
   notarize "$out/iceoff-mac.dmg"
