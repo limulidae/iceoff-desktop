@@ -129,7 +129,7 @@ impl Paper {
             let name = gpui::div().id("name").w(px(78.)).h(px(24.)).flex().items_center().justify_end().child(
                 gpui::div()
                     .id("name-itself")
-                    .occlude()
+                    .block_mouse_except_scroll()
                     .px(px(7.))
                     .py(px(2.))
                     .rounded(px(6.))
@@ -185,15 +185,15 @@ impl Paper {
             } else {
                 corner - point(px(wide), px(0.))
             };
-            let bar = raised(light, shown).id("tools").occlude().flex().when(beside, |d| d.flex_col()).p(px(3.)).children(tools.into_iter().map(
-                |(icon, tip, what, on)| {
+            let bar = raised(light, shown).id("tools").block_mouse_except_scroll().flex().when(beside, |d| d.flex_col()).p(px(3.)).children(
+                tools.into_iter().map(|(icon, tip, what, on)| {
                     let writer = self.writer.clone();
                     crate::bar::button(icon, tip.to_owned(), on, light)
                         .w(px(30.))
                         .h(px(27.))
                         .on_click(move |_, window, cx| writer.update(cx, |w, cx| w.act(&what, window, cx)))
-                },
-            ));
+                }),
+            );
             made.push((bar.into_any_element(), place));
         }
         // Where the link the caret is in leads.
@@ -205,7 +205,7 @@ impl Paper {
                 if shown_as.chars().count() > 46 { shown_as.chars().take(45).chain(['…']).collect() } else { shown_as.to_owned() };
             let card = raised(light, 1.)
                 .id("link")
-                .occlude()
+                .block_mouse_except_scroll()
                 .flex()
                 .items_center()
                 .gap(px(6.))

@@ -33,6 +33,7 @@ macro_rules! words {
 
 words! {
     bold: "Bold", "粗體";
+    chapters: "Contents", "目錄";
     italic: "Emphasis", "強調";
     underline: "Underline", "底線";
     strike: "Strikethrough", "刪除線";
@@ -179,6 +180,51 @@ pub fn wet_away(below: bool, places: usize) -> String {
         (true, false) => format!("上面有 {places} 處改動"),
         (false, true) => format!("{places} changed further down"),
         (false, false) => format!("{places} changed further up"),
+    }
+}
+
+/// That the text was made to follow a chapter that was moved.
+pub fn counted(places: usize) -> String {
+    match (is_chinese(), places) {
+        (true, n) => format!("號碼重新排好了，內文有 {n} 處跟著改"),
+        (false, 1) => "Numbered again, and 1 mention in the text follows".into(),
+        (false, n) => format!("Numbered again, and {n} mentions in the text follow"),
+    }
+}
+
+/// What a change leaves out and brings in, for the person to look at twice.
+pub fn loss(l: &iceoff_doc::Loss) -> String {
+    const MOST: usize = 4;
+    let list = |all: &[String]| {
+        let some = all[..all.len().min(MOST)].join(if is_chinese() { "、" } else { ", " });
+        match (all.len() > MOST, is_chinese()) {
+            (false, _) => some,
+            (true, true) => format!("{some} 等 {} 項", all.len()),
+            (true, false) => format!("{some} and {} more", all.len() - MOST),
+        }
+    };
+    match (l.lost.is_empty(), l.new.is_empty(), is_chinese()) {
+        (false, _, true) if l.whole => format!("整段拿掉了，裡面有 {}", list(&l.lost)),
+        (false, _, false) if l.whole => format!("A whole paragraph goes, with {}", list(&l.lost)),
+        (false, true, true) => format!("少了 {}", list(&l.lost)),
+        (false, true, false) => format!("Leaves out {}", list(&l.lost)),
+        (true, _, true) => format!("原本沒有 {}", list(&l.new)),
+        (true, _, false) => format!("Not there before: {}", list(&l.new)),
+        (false, false, true) => format!("少了 {}，多了 {}", list(&l.lost), list(&l.new)),
+        (false, false, false) => format!("Leaves out {} and brings in {}", list(&l.lost), list(&l.new)),
+    }
+}
+
+pub fn see_each(n: usize) -> String {
+    if is_chinese() { format!("{n} 處要你看過") } else { format!("{n} to look at") }
+}
+
+/// That some changes were not taken along with the rest.
+pub fn look_first(left: usize) -> String {
+    match (is_chinese(), left) {
+        (true, n) => format!("還有 {n} 處動到數字、日期或條號，請看過再決定"),
+        (false, 1) => "1 change touches a figure, a date or a name. Look at it before you decide".into(),
+        (false, n) => format!("{n} changes touch figures, dates or names. Look at them before you decide"),
     }
 }
 

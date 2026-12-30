@@ -17,6 +17,8 @@ pub struct Light {
     pub ink: Hsla,
     /// Ink that has not dried, and what is behind it.
     pub wet: Hsla,
+    /// What wants a second look.
+    pub care: Hsla,
     pub damp: Hsla,
     /// Words the AI took out.
     pub gone: Hsla,
@@ -61,6 +63,7 @@ impl Light {
             damp: c(0x0a6f_d61a),
             note: c(0xf3f6_f9ff),
             wet: c(0x0a6f_d6ff),
+            care: c(0xb045_09ff),
         }
     }
 
@@ -84,6 +87,7 @@ impl Light {
             damp: c(0x6fc0_ff24),
             note: c(0x262c_33ff),
             wet: c(0x6fc0_ffff),
+            care: c(0xf5b0_60ff),
         }
     }
 

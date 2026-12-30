@@ -21,6 +21,7 @@ use crate::writer::{Do, Told, Writer, address};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Open {
+    Chapters,
     Document,
     Edit,
     Insert,
@@ -81,6 +82,7 @@ impl Desk {
             cx.subscribe_in(&writer, window, |d, _, told: &Told, window, cx| match told {
                 Told::Changed => d.save_soon(window, cx),
                 Told::Sorry(why) => d.say(*why, cx),
+                Told::Did(what) => d.say(what.clone(), cx),
                 Told::Menu(at) => {
                     d.open = Some((Open::Edit, *at));
                     cx.notify();
@@ -310,7 +312,7 @@ impl Desk {
         let told = self.told(cx).pop().filter(|_| !named && room > 110.);
         let mine = has_controls(window);
         // Where the AI changed something in several places, all of it can be kept at once.
-        let wet = w.editor.wet().len();
+        let (wet, careful) = w.wet_places();
         let inserting = self.open.is_some_and(|o| o.0 == Open::Insert);
         div()
             .id("bar")
@@ -347,13 +349,17 @@ impl Desk {
                     .on_click(cx.listener(|d, e: &gpui::ClickEvent, _, cx| d.opens(Open::Document, below(e.position()), cx))),
             )
             .children(told.map(|t| div().flex_none().ml(px(8.)).text_size(px(12.5)).text_color(light.faint).child(t)))
+            .children(self.crumb(cx))
             .child(div().flex_1())
             .when(wet > 1, |d| {
-                d.child(crate::note::small("keep-all", words::keep_all(wet), light, false).flex_none().mr(px(8.)).on_click(cx.listener(
-                    |d, _, _, cx| {
-                        d.writer.update(cx, |w, cx| w.dry(0..w.editor.blocks().len(), cx));
-                    },
-                )))
+                d.child(
+                    crate::note::small("keep-all", if careful == wet { words::see_each(wet) } else { words::keep_all(wet) }, light, false)
+                        .flex_none()
+                        .mr(px(8.))
+                        .on_click(cx.listener(|d, _, _, cx| {
+                            d.writer.update(cx, |w, cx| w.dry_all(cx));
+                        })),
+                )
             })
             .child(
                 div()
@@ -448,6 +454,74 @@ impl Desk {
         let x = top.x.max(px(12.)).min(size.width - px(WIDE + 12.));
         let row = row.with_animation("above", Animation::new(Duration::from_millis(120)), |d, t| d.opacity(t));
         Some(div().absolute().left(x).top(y).child(row).into_any_element())
+    }
+
+    /// Where the margin has no room for the chapters: the one being read, and behind it all of them.
+    fn crumb(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let w = self.writer.read(cx);
+        let light = w.light;
+        let (all, now) = crate::outline::chapters(w).filter(|_| crate::outline::is_tight(w))?;
+        let name = now.map_or_else(|| words::chapters().to_owned(), |n| crate::outline::name(w, all[n].0).to_owned());
+        let open = self.open.is_some_and(|o| o.0 == Open::Chapters);
+        Some(
+            pressable("chapters", open, light)
+                .h(px(32.))
+                .min_w_0()
+                .max_w(px(300.))
+                .ml(px(6.))
+                .pl(px(9.))
+                .pr(px(4.))
+                .gap(px(4.))
+                .text_size(px(13.))
+                .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(light.soft).child(name))
+                .child(svg().path("down").size(px(16.)).flex_none().text_color(light.faint))
+                .on_click(cx.listener(|d, e: &gpui::ClickEvent, _, cx| d.opens(Open::Chapters, below(e.position()), cx)))
+                .into_any_element(),
+        )
+    }
+
+    /// All chapters, with the pages they are on.
+    fn chapters(&self, light: Light, cx: &mut Context<Self>) -> gpui::Div {
+        let w = self.writer.read(cx);
+        let (all, now) = crate::outline::chapters(w).unwrap_or_default();
+        let high = (f32::from(w.frame.view.size.height) - 90.).max(160.);
+        let paged = !w.sheet.pages.is_empty();
+        let rows: Vec<_> = all
+            .iter()
+            .enumerate()
+            .map(|(k, (block, level))| {
+                let (block, here) = (*block, Some(k) == now);
+                let page = w.page_of(w.sheet.rows[block].top);
+                pressable("chapter", here, light)
+                    .id(("chapter", k))
+                    .w_full()
+                    .flex_none()
+                    .h(px(31.))
+                    .pl(px(10. + 14. * f32::from((*level).min(3))))
+                    .pr(px(10.))
+                    .gap(px(10.))
+                    .text_color(if *level == 0 { light.ink } else { light.soft })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(crate::outline::name(w, block).to_owned()),
+                    )
+                    .when(paged, |d| d.child(div().flex_none().text_size(px(12.)).text_color(light.faint).child(page.to_string())))
+            })
+            .collect();
+        let list = all.iter().zip(rows).fold(div().flex().flex_col(), |d, ((block, _), row)| {
+            let block = *block;
+            d.child(row.on_click(cx.listener(move |d, _, _, cx| {
+                d.open = None;
+                d.writer.update(cx, |w, cx| w.visit(block, cx));
+                cx.notify();
+            })))
+        });
+        div().w(px(320.)).child(div().id("chapter-list").p(px(5.)).max_h(px(high)).overflow_y_scroll().child(list))
     }
 
     /// What is written, or what is selected of it: all there is to say, and less for where there is less room.
@@ -825,6 +899,7 @@ impl Desk {
         let light = self.writer.read(cx).light;
         let row = |id: &'static str, on: bool| pressable(id, on, light).w_full().h(px(34.)).px(px(9.)).gap(px(9.));
         let inner = match open {
+            Open::Chapters => self.chapters(light, cx),
             Open::Document => self.documents(light, cx),
             Open::Print => self.press(light, cx),
             Open::Edit => {

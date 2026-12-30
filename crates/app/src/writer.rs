@@ -91,10 +91,15 @@ pub enum Do {
     Zoom(i8),
 }
 
+/// For one version of a document: which stretches of it lose something, and what, in words.
+type Losses = (u64, Vec<(Range<usize>, String)>);
+
 /// What the writer tells the window around it.
 pub enum Told {
     /// The words changed and want saving.
     Changed,
+    /// Something was done that they may not see.
+    Did(String),
     /// Something could not be done.
     Sorry(&'static str),
     /// The name in the margin was pressed.
@@ -201,6 +206,10 @@ pub struct Writer {
     pub asks: Vec<Ask>,
     pub fresh: Vec<Fresh>,
     pub drying: Vec<(Vec<Arc<Block>>, Instant)>,
+    /// Blocks in which only the numbers of articles were made to follow. Those were counted, so nothing is lost in them.
+    pub counted: Vec<Arc<Block>>,
+    /// What the wet ink leaves out, for one state of the document.
+    pub losses: std::cell::RefCell<Losses>,
     pub hold: Option<Hold>,
     pub mouse: Point<Pixels>,
     pub was_named: usize,
@@ -322,6 +331,8 @@ impl Writer {
         Self {
             asks: vec![],
             drying: vec![],
+            counted: vec![],
+            losses: std::cell::RefCell::new((u64::MAX, vec![])),
             fresh: vec![],
             caret: Caret { from: Area::default(), lit: now, moved: now, to: Area::default() },
             copied: None,
@@ -514,8 +525,12 @@ impl Writer {
 
     /// The page the view is on, and how many there are.
     pub fn page(&self) -> (usize, usize) {
-        let middle = self.scroll + self.frame.high() / 2. - DESK - HEAD;
-        (self.sheet.pages.partition_point(|p| p.from <= middle) + 1, self.sheet.pages.len() + 1)
+        (self.page_of(self.scroll + self.frame.high() / 2. - DESK - HEAD), self.sheet.pages.len() + 1)
+    }
+
+    /// The page a height of the sheet is on.
+    pub fn page_of(&self, y: f32) -> usize {
+        self.sheet.pages.partition_point(|p| p.from <= y) + 1
     }
 
     // The mouse
@@ -781,8 +796,12 @@ impl Writer {
                     }
                     let into = self.editor.head().block - blocks.start;
                     let count = blocks.len();
+                    let mut places = 0;
                     if self.editor.level(blocks.start).is_some_and(|l| l > 0) {
-                        self.editor.carry_chapter(blocks, to)
+                        let before: Vec<_> = self.editor.blocks().iter().map(Arc::as_ptr).collect();
+                        places = self.editor.carry_chapter(blocks, to);
+                        let wet = self.editor.wet().into_iter().flat_map(|r| &self.editor.blocks()[r]);
+                        self.counted.extend(wet.filter(|b| !before.contains(&Arc::as_ptr(b))).cloned());
                     } else {
                         self.editor.carry(blocks, to)
                     }
@@ -790,6 +809,9 @@ impl Writer {
                     self.mark(first..first + count);
                     self.changed(cx);
                     self.follow = false;
+                    if places > 0 {
+                        cx.emit(Told::Did(crate::words::counted(places)));
+                    }
                 }
             }
             Some(Hold::Blocks { blocks, from, to: None }) => {

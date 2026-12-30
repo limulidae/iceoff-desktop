@@ -922,13 +922,14 @@ impl Editor {
     }
 
     /// Several changes that are one to the person.
-    pub(crate) fn together(&mut self, with: impl FnOnce(&mut Self)) {
+    pub fn together<T>(&mut self, with: impl FnOnce(&mut Self) -> T) -> T {
         self.apart = true;
         self.groups += 1;
         self.group = self.groups;
-        with(self);
+        let made = with(self);
         self.group = 0;
         self.apart = true;
+        made
     }
 
     /// A number for changes that come one after the other and are taken back together.

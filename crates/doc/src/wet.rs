@@ -317,14 +317,27 @@ impl Editor {
 
     /// Puts back what stood there before any of the wet ink on some blocks.
     pub fn unwet(&mut self, blocks: Range<usize>) {
-        self.each_as(blocks, Block::original);
+        self.each_as(blocks, 0, Block::original);
     }
 
-    /// Lets the ink on some blocks dry. Where nothing was taken out, that changes nothing in the document.
+    /// Lets the ink on some stretches of blocks dry. Where nothing was taken out, that changes nothing in the document.
+    pub fn dry_all(&mut self, mut places: Vec<Range<usize>>) {
+        let group = self.new_group();
+        // From the end, so that what goes away moves none of the others.
+        places.sort_by_key(|p| std::cmp::Reverse(p.start));
+        for blocks in places {
+            self.dry_in(blocks, group);
+        }
+    }
+
     pub fn dry(&mut self, blocks: Range<usize>) {
+        self.dry_in(blocks, 0);
+    }
+
+    fn dry_in(&mut self, blocks: Range<usize>, group: u64) {
         let gone = |b: &Block| (0..b.slots()).any(|s| b.words(s).runs().iter().any(|r| r.look.gone));
         if self.blocks()[blocks.clone()].iter().any(|b| gone(b)) {
-            return self.each_as(blocks, Block::settled);
+            return self.each_as(blocks, group, Block::settled);
         }
         self.each_block(blocks, |b| {
             if is_wet(b)
@@ -335,13 +348,13 @@ impl Editor {
         });
     }
 
-    fn each_as(&mut self, blocks: Range<usize>, of: impl Fn(&Block) -> Option<Block>) {
+    fn each_as(&mut self, blocks: Range<usize>, group: u64, of: impl Fn(&Block) -> Option<Block>) {
         let made = self.blocks()[blocks.clone()].iter();
         let mut made: Vec<_> = made.filter_map(|b| if is_wet(b) { of(b).map(Arc::new) } else { Some(b.clone()) }).collect();
         if made.is_empty() && blocks.len() == self.blocks().len() {
             made.push(Arc::default());
         }
-        self.exchange(blocks, made, 0);
+        self.exchange(blocks, made, group);
     }
 }
 

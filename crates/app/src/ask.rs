@@ -337,14 +337,52 @@ impl Writer {
         cx.notify();
     }
 
+    /// What a stretch of wet ink leaves out that must not go unseen, in words.
+    pub fn loss(&self, blocks: &Range<usize>) -> Option<String> {
+        let mut known = self.losses.borrow_mut();
+        if known.0 != self.editor.version() {
+            let doc = self.editor.blocks();
+            let counted = |r: &Range<usize>| doc[r.clone()].iter().all(|b| self.counted.iter().any(|c| Arc::ptr_eq(b, c)));
+            let all = self.editor.wet().into_iter().filter(|r| !counted(r)).map(|r| (r.clone(), iceoff_doc::loss(doc, r)));
+            *known = (self.editor.version(), all.filter(|(_, l)| !l.is_empty()).map(|(r, l)| (r, crate::words::loss(&l))).collect());
+        }
+        known.1.iter().find(|k| k.0 == *blocks).map(|k| k.1.clone())
+    }
+
+    /// The person is content with everything. What leaves out a figure, a date or a name waits for a look of its own.
+    pub fn dry_all(&mut self, cx: &mut Context<Self>) {
+        let (careful, plain): (Vec<_>, Vec<_>) = self.editor.wet().into_iter().partition(|r| self.loss(r).is_some());
+        let more = plain.is_empty();
+        let since = Instant::now();
+        self.drying.extend(plain.into_iter().map(|r| (self.editor.blocks()[r].to_vec(), since)));
+        cx.notify();
+        // The next one down, and from the last back to the first.
+        let past = self.scroll + self.frame.high() * 0.25;
+        let tops: Vec<f32> = careful.iter().map(|r| self.sheet.rows[r.start].top).collect();
+        if let Some(top) = tops.iter().find(|t| more && **t > past).or(tops.first()) {
+            self.scroll_to(top - self.frame.high() * 0.2, true, cx);
+            if !more {
+                cx.emit(crate::writer::Told::Did(crate::words::look_first(careful.len())));
+            }
+        }
+    }
+
+    /// How many places have wet ink, and in how many of them something is left out.
+    pub fn wet_places(&self) -> (usize, usize) {
+        let wet = self.editor.wet();
+        (wet.len(), wet.iter().filter(|r| self.loss(r).is_some()).count())
+    }
+
     /// Ink that has had its time is dry.
     pub fn dry_out(&mut self, cx: &mut Context<Self>) {
+        let mut places: Vec<Range<usize>> = vec![];
         while let Some(k) = self.drying.iter().position(|d| d.1.elapsed().as_secs_f32() > DRYING) {
             let (these, _) = self.drying.remove(k);
-            if let Some(place) = find(self.editor.blocks(), &these) {
-                self.editor.dry(place);
-                cx.emit(crate::writer::Told::Changed);
-            }
+            places.extend(find(self.editor.blocks(), &these).filter(|p| places.iter().all(|o| o.end <= p.start || p.end <= o.start)));
+        }
+        if !places.is_empty() {
+            self.editor.dry_all(places);
+            cx.emit(crate::writer::Told::Changed);
         }
     }
 

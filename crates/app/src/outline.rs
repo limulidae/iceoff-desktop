@@ -24,22 +24,44 @@ fn wide(w: &Writer) -> f32 {
     (w.frame.left * w.frame.zoom - APART - LEFT).min(210.)
 }
 
-fn entries(w: &Writer) -> Vec<Entry> {
-    let tall = f32::from(w.frame.view.size.height);
-    if wide(w) < 96. || w.sheet.height() * w.frame.zoom < tall * 1.15 {
-        return vec![];
+/// Blocks that are headings with their levels, and which of them is being read.
+type Chapters = (Vec<(usize, u8)>, Option<usize>);
+
+/// The chapters of a document that is long enough to get lost in: their blocks and levels, and which one is being read.
+pub fn chapters(w: &Writer) -> Option<Chapters> {
+    if w.sheet.height() * w.frame.zoom < f32::from(w.frame.view.size.height) * 1.15 {
+        return None;
     }
     let of = |(i, r): (usize, &crate::sheet::Row)| match r.role() {
         Role::Heading(n) if !r.block.words(0).is_empty() && !r.block.is_gone() => Some((i, n)),
         _ => None,
     };
-    let all: Vec<(usize, u8)> = w.sheet.rows.iter().enumerate().filter_map(of).collect();
-    let Some(top) = all.iter().map(|e| e.1).min() else { return vec![] };
+    let mut all: Vec<(usize, u8)> = w.sheet.rows.iter().enumerate().filter_map(of).collect();
+    let top = all.iter().map(|e| e.1).min()?;
     if all.iter().filter(|e| e.1 == top).count() < 3 {
-        return vec![];
+        return None;
     }
+    all.iter_mut().for_each(|e| e.1 -= top);
     let line = w.scroll - HEAD + w.frame.high() * 0.3;
     let now = all.partition_point(|e| w.sheet.rows[e.0].top <= line).checked_sub(1);
+    Some((all, now))
+}
+
+/// Whether the margin is too narrow for them. Then they are in the bar.
+pub fn is_tight(w: &Writer) -> bool {
+    wide(w) < 96.
+}
+
+/// A chapter's name on one line. A date at the end of it is not part of it.
+pub fn name(w: &Writer, block: usize) -> &str {
+    let name = w.sheet.rows[block].block.words(0).text();
+    name.split('\t').next().unwrap_or(name)
+}
+
+fn entries(w: &Writer) -> Vec<Entry> {
+    let tall = f32::from(w.frame.view.size.height);
+    let Some((all, now)) = chapters(w).filter(|_| !is_tight(w)) else { return vec![] };
+    let top = 0;
     // The one being read opens to show what is in it.
     let open = now.and_then(|n| all[..=n].iter().rposition(|e| e.1 == top));
     let end = open.map_or(0, |o| all[o + 1..].iter().position(|e| e.1 == top).map_or(all.len(), |k| o + 1 + k));
@@ -47,7 +69,7 @@ fn entries(w: &Writer) -> Vec<Entry> {
         .iter()
         .enumerate()
         .filter(|(k, e)| e.1 == top || (e.1 == top + 1 && open.is_some_and(|o| *k > o && *k < end)))
-        .map(|(k, e)| Entry { block: e.0, current: Some(k) == now || Some(k) == open, level: e.1 - top, y: 0. })
+        .map(|(k, e)| Entry { block: e.0, current: Some(k) == now || Some(k) == open, level: e.1, y: 0. })
         .collect();
     let from = HEAD.max(tall * 0.12);
     // Of more than there is room for, those around the one being read.
@@ -93,10 +115,7 @@ pub fn paint(w: &Writer, window: &mut Window) {
     for e in &all {
         let left = LEFT + 14. * f32::from(e.level);
         let weight = if e.current && e.level == 0 { FontWeight::MEDIUM } else { FontWeight::NORMAL };
-        let name = w.sheet.rows[e.block].block.words(0).text();
-        // A date at the end of a heading's line is not part of its name.
-        let name = name.split('\t').next().unwrap_or(name);
-        let words = fitted(name, 13., weight, wide - 14. * f32::from(e.level), window);
+        let words = fitted(name(w, e.block), 13., weight, wide - 14. * f32::from(e.level), window);
         let color = if e.current || (over == Some(e.block) && w.hold.is_none()) { light.ink } else { light.soft.opacity(0.8) };
         let calm = if held.is_some_and(|h| h.0 == e.block) { 0.3 } else { calm };
         words.paint(at.to(left, e.y + (STEP - words.line_height()) / 2.), color.opacity(calm), light, window);

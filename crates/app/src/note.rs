@@ -70,7 +70,9 @@ pub fn all(writer: &Entity<Writer>, cx: &App) -> Vec<Placed> {
         } else if f32::from(w.at().point(0., bottom).y) <= f32::from(w.frame.view.top()) + BAR + 14. {
             above.push(top);
         } else {
-            notes.push((top, bottom, 32., ink(writer, range.clone(), w, !roomy)));
+            let loss = w.loss(&range);
+            let high = if loss.is_some() { 74. } else { 32. };
+            notes.push((top, bottom, high, ink(writer, range.clone(), loss, w, !roomy)));
         }
     }
     notes.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -89,7 +91,7 @@ fn away(writer: &Entity<Writer>, w: &Writer, below: bool, places: usize, to: f32
     let light = w.light;
     let one = div()
         .id(if below { "wet-below" } else { "wet-above" })
-        .occlude()
+        .block_mouse_except_scroll()
         .flex()
         .items_center()
         .justify_center()
@@ -127,7 +129,7 @@ fn card(id: impl Into<ElementId>, w: &Writer, over: bool) -> Stateful<Div> {
     let light = w.light;
     div()
         .id(id)
-        .occlude()
+        .block_mouse_except_scroll()
         .w(px(NOTE))
         .rounded(px(12.))
         .bg(light.note)
@@ -293,18 +295,25 @@ fn note(writer: &Entity<Writer>, a: &Ask, w: &Writer, over: bool, cx: &App) -> A
 }
 
 /// What to do with a stretch of wet ink.
-fn ink(writer: &Entity<Writer>, range: std::ops::Range<usize>, w: &Writer, over: bool) -> AnyElement {
+fn ink(writer: &Entity<Writer>, range: std::ops::Range<usize>, loss: Option<String>, w: &Writer, over: bool) -> AnyElement {
     let light = w.light;
     let (keep, back) = (range.clone(), range.clone());
-    card(("ink", range.start), w, over)
-        .w_auto()
+    let buttons = div()
         .flex()
         .gap(px(6.))
-        .p(px(6.))
-        .rounded(px(20.))
-        .when(!over, |d| d.bg(gpui::transparent_black()).p(px(0.)))
         .child(does(writer, small("keep", words::keep_it(), light, true), move |w, _, cx| w.dry(keep.clone(), cx)))
-        .child(does(writer, small("back", words::put_back(), light, false).bg(light.sheet), move |w, _, cx| w.unwet(back.clone(), cx)))
+        .child(does(writer, small("back", words::put_back(), light, false).bg(light.sheet), move |w, _, cx| w.unwet(back.clone(), cx)));
+    let bare = loss.is_none();
+    card(("ink", range.start), w, over)
+        .when(bare || over, |d| d.w_auto().max_w(px(NOTE)))
+        .when(bare, |d| d.rounded(px(20.)))
+        .p(px(6.))
+        .when(!over, |d| d.bg(gpui::transparent_black()).p(px(0.)))
+        .children(loss.map(|told| {
+            // Facts that are gone are looked at before anything is pressed, so they stand first.
+            div().pb(px(7.)).when(over, |d| d.pt(px(4.)).px(px(6.))).text_size(px(13.)).line_height(px(19.)).text_color(light.care).child(told)
+        }))
+        .child(buttons)
         .into_any_element()
 }
 
@@ -331,7 +340,7 @@ fn turning(writer: &Entity<Writer>, w: &Writer) -> Option<Placed> {
     };
     let one = div()
         .id("turn")
-        .occlude()
+        .block_mouse_except_scroll()
         .max_w(px(440.))
         .px(px(11.))
         .py(px(6.))
@@ -388,10 +397,13 @@ pub fn beside(writer: &Entity<Writer>, w: &Writer, named: usize, shown: f32) -> 
             .text_color(light.soft)
             .child(drop(light.wet))
             .child(words::begin_with_ai());
-        let first = does(writer, first.occlude(), move |w, window, cx| w.ask_about(0, window, cx));
+        let first = does(writer, first.block_mouse_except_scroll(), move |w, window, cx| w.ask_about(0, window, cx));
         return Some((first.into_any_element(), w.at().point(-8., r.bottom() + 58.)));
     }
     let middle = s.1 + s.2.base() - s.2.size() * 0.36;
+    if w.at().point(0., r.top + middle).y < w.frame.view.top() + px(BAR + 14.) {
+        return None;
+    }
     // A table has its own buttons there.
     let aside = if block.as_table().is_some() { 52. } else { 12. };
     let button = pressable("ask", false, light)
@@ -400,7 +412,7 @@ pub fn beside(writer: &Entity<Writer>, w: &Writer, named: usize, shown: f32) -> 
         .justify_center()
         .tooltip(hint(format!("{}  {}", words::ask_here(), words::keys("⌘J", "Ctrl+J")), light))
         .child(drop(light.wet.opacity(0.75 * shown)));
-    let button = does(writer, button.occlude(), move |w, window, cx| w.ask_about(named, window, cx));
+    let button = does(writer, button.block_mouse_except_scroll(), move |w, window, cx| w.ask_about(named, window, cx));
     Some((button.into_any_element(), w.at().point(w.frame.width, r.top + middle) + point(px(aside), px(-15.))))
 }
 
