@@ -71,10 +71,50 @@ pub fn all(writer: &Entity<Writer>, cx: &App) -> Vec<Placed> {
             above.push(top);
         } else {
             let loss = w.loss(&range);
-            let high = if loss.is_some() { 74. } else { 32. };
-            notes.push((top, bottom, high, ink(writer, range.clone(), loss, w, !roomy)));
+            let off = range.clone().find_map(|b| Some((b, w.off(b))).filter(|o| !o.1.is_empty()));
+            let high = if loss.is_some() { 74. } else { 32. } + if off.is_some() { 34. } else { 0. };
+            notes.push((top, bottom, high, ink(writer, range.clone(), loss, off, w, !roomy)));
         }
     }
+    // A total that was right until a figure above it was changed by hand.
+    for (i, t) in blocks.iter().enumerate().filter(|(_, b)| b.as_table().is_some()) {
+        let wet = || (0..t.slots()).any(|s| t.words(s).has(|l| l.wet.is_some() || l.gone));
+        let off = w.off(i);
+        if !off.is_empty() && !wet() && !asked.iter().any(|(r, _)| r.contains(&i)) {
+            let (top, bottom) = (rows[i].bottom() - 30., rows[i].bottom());
+            if near(top, bottom) {
+                notes.push((
+                    top,
+                    bottom,
+                    32.,
+                    card(("sum", i), w, false)
+                        // Past the table's own buttons, while they are there.
+                        .when(roomy && w.editor.head().block == i, |d| d.ml(px(36.)))
+                        .w_auto()
+                        .bg(gpui::transparent_black())
+                        .child(sums(writer, i, &off, w))
+                        .into_any_element(),
+                ));
+            }
+        }
+    }
+    // And where the text still tells an old total.
+    for echo in &w.echoes {
+        let mut places: Vec<usize> = echo.places(blocks).into_iter().map(|p| p.0).collect();
+        places.dedup();
+        for i in places {
+            let (top, bottom) = (rows[i].top, rows[i].bottom());
+            if f32::from(w.at().point(0., top).y) >= f32::from(w.frame.view.bottom()) - 30. {
+                below.push(top);
+            } else if f32::from(w.at().point(0., bottom).y) <= f32::from(w.frame.view.top()) + BAR + 14. {
+                above.push(top);
+            } else {
+                notes.push((top, bottom, 32., told(writer, i, echo, w, !roomy)));
+            }
+        }
+    }
+    above.sort_by(f32::total_cmp);
+    below.sort_by(f32::total_cmp);
     notes.sort_by(|a, b| a.0.total_cmp(&b.0));
     for (top, bottom, high, one) in notes {
         made.push((one, place(top, bottom, high)));
@@ -295,7 +335,42 @@ fn note(writer: &Entity<Writer>, a: &Ask, w: &Writer, over: bool, cx: &App) -> A
 }
 
 /// What to do with a stretch of wet ink.
-fn ink(writer: &Entity<Writer>, range: std::ops::Range<usize>, loss: Option<String>, w: &Writer, over: bool) -> AnyElement {
+/// Totals that no longer add up are put right with a press.
+fn sums(writer: &Entity<Writer>, block: usize, off: &[iceoff_doc::Off], w: &Writer) -> AnyElement {
+    let light = w.light;
+    let one = small("sum", words::add_up(off), light, false).bg(light.sheet);
+    div().flex().child(does(writer, one, move |w, _, cx| w.add_up(block, cx))).into_any_element()
+}
+
+/// An old total in a paragraph: tell the new one, or leave it.
+fn told(writer: &Entity<Writer>, block: usize, echo: &iceoff_doc::Echo, w: &Writer, over: bool) -> AnyElement {
+    let light = w.light;
+    let (new, old) = (echo.clone(), echo.clone());
+    let buttons = div()
+        .flex()
+        .gap(px(6.))
+        .child(does(writer, small("tell", words::tell(echo), light, false).bg(light.sheet), move |w, _, cx| w.tell_total(block, &new, cx)))
+        .child(does(writer, small("leave", words::leave(), light, false).bg(light.sheet), move |w, _, cx| {
+            w.echoes.retain(|e| *e != old);
+            cx.notify();
+        }));
+    card(("told", block), w, over)
+        .w_auto()
+        .rounded(px(20.))
+        .when(over, |d| d.p(px(6.)))
+        .when(!over, |d| d.bg(gpui::transparent_black()))
+        .child(buttons)
+        .into_any_element()
+}
+
+fn ink(
+    writer: &Entity<Writer>,
+    range: std::ops::Range<usize>,
+    loss: Option<String>,
+    off: Option<(usize, Vec<iceoff_doc::Off>)>,
+    w: &Writer,
+    over: bool,
+) -> AnyElement {
     let light = w.light;
     let (keep, back) = (range.clone(), range.clone());
     let buttons = div()
@@ -303,7 +378,7 @@ fn ink(writer: &Entity<Writer>, range: std::ops::Range<usize>, loss: Option<Stri
         .gap(px(6.))
         .child(does(writer, small("keep", words::keep_it(), light, true), move |w, _, cx| w.dry(keep.clone(), cx)))
         .child(does(writer, small("back", words::put_back(), light, false).bg(light.sheet), move |w, _, cx| w.unwet(back.clone(), cx)));
-    let bare = loss.is_none();
+    let bare = loss.is_none() && off.is_none();
     card(("ink", range.start), w, over)
         .when(bare || over, |d| d.w_auto().max_w(px(NOTE)))
         .when(bare, |d| d.rounded(px(20.)))
@@ -313,6 +388,7 @@ fn ink(writer: &Entity<Writer>, range: std::ops::Range<usize>, loss: Option<Stri
             // Facts that are gone are looked at before anything is pressed, so they stand first.
             div().pb(px(7.)).when(over, |d| d.pt(px(4.)).px(px(6.))).text_size(px(13.)).line_height(px(19.)).text_color(light.care).child(told)
         }))
+        .children(off.map(|(block, off)| div().pb(px(7.)).child(sums(writer, block, &off, w))))
         .child(buttons)
         .into_any_element()
 }

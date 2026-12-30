@@ -176,7 +176,8 @@ pub fn loss(document: &[Arc<Block>], blocks: Range<usize>) -> Loss {
     let names = names(document);
     let (mut old, mut new): (Vec<Placed>, Vec<Placed>) = (vec![], vec![]);
     for b in &document[blocks.clone()] {
-        for slot in 0..b.slots() {
+        let counted = if let Block::Table(t) = &**b { crate::sums::counted(t) } else { vec![] };
+        for slot in (0..b.slots()).filter(|s| !counted.contains(s)) {
             told(b, slot, Rich::original, &names, &mut old);
             told(b, slot, Rich::settled, &names, &mut new);
         }

@@ -6,6 +6,7 @@ mod editor;
 mod facts;
 mod place;
 mod rich;
+mod sums;
 mod typed;
 mod wet;
 
@@ -15,4 +16,5 @@ pub use editor::{Editor, Line, Reach};
 pub use facts::{Loss, loss};
 pub use place::{Extent, Place, Selection};
 pub use rich::{Look, Marker, Rich, Run, Trait};
+pub use sums::{Echo, Off, Sums, mended};
 pub use wet::{soak, wet_in};

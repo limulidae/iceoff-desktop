@@ -221,6 +221,35 @@ pub fn loss(l: &iceoff_doc::Loss) -> String {
     }
 }
 
+/// What putting a table's totals right does.
+pub fn add_up(off: &[iceoff_doc::Off]) -> String {
+    match (off, is_chinese()) {
+        ([one], true) => format!("合計改成 {}", one.should),
+        ([one], false) => format!("Make the total {}", one.should),
+        (all, true) => format!("{} 個合計跟著改", all.len()),
+        (all, false) => format!("Put {} totals right", all.len()),
+    }
+}
+
+/// The text still tells totals as they were.
+pub fn still_told(was: &str, places: usize, figures: usize) -> String {
+    match (figures, is_chinese()) {
+        (1, true) => format!("內文還有 {places} 處寫著 {was}"),
+        (1, false) if places == 1 => format!("The text still says {was} in 1 place"),
+        (1, false) => format!("The text still says {was} in {places} places"),
+        (_, true) => format!("內文還有 {places} 處寫著原來的合計"),
+        (_, false) => format!("The text still tells the old totals in {places} places"),
+    }
+}
+
+pub fn tell(echo: &iceoff_doc::Echo) -> String {
+    if is_chinese() { format!("{} 改成 {}", echo.was, echo.is) } else { format!("Make {} {}", echo.was, echo.is) }
+}
+
+pub fn leave() -> &'static str {
+    if is_chinese() { "不用" } else { "Leave it" }
+}
+
 pub fn see_each(n: usize) -> String {
     if is_chinese() { format!("{n} 處要你看過") } else { format!("{n} to look at") }
 }

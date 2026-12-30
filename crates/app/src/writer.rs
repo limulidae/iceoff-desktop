@@ -93,6 +93,8 @@ pub enum Do {
 
 /// For one version of a document: which stretches of it lose something, and what, in words.
 type Losses = (u64, Vec<(Range<usize>, String)>);
+/// Totals that do not add up any more, for one state of the document, by their block.
+type Offs = (u64, iceoff_doc::Sums, Vec<(usize, Vec<iceoff_doc::Off>)>);
 
 /// What the writer tells the window around it.
 pub enum Told {
@@ -210,6 +212,9 @@ pub struct Writer {
     pub counted: Vec<Arc<Block>>,
     /// What the wet ink leaves out, for one state of the document.
     pub losses: std::cell::RefCell<Losses>,
+    pub offs: std::cell::RefCell<Offs>,
+    /// Totals that were put right, and may still be told in the text as they were.
+    pub echoes: Vec<iceoff_doc::Echo>,
     pub hold: Option<Hold>,
     pub mouse: Point<Pixels>,
     pub was_named: usize,
@@ -333,6 +338,8 @@ impl Writer {
             drying: vec![],
             counted: vec![],
             losses: std::cell::RefCell::new((u64::MAX, vec![])),
+            echoes: vec![],
+            offs: std::cell::RefCell::new((u64::MAX, iceoff_doc::Sums::default(), vec![])),
             fresh: vec![],
             caret: Caret { from: Area::default(), lit: now, moved: now, to: Area::default() },
             copied: None,

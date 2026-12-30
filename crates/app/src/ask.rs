@@ -10,7 +10,7 @@ use futures::StreamExt;
 use futures::channel::mpsc;
 use gpui::{AppContext, Context, Entity, Focusable, Window};
 use iceoff_ai::{Answer, Event, Owl, Passage, Why, answer, question};
-use iceoff_doc::{Block, Extent, soak};
+use iceoff_doc::{Block, Echo, Extent, Off, Rich, soak};
 
 use crate::field::{Field, Said};
 use crate::words;
@@ -349,9 +349,61 @@ impl Writer {
         known.1.iter().find(|k| k.0 == *blocks).map(|k| k.1.clone())
     }
 
+    /// The totals of a table that were right and no longer are.
+    pub fn off(&self, block: usize) -> Vec<Off> {
+        let mut known = self.offs.borrow_mut();
+        let (version, sums, all) = &mut *known;
+        if *version != self.editor.version() {
+            *version = self.editor.version();
+            let tables = || self.editor.blocks().iter().enumerate().filter_map(|(i, b)| Some((i, b.as_table()?)));
+            tables().for_each(|(_, t)| sums.learn(t));
+            *all = tables().map(|(i, t)| (i, sums.off(t))).filter(|(_, o)| !o.is_empty()).collect();
+        }
+        all.iter().find(|o| o.0 == block).map(|o| o.1.clone()).unwrap_or_default()
+    }
+
+    /// Puts the totals of a table right.
+    pub fn add_up(&mut self, block: usize, cx: &mut Context<Self>) {
+        let off = self.off(block);
+        let Some(t) = self.editor.blocks().get(block).and_then(|b| b.as_table()).filter(|_| !off.is_empty()) else { return };
+        let right = Arc::new(Block::Table(iceoff_doc::mended(t, &off)));
+        for new in off.iter().filter_map(|o| Echo::of(t, o)) {
+            // One that goes on from there still stands in the text as it was at first.
+            match self.echoes.iter_mut().find(|e| e.is == new.was) {
+                Some(e) => e.is = new.is,
+                None => self.echoes.push(new),
+            }
+        }
+        let group = self.editor.new_group();
+        self.editor.exchange(block..block + 1, vec![right], group);
+        let places: Vec<_> = self.echoes.iter().map(|e| (e, e.places(self.editor.blocks()).len())).filter(|e| e.1 > 0).collect();
+        if let Some((e, _)) = places.first() {
+            let count = places.iter().map(|p| p.1).sum();
+            cx.emit(crate::writer::Told::Did(words::still_told(&e.was, count, places.len())));
+        }
+        cx.emit(crate::writer::Told::Changed);
+        cx.notify();
+    }
+
+    /// Tells the new total in a paragraph too.
+    pub fn tell_total(&mut self, block: usize, echo: &Echo, cx: &mut Context<Self>) {
+        let mut places = echo.places(self.editor.blocks());
+        places.retain(|p| p.0 == block);
+        let Some(mut now) = self.editor.blocks().get(block).map(|b| (**b).clone()).filter(|_| !places.is_empty()) else { return };
+        for (_, range) in places.into_iter().rev() {
+            let words = now.words_mut(0);
+            let look = words.look_at(range.end);
+            words.splice(range, &Rich::with(&echo.is, look));
+        }
+        let group = self.editor.new_group();
+        self.editor.exchange(block..block + 1, vec![Arc::new(now)], group);
+        cx.emit(crate::writer::Told::Changed);
+        cx.notify();
+    }
+
     /// The person is content with everything. What leaves out a figure, a date or a name waits for a look of its own.
     pub fn dry_all(&mut self, cx: &mut Context<Self>) {
-        let (careful, plain): (Vec<_>, Vec<_>) = self.editor.wet().into_iter().partition(|r| self.loss(r).is_some());
+        let (careful, plain): (Vec<_>, Vec<_>) = self.editor.wet().into_iter().partition(|r| self.is_careful(r));
         let more = plain.is_empty();
         let since = Instant::now();
         self.drying.extend(plain.into_iter().map(|r| (self.editor.blocks()[r].to_vec(), since)));
@@ -367,10 +419,15 @@ impl Writer {
         }
     }
 
+    /// Whether a change is one to look at before it is kept.
+    fn is_careful(&self, blocks: &Range<usize>) -> bool {
+        self.loss(blocks).is_some() || blocks.clone().any(|b| !self.off(b).is_empty())
+    }
+
     /// How many places have wet ink, and in how many of them something is left out.
     pub fn wet_places(&self) -> (usize, usize) {
         let wet = self.editor.wet();
-        (wet.len(), wet.iter().filter(|r| self.loss(r).is_some()).count())
+        (wet.len(), wet.iter().filter(|r| self.is_careful(r)).count())
     }
 
     /// Ink that has had its time is dry.
