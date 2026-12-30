@@ -53,7 +53,7 @@ function Window($path) {
   throw "No window of $path"
 }
 function Build { (Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\iceoff -ErrorAction SilentlyContinue).Build }
-function Type($keys) { [System.Windows.Forms.SendKeys]::SendWait($keys) }
+function Send-Keys($keys) { [System.Windows.Forms.SendKeys]::SendWait($keys) }
 
 $place = "$env:LOCALAPPDATA\Programs\iceoff\iceoff.exe"
 $log = "$env:LOCALAPPDATA\iceoff\install.log"
@@ -76,7 +76,7 @@ function Load {
     Start-Sleep 6
     Picture "what Windows says" | Out-Host
     # "Don't run" is the button that has the keys.
-    Type "{ESC}"
+    Send-Keys "{ESC}"
     Start-Sleep 2
     Picture "after saying no" | Out-Host
     Unblock-File $file
@@ -146,19 +146,19 @@ All | Stop-Process; Start-Sleep 1
 
 "--- One that does not start"
 $w = Start-With "broken"
-[Screen]::Press($w, 400, 400); Type "{END} kept-1"
+[Screen]::Press($w, 400, 400); Send-Keys "{END} kept-1"
 [Screen]::Press($w, -335, 24); Start-Sleep 1
 [Screen]::Press($w, -210, 135); Start-Sleep 9
 Picture "does not start"
 Check "the old one is back" ((Get-FileHash $place).Hash -eq (Get-FileHash "$one\iceoff-windows-x64.exe").Hash)
 Check "what was typed is there" ((Get-Content "$papers\contract.iceoff" -Raw) -match "kept-1")
-Type "{ESC}"; [Screen]::Press($w, 400, 400); Type "{END} kept-2"; Start-Sleep 2
+Send-Keys "{ESC}"; [Screen]::Press($w, 400, 400); Send-Keys "{END} kept-2"; Start-Sleep 2
 Check "it can be written on" ((Get-Content "$papers\contract.iceoff" -Raw) -match "kept-2")
 All | Stop-Process; Start-Sleep 1
 
 "--- A good one"
 $w = Start-With "new"
-[Screen]::Press($w, 400, 400); Type "{END} kept-3"
+[Screen]::Press($w, 400, 400); Send-Keys "{END} kept-3"
 $before = (All)[0].Id
 [Screen]::Press($w, -335, 24); Start-Sleep 1
 [Screen]::Press($w, -210, 190); Start-Sleep 1
@@ -190,7 +190,7 @@ $w = Window $place
 [Screen]::MoveWindow($w, 0, 0, 1010, 720, $true) | Out-Null
 Start-Sleep 1
 $held = [System.IO.File]::Open("$papers\word.docx", "Open", "ReadWrite", "Read")
-[Screen]::Press($w, 400, 400); Type "{END} kept-4"; Start-Sleep 2
+[Screen]::Press($w, 400, 400); Send-Keys "{END} kept-4"; Start-Sleep 2
 Picture "Word has it open"
 [Screen]::Press($w, -22, 24); Start-Sleep 2
 Picture "kept beside it"
