@@ -6,6 +6,7 @@ mod keep;
 mod names;
 mod paint;
 mod plan;
+mod sieve;
 mod typing;
 
 use std::path::{Path, PathBuf};
@@ -17,7 +18,7 @@ use gpui::{
     ParentElement, Pixels, Point, Render, SharedString, Stateful, Styled, Subscription, Task, Window, WindowBounds, anchored, canvas, deferred, div,
     point, prelude::*, px, rgb, svg,
 };
-use iceoff_calc::{Across, Area, At, Book, COLUMNS, Down, Format, Id, Ink, ROWS, Value};
+use iceoff_calc::{Across, Area, At, Book, COLUMNS, Down, Format, Id, Ink, Only, ROWS, Value};
 use iceoff_doc::Trait;
 
 use crate::bar::{button, framed, is_night, pressable};
@@ -49,9 +50,22 @@ enum Open {
     Ink,
     More,
     Renew,
+    /// Which rows are to be seen.
+    Sieve,
     /// What can be done with a sheet.
     Sheet(u32),
     Size,
+}
+
+/// The card for a column of a table.
+struct Sieve {
+    table: Area,
+    column: u32,
+    kind: sieve::Kind,
+    /// Too many different numbers to pick from.
+    is_measured: bool,
+    items: Vec<sieve::Item>,
+    field: Entity<Field>,
 }
 
 pub struct Board {
@@ -64,6 +78,7 @@ pub struct Board {
     going: Option<Entity<Field>>,
     naming: Option<(u32, Entity<Field>)>,
     finding: Option<Entity<Field>>,
+    sieve: Option<Sieve>,
     found: (Vec<Id>, usize),
     sorry: Option<SharedString>,
     saving: Option<Task<()>>,
@@ -134,6 +149,11 @@ impl Board {
                     d.open = Some((Open::Cells, *at));
                     cx.notify();
                 }
+                Told::Sieve(table, column) => {
+                    if !d.is_sieving(*table, *column) {
+                        d.sieves(*table, *column, window, cx);
+                    }
+                }
                 Told::Sheet => {
                     d.open = None;
                     cx.notify();
@@ -153,6 +173,7 @@ impl Board {
             cells,
             chosen: false,
             finding: None,
+            sieve: None,
             found: (vec![], 0),
             going: None,
             keep: Arc::new(Mutex::new(keep)),
@@ -186,7 +207,8 @@ impl Board {
     // Keeping
 
     fn save_soon(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.open = None;
+        // One picks several things from that card.
+        self.open = self.open.filter(|o| o.0 == Open::Sieve);
         self.unsaved = true;
         self.saving = Some(cx.spawn_in(window, async move |this, cx| {
             let mut wait = 700;
@@ -285,7 +307,7 @@ impl Board {
             c.drawn.borrow_mut().clear();
             cx.notify();
         });
-        for f in self.finding.iter().chain(&self.going).chain(self.naming.iter().map(|n| &n.1)) {
+        for f in self.finding.iter().chain(&self.going).chain(self.naming.iter().map(|n| &n.1)).chain(self.sieve.iter().map(|s| &s.field)) {
             f.update(cx, |f, _| f.light = light);
         }
         cx.notify();
@@ -516,8 +538,18 @@ impl Board {
             (3, 11., gap()),
             (0, 32., self.tool("sum", format!("{}  {}", words::total(), keys("⌥⇧=", "Alt+=")), Cell::Sum, false, light, cx)),
             (1, 32., self.tool("table", words::dress().to_owned(), Cell::Dress, false, light, cx)),
-            (5, 32., self.tool("grow", words::sort_up().to_owned(), Cell::Sort { down: false }, false, light, cx)),
-            (5, 32., self.tool("shrink", words::sort_down().to_owned(), Cell::Sort { down: true }, false, light, cx)),
+            (
+                4,
+                32.,
+                self.tool(
+                    "sieve",
+                    format!("{}  {}", words::look_at(), keys("⇧⌘L", "Ctrl+Shift+L")),
+                    Cell::Sieve,
+                    self.open.is_some_and(|o| o.0 == Open::Sieve),
+                    light,
+                    cx,
+                ),
+            ),
         ]
     }
 
@@ -638,6 +670,7 @@ impl Board {
                 .on_click(cx.listener(|d, _, window, cx| d.go_to(window, cx)))
                 .into_any_element(),
         };
+        let seen = self.seen(light, cx);
         let cells = self.cells.clone();
         let content = canvas(
             {
@@ -662,6 +695,7 @@ impl Board {
             .border_color(light.line)
             .child(place)
             .child(div().w(px(1.)).h(px(18.)).flex_none().bg(light.line))
+            .children(seen)
             .child(div().id("content").flex_1().h_full().mx(px(12.)).cursor(CursorStyle::IBeam).child(content).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|d, e: &MouseDownEvent, window, cx| {
@@ -816,7 +850,8 @@ impl Board {
     fn totals(&self, light: Light, cx: &Context<Self>) -> Vec<AnyElement> {
         let c = self.cells.read(cx);
         let (sum, format) = c.sum_chosen();
-        if sum.full < 2 {
+        let seen = c.seen_column();
+        if sum.full < 2 || seen.is_some() && sum.numbers == 0 {
             return vec![];
         }
         let write = |n: f64| if format.is_general() { grouped((n * 100.).round() / 100.) } else { format.show(&Value::Number(n), 15).text };
@@ -830,7 +865,11 @@ impl Board {
                 .child(div().font_weight(FontWeight::MEDIUM).child(value))
         };
         let mut made = vec![];
-        if sum.numbers > 0 {
+        if let Some(a) = seen {
+            let name = c.shown((c.sheet, At::new(a.from.row - 1, a.from.column)), 11);
+            made.push(div().px(px(8.)).text_size(px(12.5)).text_color(light.accent).child(words::seen_of(&name)).into_any_element());
+            made.push(one(words::total(), write(sum.sum)).px(px(8.)).into_any_element());
+        } else if sum.numbers > 0 {
             let total = pressable("total", false, light).h(px(27.)).px(px(8.)).child(one(words::total(), write(sum.sum)));
             made.push(
                 total
@@ -838,6 +877,8 @@ impl Board {
                     .on_click(cx.listener(|d, _, window, cx| d.cell(&Cell::Sum, window, cx)))
                     .into_any_element(),
             );
+        }
+        if sum.numbers > 0 {
             let average = sum.sum / sum.numbers as f64;
             let few = if format.is_general() { grouped((average * 100.).round() / 100.) } else { write(average) };
             made.push(one(words::average(), few).px(px(8.)).into_any_element());
@@ -948,8 +989,18 @@ impl Board {
             ((0, 0), false) => words::freeze(),
             _ => words::unfreeze(),
         };
-        list.child(line())
-            .child(cell("up", words::sort_up().to_owned(), Cell::Sort { down: false }))
+        list = list.child(line());
+        if let Some(t) = c.table_at(c.anchor).filter(|t| c.anchor.row > t.from.row && a.is_one()) {
+            let what = c.shown((c.sheet, c.anchor), 11);
+            let short: String = if what.chars().count() > 9 { what.chars().take(8).chain(['…']).collect() } else { what };
+            let name = words::see_only(if short.is_empty() { words::blank() } else { &short });
+            let _ = t;
+            list = list.child(cell("alike", name, Cell::Alike));
+        }
+        if c.s().filters.iter().any(iceoff_calc::Filter::is_on) {
+            list = list.child(cell("every", words::see_all().to_owned(), Cell::Every));
+        }
+        list.child(cell("up", words::sort_up().to_owned(), Cell::Sort { down: false }))
             .child(cell("down", words::sort_down().to_owned(), Cell::Sort { down: true }))
             .child(line())
             .child(cell("freeze", freeze.to_owned(), Cell::Freeze))
@@ -1020,6 +1071,7 @@ impl Board {
         let inner = match open {
             Open::Cells => self.cells_menu(light, cx),
             Open::Sheet(id) => self.sheet_menu(id, light, cx),
+            Open::Sieve => self.sieve_card(light, cx)?,
             Open::Document => self.documents(light, cx),
             Open::Ink => self.colours(false, light, cx),
             Open::Fill => self.colours(true, light, cx),
@@ -1130,8 +1182,10 @@ impl Board {
                 cx,
             ),
         };
-        let card = frame::card(inner, light).on_mouse_down_out(cx.listener(|d, _, _, cx| {
-            d.open = None;
+        let card = frame::card(inner, light).on_mouse_down_out(cx.listener(|d, _, window, cx| {
+            if d.open.take().is_some_and(|o| o.0 == Open::Sieve) {
+                window.focus(&d.cells.focus_handle(cx), cx);
+            }
             cx.notify();
         }));
         Some(deferred(anchored().position(at).snap_to_window_with_margin(px(8.)).child(card)).with_priority(1).into_any_element())
@@ -1256,6 +1310,385 @@ impl Board {
 }
 
 impl Board {
+    // Looking at some rows only
+
+    fn is_sieving(&self, table: Area, column: u32) -> bool {
+        self.open.is_some_and(|o| o.0 == Open::Sieve) && self.sieve.as_ref().is_some_and(|s| (s.table, s.column) == (table, column))
+    }
+
+    /// Opens the card for a column, under its heading.
+    fn sieves(&mut self, table: Area, column: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let c = self.cells.read(cx);
+        let light = c.light;
+        let head = At::new(table.from.row, column);
+        let mut b = c.spot(head.into());
+        if b.top() < c.view.top() + px(paint::HEAD) {
+            // Scrolled away: where the cell is that it was asked from.
+            b = c.spot(c.anchor.into());
+        }
+        let all = c.book.among(c.sheet, table, column);
+        let kind = sieve::kind(&all);
+        let ghost = match kind {
+            sieve::Kind::Words => words::type_words(),
+            sieve::Kind::Numbers => words::type_numbers(),
+            sieve::Kind::Days => words::type_days(),
+        };
+        let field = cx.new(|cx| Field::new("", ghost, light, cx));
+        window.focus(&field.focus_handle(cx), cx);
+        cx.subscribe_in(&field, window, |d, f, said: &Said, window, cx| match said {
+            Said::Changed => cx.notify(),
+            Said::Enter(_) => {
+                let text = f.read(cx).text().to_owned();
+                if let Some(only) = d.sieve.as_ref().and_then(|s| sieve::asks(&text, s.kind, iceoff_calc::this_year())) {
+                    d.asks(Some(only), cx);
+                }
+                d.no_sieve(window, cx);
+            }
+            Said::Leave => d.no_sieve(window, cx),
+        })
+        .detach();
+        self.sieve = Some(Sieve { column, field, is_measured: sieve::is_measured(&all), items: sieve::items(&all), kind, table });
+        self.open = Some((Open::Sieve, point(b.left() - px(4.), b.bottom() + px(5.))));
+        cx.notify();
+    }
+
+    fn no_sieve(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = None;
+        window.focus(&self.cells.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn asks(&mut self, only: Option<Only>, cx: &mut Context<Self>) {
+        if let Some((table, column)) = self.sieve.as_ref().map(|s| (s.table, s.column)) {
+            self.cells.update(cx, |c, cx| c.ask(table, column, only, cx));
+        }
+        cx.notify();
+    }
+
+    fn sieve_card(&self, light: Light, cx: &Context<Self>) -> Option<Div> {
+        const MOST: usize = 200;
+        let s = self.sieve.as_ref()?;
+        let c = self.cells.read(cx);
+        let head = At::new(s.table.from.row, s.column);
+        let name = c.shown((c.sheet, head), 11);
+        let now = c.book.filter_at(c.sheet, head).and_then(|f| f.only.iter().find(|o| o.0 == s.column)).map(|o| o.1.clone());
+        let typed = s.field.read(cx).text().trim().to_owned();
+        let line = || div().h(px(1.)).flex_none().mx(px(9.)).my(px(5.)).bg(light.line);
+        let sort = |id: &'static str, name: &str, down: bool| {
+            let at = At::new(s.table.from.row + 1, s.column);
+            pressable(id, false, light)
+                .h(px(30.))
+                .flex_1()
+                .justify_center()
+                .gap(px(4.))
+                .text_size(px(13.))
+                .child(svg().path(id).size(px(18.)).text_color(light.soft))
+                .child(name.to_owned())
+                .on_click(cx.listener(move |d, _, window, cx| {
+                    d.cells.update(cx, |c, cx| c.choose(At::new(at.row - 1, at.column), false, cx));
+                    d.cell(&Cell::Sort { down }, window, cx);
+                }))
+        };
+        // How many rows there would be is worth more than a word about it.
+        let asks = |id: usize, only: Only| {
+            let rows = if id == 9 { words::rows(c.book.would_see(c.sheet, s.table, s.column, &only)) } else { String::new() };
+            let text = sieve::said(&only, s.kind);
+            let on = now.as_ref() == Some(&only);
+            let to = if on { None } else { Some(only.clone()) };
+            self.row("asks", text, rows, light)
+                .id(("asks", id))
+                .when(on, |d| d.bg(light.on).text_color(light.accent))
+                .on_click(cx.listener(move |d, _, _, cx| d.asks(to.clone(), cx)))
+        };
+        let mut list = div().id("among").flex().flex_col().max_h(px(268.)).overflow_y_scroll();
+        let mut left = 0;
+        if typed.is_empty() && s.is_measured {
+            let all = [
+                Only::Top { least: false, many: 10., percent: false },
+                Only::Top { least: true, many: 10., percent: false },
+                Only::Mean { above: true },
+                Only::Mean { above: false },
+            ];
+            for (i, o) in all.into_iter().enumerate() {
+                list = list.child(asks(i, o));
+            }
+        }
+        if let Some(o) = sieve::asks(&typed, s.kind, iceoff_calc::this_year()) {
+            list = list.child(asks(9, o));
+        } else if let Some(o) = now.clone().filter(|o| typed.is_empty() && !matches!(o, Only::These { .. }))
+            && !(s.is_measured && matches!(o, Only::Top { many: 10., percent: false, .. } | Only::Mean { .. }))
+        {
+            list = list.child(asks(10, o));
+        }
+        if !s.is_measured || !typed.is_empty() {
+            let low = typed.to_lowercase();
+            let fits: Vec<&sieve::Item> = s.items.iter().filter(|i| low.is_empty() || i.label.to_lowercase().contains(&low)).collect();
+            left = fits.len().saturating_sub(MOST);
+            for (n, i) in fits.into_iter().take(MOST).enumerate() {
+                let on = now.as_ref().is_some_and(|o| sieve::has(o, &i.pick));
+                let (one, other) = (i.pick.clone(), i.pick.clone());
+                let group = SharedString::from(format!("among{n}"));
+                let mark = div().size(px(16.)).flex_none().rounded(px(5.)).flex().items_center().justify_center().map(|d| {
+                    if on {
+                        d.bg(light.accent).child(svg().path("check").size(px(15.)).text_color(light.sheet))
+                    } else {
+                        d.border_1().border_color(light.faint.opacity(0.7))
+                    }
+                });
+                list = list.child(
+                    pressable("one", false, light)
+                        .id(("one", n))
+                        .group(group.clone())
+                        .w_full()
+                        .h(px(31.))
+                        .pl(px(9.))
+                        .pr(px(5.))
+                        .gap(px(9.))
+                        .child(mark)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .when(i.pick == sieve::Pick::Blank, |d| d.text_color(light.faint))
+                                .child(i.label.clone()),
+                        )
+                        .child(
+                            div()
+                                .relative()
+                                .h(px(23.))
+                                .w(px(58.))
+                                .flex()
+                                .items_center()
+                                .justify_end()
+                                .child(
+                                    div()
+                                        .pr(px(5.))
+                                        .text_size(px(12.))
+                                        .text_color(light.faint)
+                                        .child(i.rows.to_string())
+                                        .group_hover(group.clone(), |s| s.opacity(0.)),
+                                )
+                                .child(
+                                    div()
+                                        .id(("without", n))
+                                        .absolute()
+                                        .right_0()
+                                        .h(px(23.))
+                                        .px(px(7.))
+                                        .flex()
+                                        .items_center()
+                                        .rounded(px(6.))
+                                        .text_size(px(12.))
+                                        .text_color(light.soft)
+                                        .opacity(0.)
+                                        .group_hover(group, |s| s.opacity(1.))
+                                        .hover(move |s| s.bg(light.on).text_color(light.accent))
+                                        .child(words::leave_out())
+                                        .on_click(cx.listener(move |d, _, _, cx| {
+                                            cx.stop_propagation();
+                                            let only = d.sieve_now(cx);
+                                            let next = d.sieve.as_ref().and_then(|s| sieve::without(only.as_ref(), &s.items, &other));
+                                            d.asks(next, cx);
+                                        })),
+                                ),
+                        )
+                        .on_click(cx.listener(move |d, _, _, cx| {
+                            let only = d.sieve_now(cx);
+                            let next = d.sieve.as_ref().and_then(|s| sieve::pressed(only.as_ref(), &s.items, &one));
+                            d.asks(next, cx);
+                        })),
+                );
+            }
+        }
+        let title = div()
+            .h(px(30.))
+            .flex_none()
+            .pl(px(10.))
+            .pr(px(4.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::MEDIUM).child(name))
+            .children(now.is_some().then(|| {
+                pressable("all-of-it", false, light)
+                    .h(px(25.))
+                    .px(px(8.))
+                    .text_size(px(12.5))
+                    .text_color(light.accent)
+                    .child(words::see_all())
+                    .on_click(cx.listener(|d, _, _, cx| d.asks(None, cx)))
+            }));
+        let field = div()
+            .h(px(34.))
+            .flex_none()
+            .mx(px(5.))
+            .mb(px(5.))
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .rounded(px(8.))
+            .bg(light.sheet)
+            .border_1()
+            .border_color(light.line)
+            .child(s.field.clone());
+        Some(
+            div()
+                .p(px(5.))
+                .w(px(272.))
+                .flex()
+                .flex_col()
+                .child(title)
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .child(sort("grow", if s.kind == sieve::Kind::Days { words::early_first() } else { words::small_first() }, false))
+                        .child(sort("shrink", if s.kind == sieve::Kind::Days { words::late_first() } else { words::large_first() }, true)),
+                )
+                .child(line())
+                .child(field)
+                .child(list)
+                .children((left > 0).then(|| div().px(px(10.)).py(px(5.)).text_size(px(12.)).text_color(light.faint).child(words::more_lines(left)))),
+        )
+    }
+
+    /// What is asked of the column whose card is open.
+    fn sieve_now(&self, cx: &App) -> Option<Only> {
+        let s = self.sieve.as_ref()?;
+        let c = self.cells.read(cx);
+        let f = c.book.filter_at(c.sheet, At::new(s.table.from.row, s.column))?;
+        f.only.iter().find(|o| o.0 == s.column).map(|o| o.1.clone())
+    }
+
+    /// The buttons in headings: where something is asked, and where the mouse is.
+    fn heads(&self, light: Light, cx: &Context<Self>) -> Vec<AnyElement> {
+        let c = self.cells.read(cx);
+        let mut all: Vec<(Area, At, bool)> = vec![];
+        for f in c.s().filters.iter().filter(|f| f.is_on()) {
+            all.extend(f.only.iter().map(|o| (f.area, At::new(f.area.from.row, o.0), true)));
+        }
+        let (x, y) = c.inside(c.mouse);
+        let over = (x >= 0. && y >= 0. && c.view.contains(&c.mouse) && c.hold.is_none() && c.typing.is_none()).then(|| c.at(c.mouse));
+        let mine = self.sieve.as_ref().filter(|_| self.open.is_some_and(|o| o.0 == Open::Sieve)).map(|s| At::new(s.table.from.row, s.column));
+        for at in over.into_iter().chain(mine) {
+            // Most cells are no headings, and most of those are not under the mouse.
+            let is_word = matches!(c.s().cell(at).map(|x| &x.value), Some(Value::Text(_)));
+            if is_word
+                && all.iter().all(|a| a.1 != at)
+                && let Some(t) = c.table_at(at).filter(|t| t.from.row == at.row)
+            {
+                all.push((t, at, false));
+            }
+        }
+        let (rows, columns) = c.s().frozen;
+        let (fw, fh) = c.frozen();
+        let edge = c.view.origin + point(px(c.side() + fw as f32 * c.zoom), px(paint::HEAD + fh as f32 * c.zoom));
+        let mut made = vec![];
+        for (table, at, on) in all {
+            let b = c.spot(at.into());
+            if at.row >= rows && b.top() < edge.y - px(4.) || at.column >= columns && b.left() < edge.x - px(1.) || b.left() > c.view.right() {
+                continue;
+            }
+            let wide = px((19. * c.zoom).clamp(15., 24.)).min(b.size.height - px(2.));
+            // Beside the words, not on them.
+            let is_right = c.book.style_at((c.sheet, at)).across == Across::Right;
+            let long = c.drawn.borrow().get(&at).map_or(0., |d| d.long);
+            let x =
+                if is_right { (b.right() - px((paint::PAD + long + 5.) * c.zoom) - wide).max(b.left() + px(2.)) } else { b.right() - wide - px(3.) };
+            let y = b.center().y - wide / 2.;
+            let column = at.column;
+            made.push(
+                div()
+                    .id(("heading", at.column as usize))
+                    .absolute()
+                    .left(x - c.view.left())
+                    .top(y - c.view.top())
+                    .size(wide)
+                    .occlude()
+                    .cursor(CursorStyle::PointingHand)
+                    .rounded(px(5.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .map(|d| {
+                        if on {
+                            d.bg(light.accent)
+                        } else {
+                            d.bg(light.raised).border_1().border_color(light.line).hover(move |s| s.border_color(light.accent))
+                        }
+                    })
+                    .child(svg().path(if on { "sieve" } else { "down" }).size(wide - px(3.)).text_color(if on { light.sheet } else { light.ink }))
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .on_click(cx.listener(
+                        move |d, _, window, cx| {
+                            if d.is_sieving(table, column) { d.no_sieve(window, cx) } else { d.sieves(table, column, window, cx) }
+                        },
+                    ))
+                    .into_any_element(),
+            );
+        }
+        made
+    }
+
+    /// Says all the while that not all rows are there, and why, with a way back.
+    fn seen(&self, light: Light, cx: &Context<Self>) -> Option<AnyElement> {
+        let c = self.cells.read(cx);
+        let on: Vec<_> = c.s().filters.iter().filter(|f| f.is_on()).collect();
+        if on.is_empty() {
+            return None;
+        }
+        let zh = words::is_chinese();
+        let each = on.iter().flat_map(|f| f.only.iter().map(|(k, o)| (At::new(f.area.from.row, *k), o)));
+        let said = each.map(|(at, o)| {
+            let is_day = c.book.style_at((c.sheet, At::new(at.row + 1, at.column))).format.as_ref().is_some_and(|f| c.format(f).is_moment());
+            let kind = if is_day { sieve::Kind::Days } else { sieve::Kind::Words };
+            format!("{}{} {}", c.shown((c.sheet, at), 11), if zh { "：" } else { ":" }, sieve::said(o, kind)).replace("： ", "：")
+        });
+        let said = said.collect::<Vec<_>>().join(if zh { "，" } else { ", " });
+        let (seen, all) = c.book.filter_seen(c.sheet);
+        let missed = c.missed();
+        let again = (missed > 0).then(|| {
+            pressable("again", false, light)
+                .h(px(24.))
+                .px(px(8.))
+                .ml(px(4.))
+                .text_size(px(12.5))
+                .text_color(light.accent)
+                .tooltip(crate::bar::hint(words::has_changed(missed), light))
+                .child(words::ask_again())
+                .on_click(cx.listener(|d, _, _, cx| d.cells.update(cx, |c, cx| c.ask_again(cx))))
+        });
+        let pill = div()
+            .h(px(24.))
+            .min_w_0()
+            .pl(px(9.))
+            .pr(px(2.))
+            .flex()
+            .items_center()
+            .gap(px(7.))
+            .rounded(px(7.))
+            .bg(light.on)
+            .text_size(px(12.5))
+            .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(light.accent).child(said))
+            .child(div().flex_none().text_color(light.soft).child(words::seen_rows(seen, all)))
+            .child(
+                pressable("every", false, light)
+                    .size(px(20.))
+                    .justify_center()
+                    .tooltip(crate::bar::hint(words::see_all().to_owned(), light))
+                    .child(svg().path("close").size(px(15.)).text_color(light.soft))
+                    .on_click(self.with(Cell::Every, cx)),
+            );
+        Some(div().flex_none().max_w(px(520.)).ml(px(10.)).flex().items_center().child(pill).children(again).into_any_element())
+    }
+
     /// What is likely wrong with the cell that is chosen, and the way to put it right.
     fn worry(&self, light: Light, cx: &mut Context<Self>) -> Option<AnyElement> {
         let c = self.cells.read(cx);
@@ -1338,6 +1771,7 @@ impl Render for Board {
         let menu = self.menu(light, cx);
         let offers = self.offers(light, window, cx);
         let finder = self.finder(light, cx);
+        let heads = self.heads(light, cx);
         let worry = self.worry(light, cx);
         let still = renew::the(cx).read(cx).is_still();
         window.set_window_edited(self.unsaved);
@@ -1353,7 +1787,7 @@ impl Render for Board {
             .text_color(light.ink)
             .child(bar)
             .child(line)
-            .child(div().flex_1().min_h_0().w_full().relative().child(self.cells.clone()).children(finder))
+            .child(div().flex_1().min_h_0().w_full().relative().child(self.cells.clone()).children(heads).children(finder))
             .child(foot)
             .on_action(cx.listener(Self::asked))
             .on_action(cx.listener(Self::show_file))

@@ -10,7 +10,7 @@ use gpui::{
     Action, App, Bounds, ClipboardItem, Context, EntityInputHandler, EventEmitter, FocusHandle, Focusable, IntoElement, Pixels, Point, Render,
     UTF16Selection, Window, div, point, prelude::*, px,
 };
-use iceoff_calc::{Across, Area, At, Book, COLUMNS, Clip, Down, Format, Id, Move, ROWS, Sheet, Style, Sum, Value, What, Worry};
+use iceoff_calc::{Across, Area, At, Book, COLUMNS, Clip, Down, Format, Id, Move, Only, ROWS, Sheet, Style, Sum, Value, What, Worry};
 use iceoff_doc::{Place, Reach, Trait};
 
 use super::paint::{Drawn, Grid};
@@ -63,6 +63,11 @@ pub enum Cell {
         down: bool,
     },
     Freeze,
+    /// Asks which rows are to be seen.
+    Sieve,
+    /// Only rows with what is in this cell, or all of them again.
+    Alike,
+    Every,
     /// Looks for a whole table: headings, lines, numbers and sums.
     Dress,
     Hide {
@@ -87,6 +92,8 @@ pub enum Told {
     Changed,
     Say(String),
     Menu(Point<Pixels>),
+    /// Which rows of a table are to be seen: its place, and the column.
+    Sieve(Area, u32),
     /// The name of a sheet, or which one is shown, is another.
     Sheet,
 }
@@ -157,6 +164,10 @@ pub struct Cells {
     worries: RefCell<(u64, Worries)>,
     used: std::cell::Cell<Option<(u64, u32, Option<Area>)>>,
     said: RefCell<Option<(u64, Id, Option<String>)>>,
+    /// What a filter would be on, for the cell the mouse is over.
+    table: RefCell<Option<(u64, Id, Option<Area>)>>,
+    /// Rows that no longer are what is asked for.
+    missed: std::cell::Cell<Option<(u64, u32, usize)>>,
     /// What is chosen adds up to, and how that is written.
     summed: RefCell<Option<Summed>>,
     /// Those a person has looked at and left as they are.
@@ -208,6 +219,8 @@ impl Cells {
             used: std::cell::Cell::default(),
             said: RefCell::default(),
             summed: RefCell::default(),
+            table: RefCell::default(),
+            missed: std::cell::Cell::default(),
             zoom,
         }
     }
@@ -322,8 +335,20 @@ impl Cells {
     }
 
     /// What all that is chosen adds up to, in the pattern of its first number.
+    /// While not all rows are seen, what one cell is in is worth adding up: its column, as far as it is seen.
+    pub fn seen_column(&self) -> Option<Area> {
+        if !self.chosen().is_one() || !self.others.is_empty() {
+            return None;
+        }
+        let at = self.anchor;
+        let f = self.s().filters.iter().find(|f| f.is_on() && (f.area.from.column..=f.area.to.column).contains(&at.column))?;
+        let is_near = at.row >= f.area.from.row && at.row <= f.area.to.row + 3;
+        is_near.then(|| Area { from: At::new(f.area.from.row + 1, at.column), to: At::new(f.area.to.row, at.column) })
+    }
+
     pub fn sum_chosen(&self) -> (Sum, Arc<Format>) {
-        let (version, areas) = (self.book.version(), self.all_chosen());
+        let areas = self.seen_column().map_or_else(|| self.all_chosen(), |a| vec![a]);
+        let version = self.book.version();
         let mut kept = self.summed.borrow_mut();
         if let Some(k) = kept.as_ref().filter(|k| k.0 == version && k.1 == self.sheet && k.2 == areas) {
             return (k.3, k.4.clone());
@@ -833,7 +858,9 @@ impl Cells {
             Do::TabBack => self.go_on(false, true, cx),
             Do::Leave => self.leave(cx),
             Do::Erase { forward: false, .. } => self.edit(Some(""), cx),
-            Do::Erase { .. } => self.change(cx, |b| areas.iter().flat_map(|a| b.empty(sheet, *a)).collect()),
+            Do::Erase { .. } => self.change(cx, |b| {
+                areas.iter().flat_map(|a| b.in_sight(sheet, *a)).collect::<Vec<_>>().into_iter().flat_map(|a| b.empty(sheet, a)).collect()
+            }),
             Do::Turn(t) => {
                 let now = self.style();
                 let on = !match t {
@@ -959,7 +986,9 @@ impl Cells {
     pub fn look(&mut self, cx: &mut Context<Self>, how: impl Fn(&mut Style)) {
         let (sheet, areas) = (self.sheet, self.all_chosen());
         self.change(cx, |b| {
-            areas.iter().for_each(|a| b.look(sheet, *a, &how));
+            for a in areas.iter().flat_map(|a| b.in_sight(sheet, *a)).collect::<Vec<_>>() {
+                b.look(sheet, a, &how);
+            }
             vec![]
         });
     }
@@ -992,7 +1021,18 @@ impl Cells {
                 }
                 let by = if matches!(what, Cell::PutIn { .. }) { i64::from(n) } else { -i64::from(n) };
                 self.drawn.borrow_mut().clear();
-                self.change(cx, |b| b.shift(Move { at, by, rows, sheet }));
+                self.change(cx, |b| {
+                    if by > 0 || !rows {
+                        return b.shift(Move { at, by, rows, sheet });
+                    }
+                    // Only rows that are seen go, from below, so that the others stay where they are until it is their turn.
+                    let mut all = vec![];
+                    for a in b.in_sight(sheet, a).into_iter().rev() {
+                        all = b.shift(Move { at: a.from.row, by: -i64::from(a.rows()), rows, sheet });
+                    }
+                    all.extend(b.filter_again(sheet));
+                    all
+                });
             }
             Cell::Again { down } => {
                 let first = if down {
@@ -1120,6 +1160,17 @@ impl Cells {
             }
             Cell::Sort { down } => self.sort(down, cx),
             Cell::Dress => self.dress(window, cx),
+            Cell::Sieve => match self.table_at(self.anchor) {
+                Some(t) => cx.emit(Told::Sieve(t, self.anchor.column)),
+                None => cx.emit(Told::Say(say::no_table().to_owned())),
+            },
+            Cell::Alike => {
+                let at = self.anchor;
+                if let Some(t) = self.table_at(at).filter(|t| at.row > t.from.row) {
+                    self.ask(t, at.column, self.alike(at), cx);
+                }
+            }
+            Cell::Every => self.change(cx, |b| b.filter_none(sheet)),
             Cell::Freeze => {
                 let on = self.s().frozen == (0, 0);
                 let at = self.anchor;
@@ -1326,6 +1377,13 @@ impl Cells {
         let a = self.chosen();
         let sheet = self.sheet;
         let mut new: Vec<(At, Area)> = vec![];
+        let is_day = |at: At| {
+            matches!(self.book.see((sheet, at)), Value::Number(n) if *n > 10_000.)
+                && self.book.style_at((sheet, at)).format.as_ref().is_some_and(|f| self.format(f).is_moment())
+        };
+        if is_day(a.from) && (a.is_one() || a.columns() == 1) {
+            return cx.emit(Told::Say(say::no_sum_of_days().to_owned()));
+        }
         // From a cell with something in it, the sum goes under its column.
         if a.is_one() && matches!(self.book.see((sheet, a.from)), Value::Number(_)) {
             let mut r = a.from.row;
@@ -1389,7 +1447,9 @@ impl Cells {
             let mut all = vec![];
             for (at, area) in new {
                 let style = b.sheet(sheet).map_or(0, |s| s.style_at(area.to));
-                b.put((sheet, at), &format!("=SUM({area})"));
+                // Of rows that are seen only in part, the sum is that of what is seen.
+                let is_part = area.rows() > 1 && b.in_sight(sheet, area) != [area];
+                b.put((sheet, at), &if is_part { format!("=SUBTOTAL(109,{area})") } else { format!("=SUM({area})") });
                 let format = b.style_of(style).format.clone();
                 b.look(sheet, at.into(), |s| s.format = format.clone().or_else(|| s.format.clone()));
                 all.push((sheet, at));
@@ -1402,6 +1462,59 @@ impl Cells {
         }
     }
 
+    /// The table a cell is in, with its headings and without its sums.
+    pub fn table_at(&self, at: At) -> Option<Area> {
+        let (version, id) = (self.book.version(), (self.sheet, at));
+        if let Some((v, i, a)) = *self.table.borrow()
+            && (v, i) == (version, id)
+        {
+            return a;
+        }
+        let a = self.book.to_filter(self.sheet, at);
+        *self.table.borrow_mut() = Some((version, id, a));
+        a
+    }
+
+    /// What would show only the rows with the same in this column.
+    fn alike(&self, at: At) -> Option<Only> {
+        let area = Area { from: At::new(at.row - 1, at.column), to: at };
+        let one = self.book.among(self.sheet, area, at.column).into_iter().next()?;
+        let texts = if one.day.is_none() && !one.text.is_empty() { vec![one.text.clone()] } else { vec![] };
+        Some(Only::These { blank: one.text.is_empty(), days: one.day.into_iter().collect(), texts })
+    }
+
+    /// Asks something of a column of a table, or nothing any more.
+    pub fn ask(&mut self, area: Area, column: u32, only: Option<Only>, cx: &mut Context<Self>) {
+        if self.typing.is_some() && !self.enter(cx) {
+            return;
+        }
+        let sheet = self.sheet;
+        self.change(cx, |b| b.filter(sheet, area, column, only));
+        let head = At::new(area.from.row, column);
+        if self.book.is_hidden(sheet, self.anchor.row) {
+            self.choose(head, false, cx);
+        }
+        self.show(head);
+    }
+
+    pub fn ask_again(&mut self, cx: &mut Context<Self>) {
+        let sheet = self.sheet;
+        self.change(cx, |b| b.filter_again(sheet));
+    }
+
+    /// How many rows have been changed so that they are not what is asked for any more. Not told of very long sheets.
+    pub fn missed(&self) -> usize {
+        let version = self.book.version();
+        if let Some((v, s, n)) = self.missed.get()
+            && (v, s) == (version, self.sheet)
+        {
+            return n;
+        }
+        let n = if self.s().rows.len() > 30_000 { 0 } else { self.book.filter_missed(self.sheet) };
+        self.missed.set(Some((version, self.sheet, n)));
+        n
+    }
+
     /// Sorts the block by the column that is chosen, and leaves its headings and sums where they are.
     fn sort(&mut self, down: bool, cx: &mut Context<Self>) {
         let sheet = self.sheet;
@@ -1409,7 +1522,7 @@ impl Cells {
         let a = self.chosen();
         let block = if a.rows() > 1 && a.columns() > 1 { a } else { self.s().block(self.anchor) };
         let first = self.s().heading_row(block).map_or(block.from.row, |r| r + 1);
-        let last = self.last_before_sums(block, first);
+        let last = self.book.last_before_sums(sheet, block, first);
         if last <= first {
             return;
         }
@@ -1417,29 +1530,6 @@ impl Cells {
         self.drawn.borrow_mut().clear();
         self.change(cx, |b| b.sort(sheet, area, &[(column, down)]));
         cx.emit(Told::Say(say::sorted(area.rows() as usize)));
-    }
-
-    /// The last row of a block that is not one of sums at its end.
-    fn last_before_sums(&self, block: Area, first: u32) -> u32 {
-        let sheet = self.sheet;
-        let mut last = block.to.row;
-        let is_sum = |row: u32| {
-            (block.from.column..=block.to.column).any(|c| {
-                self.book.formula((sheet, At::new(row, c))).is_some_and(|f| {
-                    f.places.iter().any(|(_, n)| {
-                        let a = n.area;
-                        let above = a.rows() > 1 && a.to.row < row && a.to.row + 3 > row && a.from.column <= c && c <= a.to.column;
-                        // Tax on the sum, and the sum with it.
-                        above || (n.one && a.from.column == c && a.to.row < row && a.to.row + 4 > row && row > first + 2)
-                    })
-                })
-            })
-        };
-        while last > first && is_sum(last) {
-            last -= 1;
-        }
-        // Rows that each look at the one before are no sums.
-        if (first..=last).any(|r| self.s().rows.contains_key(&r)) && last > first { last } else { block.to.row }
     }
 
     /// Makes a block look like a table with care taken of it. Whoever wants it otherwise changes it, or takes it back.
@@ -1452,7 +1542,7 @@ impl Cells {
         }
         let head = self.s().heading_row(block);
         let first = head.map_or(block.from.row, |r| r + 1);
-        let last = self.last_before_sums(block, first);
+        let last = self.book.last_before_sums(sheet, block, first);
         // Columns of numbers, and whether these are large, or have something behind the point.
         let mut numbers = vec![];
         for c in block.from.column..=block.to.column {

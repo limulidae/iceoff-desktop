@@ -375,3 +375,70 @@ fn cells_go_on_as_they_began() {
     b.step(|b| b.go_on(0, area("A1:A2"), area("A1:A4")));
     assert_eq!(crate::Format::read("m/d").show(b.see(id("A3")), 9).text, "5/31");
 }
+
+#[test]
+fn only_what_is_asked_for_is_seen() {
+    use crate::{Only, Span, area};
+    let rows: &[&[&str]] = &[
+        &["姓名", "地區", "到職日", "業績"],
+        &["林", "台北", "2024/3/5", "120"],
+        &["陳", "台中", "2024/3/9", "80"],
+        &["張", "高雄", "2025/1/2", "1,500"],
+        &["王", "台北", "2025/7/1", "300"],
+        &["黃", "", "2024/3/5", "90"],
+        &["合計", "", "", "=SUM(D2:D6)"],
+        &["看到的", "", "", "=SUBTOTAL(109,D2:D6)"],
+    ];
+    let mut b = book(rows);
+    let s = b.sheets()[0].id;
+    let a = b.to_filter(s, at("B3").unwrap()).unwrap();
+    assert_eq!(a, area("A1:D6").unwrap());
+    let seen = |b: &Book| (2..=6).filter(|r| !b.is_filtered(s, r - 1)).map(|r| b.see(id(&format!("A{r}"))).to_string()).collect::<String>();
+    let ask = |b: &mut Book, c: u32, o: Only| b.step(|b| b.filter(s, a, c, Some(o)));
+    let among = |b: &Book, c: u32| b.among(s, a, c).iter().map(|v| format!("{} {}", v.text, v.rows)).collect::<Vec<_>>().join(", ");
+    assert_eq!(among(&b, 1), "台中 1, 台北 2, 高雄 1,  1");
+
+    ask(&mut b, 1, Only::These { blank: false, days: vec![], texts: vec!["台北".into(), "台中".into()] });
+    assert_eq!((seen(&b).as_str(), b.see(id("D8")).to_string().as_str(), b.see(id("D7")).to_string().as_str()), ("林陳王", "500", "2090"));
+    assert_eq!((b.filter_seen(s), b.filter_missed(s)), ((3, 5), 0));
+    // What the other columns leave is what can be asked for.
+    assert_eq!(among(&b, 3), "80 1, 120 1, 300 1");
+    ask(&mut b, 3, Only::Like { all: true, tests: vec![">=100".into()] });
+    assert_eq!(seen(&b), "林王");
+    ask(&mut b, 2, Only::These { blank: false, days: vec![Span { day: None, month: Some(3), year: 2024 }], texts: vec![] });
+    assert_eq!(seen(&b), "林");
+    b.type_in(id("D2"), "5");
+    assert_eq!((seen(&b).as_str(), b.filter_missed(s)), ("林", 1));
+    b.undo();
+    b.step(|b| b.filter_none(s));
+    assert_eq!((seen(&b).as_str(), b.see(id("D8")).to_string().as_str()), ("林陳張王黃", "2090"));
+    b.undo();
+    assert_eq!((seen(&b).as_str(), b.see(id("D8")).to_string().as_str()), ("林", "120"));
+    b.step(|b| b.filter_none(s));
+    ask(&mut b, 3, Only::Top { least: false, many: 2., percent: false });
+    assert_eq!(seen(&b), "張王");
+    ask(&mut b, 3, Only::Mean { above: true });
+    assert_eq!(seen(&b), "張");
+    b.step(|b| b.filter_none(s));
+    ask(&mut b, 1, Only::Like { all: true, tests: vec!["=*北*".into()] });
+    assert_eq!(seen(&b), "林王");
+
+    // What is copied is what is seen, and it goes where it is seen.
+    let clip = b.clip(s, area("A2:A5").unwrap(), false);
+    b.step(|b| b.paste(&clip, s, area("F2").unwrap(), false).0);
+    assert_eq!([2, 3, 4, 5, 6, 7].map(|r| text(&b, &format!("F{r}"))).join("|"), "林|||王||");
+    let clip = b.clip(s, area("A7").unwrap(), false);
+    b.step(|b| b.paste(&clip, s, area("F2:F6").unwrap(), false).0);
+    assert_eq!([2, 3, 4, 5, 6].map(|r| text(&b, &format!("F{r}"))).join("|"), "合計|||合計|");
+    assert_eq!(b.in_sight(s, area("A1:B7").unwrap()), ["A1:B2", "A5:B5", "A7:B7"].map(|a| area(a).unwrap()));
+
+    // Rows and columns that come and go.
+    shift(&mut b, false, 0, 1);
+    shift(&mut b, true, 0, 2);
+    assert_eq!(b.sheet(s).unwrap().filters[0].area, area("B3:E8").unwrap());
+    assert_eq!(b.sheet(s).unwrap().filters[0].only[0].0, 2);
+    assert_eq!(&*b.names()[0].formula.text, "Sheet1!$B$3:$E$8");
+    shift(&mut b, false, 2, -1);
+    assert_eq!(b.filter_seen(s), (0, 0));
+    assert!(!b.is_filtered(s, 4));
+}

@@ -409,6 +409,10 @@ impl Book {
             for k in 0..count {
                 let i = if back { -1 - i64::from(k) } else { i64::from(long + k) };
                 let Some(at) = cell(line, i) else { continue };
+                // Nothing is written where a filter hides it.
+                if self.is_filtered(sheet, at.row) {
+                    continue;
+                }
                 let n = i.rem_euclid(i64::from(long)) as usize;
                 let mut new = had[n].clone();
                 let by = i - n as i64;

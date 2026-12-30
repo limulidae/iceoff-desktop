@@ -128,6 +128,11 @@ fn files_of_others_come_back_as_they_were() {
             b.step(|b| b.shift(Move { at: 2, by: 2, rows: true, sheet: s }));
             b.step(|b| b.shift(Move { at: 1, by: 1, rows: false, sheet: s }));
             b.look(s, area("A1:C3").unwrap(), |s| s.bold = !s.bold);
+            if let Some(a) = b.sheet(s).unwrap().used().map(|u| Area { from: At::new(u.from.row, u.from.column), to: u.to }).filter(|a| a.rows() > 1)
+            {
+                let only = iceoff_calc::Only::Like { all: true, tests: vec!["<>".into()] };
+                b.step(|b| b.filter(s, a, a.from.column, Some(only)));
+            }
             let new = excel.save(&b).unwrap();
             if let Some(out) = &out {
                 std::fs::write(out.join("before").join(format!("{i:04}-{name}")), excel.file()).unwrap();
@@ -152,6 +157,9 @@ fn files_of_others_come_back_as_they_were() {
                         if let Some((a, b)) = p.iter().zip(&q).find(|(a, b)| (a.0, a.1, code(&a.2)) != (b.0, b.1, code(&b.2))) {
                             println!("{name} {}: {a:?} has become {b:?}", x.name);
                             bad += 1;
+                        } else if x.filters != y.filters {
+                            println!("{name} {}: {:?} has become {:?}", x.name, x.filters, y.filters);
+                            bad += 1;
                         } else if p.len() != q.len() || x.merged != y.merged || x.frozen != y.frozen {
                             println!("{name} {}: {} cells have become {}, merged {:?} {:?}", x.name, p.len(), q.len(), x.merged, y.merged);
                             bad += 1;
@@ -162,4 +170,39 @@ fn files_of_others_come_back_as_they_were() {
         }
     }
     println!("{} files, {bad} bad, {other} parts not the same, {reckoned} results not the same", files.len());
+}
+
+#[test]
+fn what_is_looked_at_is_kept() {
+    use iceoff_calc::{Only, Span};
+    let (excel, mut b) = Excel::fresh().unwrap();
+    for (r, row) in ["地區,到職日,業績", "台北,2024/3/5,120", "台中,2024/3/9,80", "高雄,2025/1/2,\"1500", ",2025/7/1,300"].iter().enumerate()
+    {
+        for (c, t) in row.split(',').enumerate() {
+            b.type_in((0, At::new(r as u32, c as u32)), t.trim_start_matches('"'));
+        }
+    }
+    let a = b.to_filter(0, At::new(1, 1)).unwrap();
+    let asks = [
+        Only::These { blank: true, days: vec![], texts: vec!["台北".into(), "R&D \"甲\"".into()] },
+        Only::These {
+            blank: false,
+            days: vec![Span { day: None, month: None, year: 2024 }, Span { day: Some(1), month: Some(7), year: 2025 }],
+            texts: vec![],
+        },
+        Only::Like { all: true, tests: vec![">=100".into(), "<>".into()] },
+        Only::Top { least: true, many: 3., percent: false },
+        Only::Mean { above: false },
+    ];
+    for (i, o) in asks.iter().enumerate() {
+        let c = i.min(2) as u32;
+        b.step(|b| b.filter(0, a, c, Some(o.clone())));
+        let file = excel.save(&b).unwrap();
+        let (again, c2) = Excel::open(file.clone()).unwrap();
+        assert_eq!(c2.sheets()[0].filters, b.sheets()[0].filters, "{}", part(&file, "xl/worksheets/sheet1.xml"));
+        assert_eq!(c2.filter_seen(0), b.filter_seen(0));
+        assert_eq!(c2.filter_missed(0), 0);
+        assert!(part(&file, "xl/workbook.xml").contains("name=\"_xlnm._FilterDatabase\" localSheetId=\"0\" hidden=\"1\""));
+        assert_eq!(part(&again.save(&c2).unwrap(), "xl/worksheets/sheet1.xml"), part(&file, "xl/worksheets/sheet1.xml"));
+    }
 }

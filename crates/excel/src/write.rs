@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use iceoff_calc::{Area, At, Book, Cell, Columns, Fault, Name, Row, Sheet, Style, Value, What};
+use iceoff_calc::{Area, At, Book, Cell, Columns, FILTERED, Fault, Filter, Name, Row, Sheet, Style, Value, What};
 use iceoff_office::package::{Changes, before_end};
 use iceoff_office::raw::{children, escaped, inside, open};
 
@@ -209,9 +209,15 @@ impl Excel {
                     }
                 }
             }
-            let is_same = now.area == t.was.area && headings == t.was.headings && !moved;
+            let filter = |s: Option<&Sheet>| s.and_then(|s| s.filters.iter().find(|f| f.table.as_ref() == Some(&t.was.name)).cloned());
+            let asked = filter(book.sheet(now.sheet));
+            let asks_other = asked != filter(self.leaves.iter().find(|l| l.id == t.was.sheet).map(|l| &*l.was));
+            let is_same = now.area == t.was.area && headings == t.was.headings && !moved && !asks_other;
             if let Some(xml) = self.package.text(&t.part).filter(|_| !is_same) {
-                changes.insert(t.part.clone(), table(&shift.xml(now.sheet, &xml), now.area, &headings, &t.was.headings).into_bytes());
+                changes.insert(
+                    t.part.clone(),
+                    table(&shift.xml(now.sheet, &xml), now.area, &headings, &t.was.headings, asked.filter(|_| asks_other)).into_bytes(),
+                );
             }
         }
 
@@ -415,6 +421,7 @@ impl Excel {
             }
             for n in left {
                 let local = n.sheet.and_then(on).map(|i| format!(" localSheetId=\"{i}\"")).unwrap_or_default();
+                let local = if *n.name == *FILTERED { format!("{local} hidden=\"1\"") } else { local };
                 all.push(format!("<definedName{of} name=\"{}\"{local}>{}</definedName>", escaped(&n.name), escaped(&to_file(&n.formula.text))));
             }
             let at = parts.iter().position(|p| p.0 == "definedNames");
@@ -422,6 +429,7 @@ impl Excel {
                 Some(i) if all.is_empty() => {
                     parts.remove(i);
                 }
+                Some(i) if parts[i].1.ends_with("/>") => parts[i].1 = format!("<definedNames{of}>{}</definedNames>", all.concat()),
                 Some(i) => {
                     let (open, close) = (open(&parts[i].1).to_owned(), parts[i].1.rfind("</").map_or("", |c| &parts[i].1[c..]).to_owned());
                     parts[i].1 = format!("{open}{}{close}", all.concat());
@@ -513,8 +521,15 @@ fn headings(book: &Book, t: &iceoff_calc::Table) -> Vec<Arc<str>> {
     made
 }
 
-fn table(xml: &str, area: Area, headings: &[Arc<str>], was: &[Arc<str>]) -> String {
+fn table(xml: &str, area: Area, headings: &[Arc<str>], was: &[Arc<str>], asked: Option<Filter>) -> String {
     let mut parts: Vec<(String, String)> = tops(xml).into_iter().map(|(n, x)| (n.to_owned(), x.to_owned())).collect();
+    if let Some(f) = asked {
+        let of = if is_named_apart(xml) { format!(" xmlns=\"{MAIN}\"") } else { String::new() };
+        match parts.iter_mut().find(|p| p.0 == "autoFilter") {
+            Some(p) => p.1 = crate::sieve::write(&f, Some(&p.1), &of),
+            None => parts.insert(0, ("autoFilter".into(), crate::sieve::write(&f, None, &of))),
+        }
+    }
     if let Some(p) = parts.iter_mut().find(|p| p.0 == "tableColumns") {
         let own = inside(&p.1).to_owned();
         let old: Vec<&str> = children(&own).into_iter().map(|(_, r)| &own[r]).collect();
@@ -629,6 +644,15 @@ fn sheet(old: &str, now: &Sheet, was: Option<Before>, book: &Book, pen: &mut Pen
     if now.merged != before.merged {
         let all: String = now.merged.iter().map(|m| format!("<mergeCell ref=\"{}\"/>", place(*m))).collect();
         set("mergeCells", (!all.is_empty()).then(|| format!("<mergeCells{of} count=\"{}\">{all}</mergeCells>", now.merged.len())));
+    }
+    let own = |s: &Sheet| s.filters.iter().find(|f| f.table.is_none()).cloned();
+    let asked = own(now);
+    if asked != own(before) {
+        let old = tops(old).into_iter().find(|p| p.0 == "autoFilter").map(|p| p.1);
+        parts.retain(|_, p| p.0 != "autoFilter");
+        if let Some(f) = asked {
+            parts.insert((rank("autoFilter"), 0), ("autoFilter".into(), crate::sieve::write(&f, old, &of)));
+        }
     }
     if let Some(p) = parts.values_mut().find(|p| p.0 == "sheetViews") {
         p.1 = views(&p.1, now, before, book);

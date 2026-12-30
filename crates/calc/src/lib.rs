@@ -12,6 +12,7 @@ mod math;
 mod money;
 mod place;
 mod reckon;
+mod sieve;
 mod stats;
 mod style;
 #[cfg(test)]
@@ -30,7 +31,9 @@ pub use format::{Color, Format, Shown, general};
 pub use formula::{Expr, Formula, Named, Sign, Why, Wrong, read, sheet_name};
 pub use place::{Area, At, COLUMNS, ROWS, area, at, column_of, letters};
 pub use reckon::all_functions;
+pub use sieve::{Among, FILTERED, Filter, Only, Span};
 pub use style::{Across, Down, Edge, Ink, Stroke, Style};
+pub use times::this_year;
 pub use typed::{Typed, narrow, read as typed};
 pub use value::{Fault, Grid, Value};
 pub use worry::Worry;

@@ -61,7 +61,7 @@ macro_rules! icons {
     };
 }
 
-icons!("plus" "down" "bold" "italic" "underline" "strike" "marker" "bullet" "number" "task" "undo" "redo" "moon" "sun" "table" "picture" "quote" "row-add" "column-add" "row-remove" "column-remove" "head" "trash" "close" "minimize" "maximize" "check" "find" "up" "out" "link" "page" "folder" "drop" "print" "ink" "fill" "edges" "left" "middle" "right" "top" "centre" "bottom" "wrap" "merge" "sum" "grow" "shrink" "sheet" "more" "digit-more" "digit-less");
+icons!("plus" "down" "bold" "italic" "underline" "strike" "marker" "bullet" "number" "task" "undo" "redo" "moon" "sun" "table" "picture" "quote" "row-add" "column-add" "row-remove" "column-remove" "head" "trash" "close" "minimize" "maximize" "check" "find" "up" "out" "link" "page" "folder" "drop" "print" "ink" "fill" "edges" "left" "middle" "right" "top" "centre" "bottom" "wrap" "merge" "sum" "grow" "shrink" "sheet" "more" "digit-more" "digit-less" "sieve");
 
 /// What this start is about.
 #[derive(Default)]
@@ -302,6 +302,8 @@ fn cell_keys(cx: &App) -> Vec<KeyBinding> {
     let mac = cfg!(target_os = "macos");
     [
         ("f2", Cell::Edit),
+        ("secondary-shift-l", Cell::Sieve),
+        ("alt-down", Cell::Sieve),
         ("ctrl-u", Cell::Edit),
         ("alt-enter", Cell::NewLine),
         ("ctrl-enter", Cell::NewLine),

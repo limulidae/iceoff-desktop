@@ -7,6 +7,7 @@ mod looks;
 mod names;
 mod read;
 mod shift;
+mod sieve;
 mod tags;
 #[cfg(test)]
 mod tests;
@@ -206,7 +207,14 @@ impl Excel {
         let mut tables = vec![];
         for leaf in leaves.iter().filter(|l| !l.part.is_empty()) {
             for r in package.relations(&leaf.part).all.iter().filter(|r| r.kind.ends_with("/table")) {
-                if let Some(was) = package.text(&r.to).and_then(|x| table(&x, leaf.id)) {
+                let Some(xml) = package.text(&r.to) else { continue };
+                if let Some(was) = table(&xml, leaf.id) {
+                    if let Some(raw) = tops(&xml).into_iter().find(|p| p.0 == "autoFilter")
+                        && let Some(f) = sieve::read(raw.1)
+                        && let Some(s) = book.sheet_mut(leaf.id)
+                    {
+                        sieve::take(s, iceoff_calc::Filter { table: Some(was.name.clone()), ..f });
+                    }
                     book.add_table(was.clone());
                     tables.push(TablePart { part: r.to.clone(), was });
                 }

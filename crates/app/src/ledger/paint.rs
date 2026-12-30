@@ -31,7 +31,7 @@ pub struct Drawn {
     /// How much smaller they are than they were to be, so that a number is whole.
     small: f32,
     ink: Option<Hsla>,
-    long: f32,
+    pub long: f32,
 }
 
 pub struct Grid {
@@ -588,15 +588,18 @@ fn paint_heads(c: &Cells, window: &mut Window) {
     let beside = Bounds::new(v.origin, size(side, v.size.height));
     let (frozen_rows, frozen_columns) = s.frozen;
     let z = c.zoom.clamp(0.85, 1.15);
+    // Rows that are not all there have other numbers.
+    let asked: Vec<Area> = s.filters.iter().filter(|f| f.is_on()).map(|f| f.area).collect();
     let mut one = |b: Bounds<Pixels>, text: &str, chosen: bool, whole: bool, window: &mut Window| {
         if chosen {
             window.paint_quad(fill(b, if whole { light.accent.opacity(0.24) } else { light.on }));
         }
+        let part = text.parse::<u32>().is_ok_and(|r| asked.iter().any(|a| r > a.from.row + 1 && r <= a.to.row + 1));
         let w = crate::set::small(text, 12., if chosen { FontWeight::MEDIUM } else { FontWeight::NORMAL }, window);
         let x = (f32::from(b.size.width) / z - w.end_of(0)) / 2.;
         let y = (f32::from(b.size.height) / z - w.height()) / 2.;
         if x > -3. {
-            w.paint(Spot { origin: b.origin, zoom: z }.to(x, y), if chosen { light.accent } else { light.soft }, &light, window);
+            w.paint(Spot { origin: b.origin, zoom: z }.to(x, y), if chosen || part { light.accent } else { light.soft }, &light, window);
         }
     };
     window.paint_quad(fill(top, light.desk));
@@ -630,7 +633,7 @@ fn paint_heads(c: &Cells, window: &mut Window) {
                 let chosen = areas.iter().any(|a| (a.from.row..=a.to.row).contains(&r));
                 let whole = areas.iter().any(|a| (a.from.row..=a.to.row).contains(&r) && a.columns() == COLUMNS);
                 one(b, &(r + 1).to_string(), chosen, whole, window);
-                if r > 0 && p.high(r - 1) == 0. {
+                if r > 0 && p.high(r - 1) == 0. && !s.rows.get(&(r - 1)).is_some_and(|x| x.filtered) {
                     line(b.left() + px(4.), b.top(), b.size.width - px(8.), px(3.), light.faint, window);
                 }
             }

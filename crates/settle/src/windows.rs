@@ -152,7 +152,8 @@ pub fn take_away(program: &Path) -> anyhow::Result<()> {
     again(|| fs::rename(program, &out)).with_context(|| format!("{} is held on to", program.display()))?;
     again(|| gone(folder)).with_context(|| format!("{} cannot be deleted", folder.display()))?;
     let name = out.file_name().unwrap_or_default().display().to_string();
-    let line = format!("/d /c for /l %i in (1,1,900) do (del /f /q {name} 2>nul & if not exist {name} exit & ping -n 3 127.0.0.1 >nul)");
+    // Without its own brackets, `if` would take the waiting along, and all turns would be over in a moment.
+    let line = format!("/d /c for /l %i in (1,1,900) do (del /f /q {name} 2>nul & (if not exist {name} exit) & ping -n 3 127.0.0.1 >nul)");
     Command::new("cmd.exe").raw_arg(line).current_dir(temp).creation_flags(NO_WINDOW).stdin(Stdio::null()).spawn()?;
     Ok(())
 }

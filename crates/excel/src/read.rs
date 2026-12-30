@@ -83,7 +83,6 @@ fn hex(text: &str) -> Option<[u8; 3]> {
 pub fn sheet(xml: &str, with: &Shared) -> Got {
     let mut got = Got::default();
     let mut tags = Tags::new(xml);
-    let mut filter: Option<Area> = None;
     let mut arrays: Vec<(At, Area)> = vec![];
     while let Some(t) = tags.next() {
         if t.is == Is::Close {
@@ -129,18 +128,15 @@ pub fn sheet(xml: &str, with: &Shared) -> Got {
                 });
             }
             "mergeCell" => got.sheet.merged.extend(t.get("ref").and_then(|r| area(&r)).filter(|a| !a.is_one())),
-            "autoFilter" => filter = t.get("ref").and_then(|r| area(&r)),
+            "autoFilter" => {
+                tags.over(&t);
+                if let Some(f) = crate::sieve::read(&xml[t.at.start..tags.at]) {
+                    crate::sieve::take(&mut got.sheet, f);
+                }
+            }
             // Told elsewhere how these differ from the sheet's own.
             "customSheetViews" | "extLst" => {
                 tags.over(&t);
-            }
-            "filterColumn" => {
-                if let Some(a) = filter {
-                    for (_, row) in got.sheet.rows.range_mut(a.from.row + 1..=a.to.row).filter(|(_, r)| r.hidden) {
-                        let row = Arc::make_mut(row);
-                        (row.hidden, row.filtered) = (false, true);
-                    }
-                }
             }
             _ => {}
         }

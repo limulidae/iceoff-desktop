@@ -78,6 +78,8 @@ pub struct Clip {
     pub area: Area,
     pub cells: Vec<(At, Cell)>,
     pub merged: Vec<Area>,
+    /// Rows that a filter hid, which do not come along.
+    pub without: Vec<u32>,
     /// They go away from there once they are elsewhere.
     pub cut: bool,
 }
@@ -417,6 +419,7 @@ impl Book {
             Some(m),
         );
         self.now.moves.push(m);
+        self.move_filters(m);
         self.tie_all();
         all.extend(full.into_iter().filter_map(|id| Some((id.0, m.cell(id.1)?))));
         all
@@ -519,7 +522,13 @@ impl Book {
     pub fn copy_sheet(&mut self, id: u32) -> Option<u32> {
         let i = self.now.sheets.iter().position(|s| s.id == id)?;
         let name = self.free_name(&self.now.sheets[i].name);
-        let new = Sheet { id: self.next_id, name: name.into(), ..Sheet::clone(&self.now.sheets[i]) };
+        let mut new = Sheet { id: self.next_id, name: name.into(), ..Sheet::clone(&self.now.sheets[i]) };
+        // The tables with names stay where they are, and what is asked of them.
+        if new.filters.iter().any(|f| f.table.is_some() && f.is_on()) {
+            new.rows.values_mut().filter(|r| r.filtered).for_each(|r| Arc::make_mut(r).filtered = false);
+            new.filters.iter_mut().for_each(|f| f.only.clear());
+        }
+        new.filters.retain(|f| f.table.is_none());
         self.next_id += 1;
         self.version += 1;
         let made = new.id;
@@ -550,25 +559,43 @@ impl Book {
     // Copies
 
     pub fn clip(&self, sheet: u32, area: Area, cut: bool) -> Clip {
-        let mut cells = vec![];
+        let (mut cells, mut without) = (vec![], vec![]);
         let Some(s) = self.sheet(sheet) else { return Clip::default() };
         for (r, row) in s.rows.range(area.from.row..=area.to.row) {
             if row.filtered && !cut {
+                without.push(*r);
                 continue;
             }
             cells.extend(
                 row.cells.iter().filter(|c| (area.from.column..=area.to.column).contains(&c.0)).map(|(c, cell)| (At::new(*r, *c), cell.clone())),
             );
         }
-        Clip { merged: s.merged.iter().filter(|m| m.within(&area).as_ref() == Some(*m)).copied().collect(), area, cells, cut, sheet }
+        Clip { merged: s.merged.iter().filter(|m| m.within(&area).as_ref() == Some(*m)).copied().collect(), area, cells, cut, sheet, without }
     }
 
     /// Puts cells taken along into a place, as often as they go into it. Gives what has to be reckoned and what they fill now.
     pub fn paste(&mut self, clip: &Clip, sheet: u32, to: Area, values: bool) -> (Vec<Id>, Area) {
-        let (rows, columns) = (clip.area.rows(), clip.area.columns());
+        let (rows, columns) = ((clip.area.rows() - clip.without.len() as u32).max(1), clip.area.columns());
         let times = |n: u32, of: u32| if !clip.cut && n.is_multiple_of(of) { n / of } else { 1 };
-        let (down, right) = (times(to.rows(), rows), times(to.columns(), columns));
-        let last = At::new((to.from.row + rows * down - 1).min(ROWS - 1), (to.from.column + columns * right - 1).min(COLUMNS - 1));
+        // Rows that a filter hides are gone past: nobody means to write where they cannot see it.
+        let hidden: Vec<u32> = match self.sheet(sheet).filter(|_| !clip.cut) {
+            Some(s) => s.rows.range(to.from.row..).filter(|r| r.1.filtered).map(|r| *r.0).collect(),
+            None => vec![],
+        };
+        let seen = to.rows() - hidden.iter().filter(|r| **r <= to.to.row).count() as u32;
+        let (down, right) = (times(seen.max(1), rows), times(to.columns(), columns));
+        let row_of = |n: u32| {
+            let mut row = to.from.row + n;
+            for h in &hidden {
+                if *h > row {
+                    break;
+                }
+                row += 1;
+            }
+            row
+        };
+        let is_plain = hidden.is_empty() && clip.without.is_empty();
+        let last = At::new(row_of(rows * down - 1).min(ROWS - 1), (to.from.column + columns * right - 1).min(COLUMNS - 1));
         let whole = Area { from: to.from, to: last };
         let mut all = vec![];
         if clip.cut {
@@ -580,17 +607,24 @@ impl Book {
                 self.set((clip.sheet, *at), Cell::default());
             }
         }
-        all.extend(self.empty(sheet, whole));
+        for a in if clip.cut { vec![whole] } else { self.in_sight(sheet, whole) } {
+            all.extend(self.empty(sheet, a));
+        }
         let merged: HashSet<Area> = clip.merged.iter().copied().collect();
         for (i, j) in (0..down).flat_map(|i| (0..right).map(move |j| (i, j))) {
-            let by_rows = i64::from(to.from.row + i * rows) - i64::from(clip.area.from.row);
+            // Where a row of theirs goes, after those before it that come along.
+            let row_to = |r: u32| {
+                let n = r - clip.area.from.row - clip.without.partition_point(|w| *w < r) as u32;
+                Some(row_of(i * rows + n)).filter(|r| *r < ROWS)
+            };
             let by_columns = i64::from(to.from.column + j * columns) - i64::from(clip.area.from.column);
             let place = |at: At| {
-                let go = |n: u32, by: i64, most: u32| u32::try_from(i64::from(n) + by).ok().filter(|n| *n < most);
-                Some(At::new(go(at.row, by_rows, ROWS)?, go(at.column, by_columns, COLUMNS)?))
+                let column = u32::try_from(i64::from(at.column) + by_columns).ok().filter(|n| *n < COLUMNS)?;
+                Some(At::new(row_to(at.row)?, column))
             };
             for (at, cell) in &clip.cells {
                 let Some(new) = place(*at) else { continue };
+                let by_rows = i64::from(new.row) - i64::from(at.row);
                 let mut cell = cell.clone();
                 cell.what = match cell.what {
                     What::Formula(w) if !values => {
@@ -611,7 +645,10 @@ impl Book {
                 self.set((sheet, new), cell);
                 all.push((sheet, new));
             }
-            if !values && let Some(s) = self.sheet_mut(sheet) {
+            if !values
+                && is_plain
+                && let Some(s) = self.sheet_mut(sheet)
+            {
                 s.merged.retain(|m| !m.meets(&whole));
                 s.merged.extend(merged.iter().filter_map(|m| Some(Area { from: place(m.from)?, to: place(m.to)? })));
             }

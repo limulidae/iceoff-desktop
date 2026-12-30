@@ -96,6 +96,19 @@ words! {
     more: "More", "更多";
     sort_up: "Sort, smallest first", "由小到大排";
     sort_down: "Sort, largest first", "由大到小排";
+    blank: "Empty", "空白";
+    look_at: "See only some rows", "只看一部分";
+    see_all: "See all rows", "全部都看";
+    ask_again: "Look again", "再篩一次";
+    leave_out: "Not these", "不看";
+    type_words: "Find, or type part of a word", "找，或打其中幾個字";
+    type_numbers: "Such as > 500, 100~200, top 10", "例如 > 500、100~200、前 10";
+    type_days: "Such as 2026/3, or > 2026/1/15", "例如 2026/3、2026/1/15 以後";
+    small_first: "Smallest first", "由小到大";
+    early_first: "Earliest first", "由早到晚";
+    late_first: "Latest first", "由晚到早";
+    no_sum_of_days: "Adding up dates gives nothing useful. Choose a column of numbers", "日期加起來沒有意義，選一欄數字就能合計";
+    large_first: "Largest first", "由大到小";
     freeze: "Keep what is above and left in sight", "捲動時，上面和左邊留著";
     freeze_head: "Keep the headings in sight", "捲動時，標題列留著";
     unfreeze: "Let everything scroll", "全部一起捲動";
@@ -571,6 +584,38 @@ pub fn filled_from(from: &str) -> String {
 
 pub fn a_column(letters: &str) -> String {
     if is_chinese() { format!("{letters} 欄") } else { format!("Column {letters}") }
+}
+
+pub fn rows(n: usize) -> String {
+    match (is_chinese(), n) {
+        (true, _) => format!("{n} 列"),
+        (false, 1) => "1 row".into(),
+        (false, _) => format!("{n} rows"),
+    }
+}
+
+pub fn seen_of(name: &str) -> String {
+    if is_chinese() { format!("看得到的{name}") } else { format!("{name}, rows in sight") }
+}
+
+pub fn seen_rows(seen: usize, all: usize) -> String {
+    if is_chinese() { format!("{all} 列看 {seen} 列") } else { format!("{seen} of {all} rows") }
+}
+
+pub fn see_only(what: &str) -> String {
+    if is_chinese() { format!("只看「{what}」") } else { format!("See only “{what}”") }
+}
+
+pub fn has_changed(n: usize) -> String {
+    match (is_chinese(), n) {
+        (true, _) => format!("有 {n} 列改過了"),
+        (false, 1) => "1 row has changed".into(),
+        (false, _) => format!("{n} rows have changed"),
+    }
+}
+
+pub fn more_lines(n: usize) -> String {
+    if is_chinese() { format!("還有 {n} 種，打字可以找") } else { format!("{n} more. Type to find them") }
 }
 
 pub fn sorted(rows: usize) -> String {
