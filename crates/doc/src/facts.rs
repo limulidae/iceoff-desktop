@@ -178,7 +178,16 @@ pub fn loss(document: &[Arc<Block>], blocks: Range<usize>) -> Loss {
     for b in &document[blocks.clone()] {
         let counted = if let Block::Table(t) = &**b { crate::sums::counted(t) } else { vec![] };
         for slot in (0..b.slots()).filter(|s| !counted.contains(s)) {
+            let before = old.len();
             told(b, slot, Rich::original, &names, &mut old);
+            // Put into another language, 兩人 is two people. Only what is written in figures can be told again there.
+            let han = |r: Rich| r.text().chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
+            let into = b.words(slot).settled();
+            if into.text().chars().any(char::is_alphabetic) && !han(into) && han(b.words(slot).original()) {
+                let digits = |f: &Placed| f.written.contains(|c: char| c.is_ascii_digit());
+                let left: Vec<Placed> = old.drain(before..).filter(digits).collect();
+                old.extend(left);
+            }
             told(b, slot, Rich::settled, &names, &mut new);
         }
     }
@@ -262,6 +271,18 @@ mod tests {
         assert_eq!(change(who, "保證金新臺幣 136,000 元整。", "保證金是 163,000 元。"), of(&["136,000 元"], &["163,000 元"]));
         assert_eq!(change(who, "按千分之一計收，前項亦同。", "按千分之一計收。"), of(&["前項"], &[]));
         assert_eq!(change("", "Paid by 3/15, 12% more.", "Paid in time, 12 % more."), of(&["3/15"], &[]));
+    }
+
+    #[test]
+    fn another_language_has_its_own_words_for_numbers() {
+        let old = Arc::new(Block::para(Role::Body, "客服新增兩人，回覆時間從 5.2 小時縮短到 3.1 小時，見第四條。"));
+        let after = |new: &str| {
+            let all = soak(std::slice::from_ref(&old), &[Block::para(Role::Body, new)], false);
+            loss(&all, 0..all.len()).lost
+        };
+        assert!(after("Support has two more people and answers in 3.1 hours, down from 5.2, see article four.").is_empty());
+        assert_eq!(after("Support has two more people and answers in 3.1 hours.").len(), 1);
+        assert_eq!(after("客服新增人手，回覆時間從 5.2 小時縮短到 3.1 小時，見第四條。"), ["兩人"]);
     }
 
     #[test]
