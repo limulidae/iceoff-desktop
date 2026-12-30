@@ -30,6 +30,7 @@ jobs:
             ~/.cargo/registry
             target
           key: ${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ matrix.os }}-
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
@@ -38,9 +39,3 @@ jobs:
         run: .github/look/windows.ps1
       - if: runner.os == 'macOS'
         run: .github/look/mac.sh
-      - if: runner.os != 'Linux'
-        uses: actions/upload-artifact@v4
-        with:
-          name: look-${{ matrix.os }}
-          path: look
-          retention-days: 14

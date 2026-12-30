@@ -196,7 +196,8 @@ impl Words {
             let last = k + 1 == self.lines.lines.len();
             let (a, b) = (range.start.max(line.range.start), range.end.min(line.range.end));
             let past = range.end > line.range.end || (last && on && range.end >= line.range.end);
-            if a > b || (a == b && !(past && a == line.range.end)) {
+            // An empty line that is selected shows a little of itself; a stretch that only begins where this line ends does not.
+            if a > b || (a == b && !(last && on && past)) {
                 continue;
             }
             let from = self.lines.x_of(&self.letters, a, k);

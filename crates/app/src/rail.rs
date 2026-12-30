@@ -72,7 +72,7 @@ fn current(w: &Writer, entries: &[Entry]) -> Option<usize> {
     entries.partition_point(|e| w.sheet.rows[e.block].top <= line).checked_sub(1)
 }
 
-/// The headings that are open, and where the first of them stands. Of more than there is room for, those by the mouse.
+/// The headings that are open, and where the first of them stands: beside the mouse. Of more than there is room for, those nearest to it.
 fn open(w: &Writer, all: &[Entry]) -> (std::ops::Range<usize>, f32) {
     let (top, high) = track(w);
     let room = ((high / STEP) as usize).clamp(1, 22);
@@ -80,8 +80,7 @@ fn open(w: &Writer, all: &[Entry]) -> (std::ops::Range<usize>, f32) {
     let from = near.saturating_sub(room / 2).min(all.len().saturating_sub(room));
     let shown = from..(from + room).min(all.len());
     let long = STEP * shown.len() as f32;
-    let middle = if all.len() > room { w.rail_at } else { all.iter().map(|e| e.y).sum::<f32>() / all.len().max(1) as f32 };
-    (shown, (middle - long / 2.).clamp(top, (top + high - long).max(top)))
+    (shown, (w.rail_at - long / 2.).clamp(top, (top + high - long).max(top)))
 }
 
 /// Whether the mouse is on the rail itself, and whether it is anywhere that keeps the headings open.

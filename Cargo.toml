@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/doc", "crates/typeset", "crates/app"]
+members = ["crates/doc", "crates/typeset", "crates/app", "crates/ximtext"]
 resolver = "3"
 
 [workspace.package]
@@ -8,6 +8,10 @@ edition = "2024"
 license = "AGPL-3.0-only"
 repository = "https://github.com/limulidae/iceoff-desktop"
 publish = false
+
+# See crates/ximtext: without it, Chinese typed on a Linux computer in Taiwan comes out as nonsense.
+[patch.crates-io]
+zed-xim-ctext = { path = "crates/ximtext" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

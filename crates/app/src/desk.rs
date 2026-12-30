@@ -22,7 +22,28 @@ enum Open {
     Insert,
     Link,
     Marker,
+    More,
     Style,
+}
+
+/// A button on the bar. The lower its rank, the longer it stays there when the window gets narrow.
+struct Tool {
+    button: AnyElement,
+    group: usize,
+    rank: usize,
+}
+
+const TOOLS: usize = 9;
+const EACH: f32 = 33.;
+
+fn has_controls(window: &Window) -> bool {
+    !cfg!(target_os = "macos") && (cfg!(target_os = "windows") || matches!(window.window_decorations(), Decorations::Client { .. }))
+}
+
+/// What the bar needs for everything but the tools.
+fn fixed(window: &Window) -> f32 {
+    let (insert, style, gaps, others) = (90., 108., 52., 4. * EACH + 24.);
+    insert + style + gaps + others + if has_controls(window) { 140. + 18. } else { 84. }
 }
 
 pub struct Desk {
@@ -35,6 +56,8 @@ pub struct Desk {
     sorry: Option<&'static str>,
     saving: Option<Task<()>>,
     leaving: Option<Task<()>>,
+    /// The tools of this rank and higher are behind a button of their own.
+    more_from: usize,
     /// The person chose this light over the computer's.
     chosen: bool,
     _heard: Vec<Subscription>,
@@ -43,7 +66,7 @@ pub struct Desk {
 const EDGE: f32 = 10.;
 
 impl Desk {
-    pub fn new(store: Store, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(mut store: Store, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let light = if is_night(window) { Light::night() } else { Light::day() };
         let blocks = store.read();
         let writer = cx.new(|cx| Writer::new(blocks, light, cx));
@@ -69,7 +92,19 @@ impl Desk {
                 }
             }),
         ];
-        Self { _heard: heard, chosen: false, finding: None, leaving: None, linking: None, open: None, saving: None, sorry: None, store, writer }
+        Self {
+            _heard: heard,
+            chosen: false,
+            finding: None,
+            leaving: None,
+            linking: None,
+            more_from: TOOLS,
+            open: None,
+            saving: None,
+            sorry: None,
+            store,
+            writer,
+        }
     }
 
     /// What the keys ask of the window rather than of the words.
@@ -217,10 +252,42 @@ impl Desk {
         cx.notify();
     }
 
+    /// The buttons that change how words look and what a paragraph is, in their order on the bar.
+    fn tools(&self, cx: &Context<Self>) -> Vec<Tool> {
+        let w = self.writer.read(cx);
+        let (light, look, role) = (w.light, w.look(), w.editor.role());
+        let be = |icon, name, of: Role| self.tool(icon, (name, ""), Do::Be(of), role == Some(of), cx).into_any_element();
+        let turn = |icon, name, key: &str, t: Trait| self.tool(icon, (name, key), Do::Turn(t), look.has(t), cx).into_any_element();
+        let marker = button("marker", words::marker().to_owned(), look.marker.is_some() || self.open.is_some_and(|o| o.0 == Open::Marker), light)
+            .on_click(cx.listener(|d, e: &gpui::ClickEvent, _, cx| d.opens(Open::Marker, below(e.position()), cx)));
+        let link = button("link", format!("{}  {}", words::link(), keys("⌘K", "Ctrl+K")), look.link.is_some(), light)
+            .on_click(cx.listener(|d, e: &gpui::ClickEvent, window, cx| d.link(Some(below(e.position())), window, cx)));
+        [
+            (0, turn("bold", words::bold(), &keys("⌘B", "Ctrl+B"), Trait::Bold)),
+            (4, turn("italic", words::italic(), &keys("⌘I", "Ctrl+I"), Trait::Italic)),
+            (7, turn("underline", words::underline(), &keys("⌘U", "Ctrl+U"), Trait::Underline)),
+            (8, turn("strike", words::strike(), &keys("⇧⌘X", "Ctrl+Shift+X"), Trait::Strike)),
+            (5, marker.into_any_element()),
+            (6, link.into_any_element()),
+            (1, be("bullet", words::bullets(), Role::Bullet)),
+            (2, be("number", words::numbers(), Role::Number)),
+            (3, be("task", words::tasks(), Role::Task(false))),
+        ]
+        .into_iter()
+        .map(|(rank, button)| Tool { button, group: usize::from((1..=3).contains(&rank)), rank })
+        .collect()
+    }
+
+    /// How many of them there is room for.
+    fn room(&self, window: &Window) -> usize {
+        let left = f32::from(window.viewport_size().width) - fixed(window);
+        if left >= TOOLS as f32 * EACH { TOOLS } else { ((left / EACH - 1.).max(1.)) as usize }
+    }
+
     fn bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let w = self.writer.read(cx);
         let light = w.light;
-        let (look, role) = (w.look(), w.editor.role());
+        let role = w.editor.role();
         let (undo, redo) = (w.editor.can_undo(), w.editor.can_redo());
         let wide = f32::from(window.viewport_size().width);
         let name = SharedString::from(w.name().unwrap_or_else(|| words::untitled().to_owned()));
@@ -236,7 +303,7 @@ impl Desk {
             },
             name_of,
         );
-        let tools = div()
+        let mut tools = div()
             .flex()
             .flex_none()
             .items_center()
@@ -263,24 +330,22 @@ impl Desk {
                     .child(svg().path("down").size(px(18.)).text_color(light.soft))
                     .on_click(cx.listener(|d, e: &gpui::ClickEvent, _, cx| d.opens(Open::Style, below(e.position()), cx))),
             )
-            .child(gap())
-            .child(self.tool("bold", (words::bold(), &here("⌘B", "Ctrl+B")), Do::Turn(Trait::Bold), look.bold, cx))
-            .child(self.tool("italic", (words::italic(), &here("⌘I", "Ctrl+I")), Do::Turn(Trait::Italic), look.italic, cx))
-            .child(self.tool("underline", (words::underline(), &here("⌘U", "Ctrl+U")), Do::Turn(Trait::Underline), look.underline, cx))
-            .when(wide > 900., |d| d.child(self.tool("strike", (words::strike(), ""), Do::Turn(Trait::Strike), look.strike, cx)))
-            .child(
-                button("marker", words::marker().to_owned(), look.marker.is_some() || self.open.is_some_and(|o| o.0 == Open::Marker), light)
-                    .on_click(cx.listener(|d, e: &gpui::ClickEvent, _, cx| d.opens(Open::Marker, below(e.position()), cx))),
+            .child(gap());
+        let count = self.room(window);
+        let mut last = 0;
+        for t in self.tools(cx).into_iter().filter(|t| t.rank < count) {
+            tools = tools.when(t.group != last, |d| d.child(gap())).child(t.button);
+            last = t.group;
+        }
+        let tools = tools.when(count < TOOLS, |d| {
+            d.child(
+                button("more", words::more().to_owned(), self.open.is_some_and(|o| o.0 == Open::More), light)
+                    .on_click(cx.listener(|d, e: &gpui::ClickEvent, _, cx| d.opens(Open::More, below(e.position()), cx))),
             )
-            .child(
-                button("link", format!("{}  {}", words::link(), here("⌘K", "Ctrl+K")), look.link.is_some(), light)
-                    .on_click(cx.listener(|d, e: &gpui::ClickEvent, window, cx| d.link(Some(below(e.position())), window, cx))),
-            )
-            .child(gap())
-            .child(self.tool("bullet", (words::bullets(), ""), Do::Be(Role::Bullet), role == Some(Role::Bullet), cx))
-            .child(self.tool("number", (words::numbers(), ""), Do::Be(Role::Number), role == Some(Role::Number), cx))
-            .child(self.tool("task", (words::tasks(), ""), Do::Be(Role::Task(false)), role == Some(Role::Task(false)), cx));
-        let mine = !cfg!(target_os = "macos") && (cfg!(target_os = "windows") || matches!(window.window_decorations(), Decorations::Client { .. }));
+        });
+        let mine = has_controls(window);
+        // The name stands on the bar where all the tools leave it room.
+        let spare = wide - fixed(window) - TOOLS as f32 * EACH;
         div()
             .id("bar")
             .h(px(BAR))
@@ -308,13 +373,15 @@ impl Desk {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .pr(px(14.))
-                    .when(wide > 860., |d| d.child(div().min_w_0().overflow_hidden().text_ellipsis().font_weight(FontWeight::MEDIUM).child(name)))
-                    .when(wide > 1060., |d| d.child(div().flex_none().ml(px(14.)).text_size(px(12.5)).text_color(light.faint).child(told))),
+                    .when(spare > 110., |d| d.child(div().min_w_0().overflow_hidden().text_ellipsis().font_weight(FontWeight::MEDIUM).child(name)))
+                    .when(spare > 330., |d| d.child(div().flex_none().ml(px(14.)).text_size(px(12.5)).text_color(light.faint).child(told))),
             )
             .child(tools)
             .child(
                 div()
-                    .flex_1()
+                    // In a wide window the tools stand in its middle; in a narrow one next to each other is all there is room for.
+                    .when(spare > 330., |d| d.flex_1())
+                    .when(spare <= 330., |d| d.flex_none())
                     .min_w_0()
                     .flex()
                     .items_center()
@@ -407,6 +474,9 @@ impl Desk {
         let light = self.writer.read(cx).light;
         let row = |id: &'static str, on: bool| pressable(id, on, light).w_full().h(px(34.)).px(px(9.)).gap(px(9.));
         let inner = match open {
+            Open::More => {
+                self.tools(cx).into_iter().filter(|t| t.rank >= self.more_from).fold(div().p(px(5.)).flex().gap(px(1.)), |d, t| d.child(t.button))
+            }
             Open::Edit => {
                 let none = self.writer.read(cx).editor.selection().is_caret();
                 [
@@ -599,6 +669,7 @@ fn controls(light: Light) -> impl IntoElement {
 impl Render for Desk {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let light = self.writer.read(cx).light;
+        self.more_from = self.room(window);
         let bar = self.bar(window, cx);
         let menu = self.menu(cx);
         let edited = self.saving.is_some();

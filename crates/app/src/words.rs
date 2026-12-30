@@ -61,6 +61,7 @@ words! {
     untitled: "Untitled", "未命名文件";
     start: "Write something", "從這裡開始寫";
     name_tip: "Press to change, drag to move", "按一下可以換，拖著可以搬";
+    more: "More", "更多";
     link: "Link", "連結";
     link_here: "Paste or type an address", "貼上或輸入網址";
     link_make: "Add", "加上";
