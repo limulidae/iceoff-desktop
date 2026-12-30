@@ -93,8 +93,12 @@ fn figures(text: &str, made: &mut Vec<Fact>) {
         if is_digit(c) {
             let end = rest.find(|c: char| !(is_digit(c) || ",.:/-".contains(c))).unwrap_or(rest.len());
             let written = rest[..end].trim_end_matches([',', '.', ':', '/', '-']);
-            let (unit, long) = unit(&rest[written.len()..]);
-            let is = written.replace(',', "").trim_start_matches('0').to_owned();
+            let (mut unit, long) = unit(&rest[written.len()..]);
+            let mut is = written.replace(',', "").trim_start_matches('0').to_owned();
+            // 4,820 萬 is 48.2 million, and neither gets lost when one becomes the other.
+            if let (Some(times), Ok(n)) = (times(&unit), is.parse::<f64>()) {
+                (is, unit) = (((n * times * 100.).round() / 100.).to_string(), String::new());
+            }
             let name = if long == 0 { before(&text[..at]) } else { String::new() };
             made.push((format!("{the}{is}{unit}"), format!("{the}{name}{}", &rest[..written.len() + long])));
             at += written.len().max(1);
@@ -120,12 +124,27 @@ fn figures(text: &str, made: &mut Vec<Fact>) {
     }
 }
 
+fn times(unit: &str) -> Option<f64> {
+    Some(match unit {
+        "千" | "thousand" => 1e3,
+        "萬" => 1e4,
+        "million" => 1e6,
+        "億" => 1e8,
+        "billion" => 1e9,
+        _ => return None,
+    })
+}
+
 /// What a figure counts, put the same way for the same thing, and how long that is in the text.
 fn unit(after: &str) -> (String, usize) {
     let blank = after.len() - after.trim_start_matches(' ').len();
     let t = &after[blank..];
     if t.starts_with(['%', '％']) {
         return ("%".into(), blank + t.chars().next().map_or(0, char::len_utf8));
+    }
+    let word = &t[..t.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(t.len())];
+    if let Some(w) = ["thousand", "million", "billion"].into_iter().find(|w| w.eq_ignore_ascii_case(word)) {
+        return (w.into(), blank + word.len());
     }
     let (skipped, t) = t.strip_prefix(['個', '个']).map_or((0, t), |t| ("個".len(), t));
     match t.chars().next().filter(|c| UNITS.contains(*c)) {
@@ -169,6 +188,30 @@ fn facts(text: &str, names: &[String], made: &mut Vec<Fact>) {
     figures(text, made);
     let there = POINTING.iter().copied().chain(names.iter().map(String::as_str)).filter(|n| text.contains(n));
     made.extend(there.map(|n| (n.to_owned(), n.to_owned())));
+}
+
+/// The figures of a text that are nowhere in another one, each as it stands there. How many points there are is no such figure.
+pub fn unknown(text: &str, known: &str) -> Vec<String> {
+    let of = |t: &str| {
+        let mut all = vec![];
+        figures(t, &mut all);
+        all
+    };
+    let size = |s: &str| {
+        let n: String = s.chars().filter(|c| c.is_ascii_digit() || *c == '.').collect();
+        n.trim_matches('.').parse::<f64>().ok()
+    };
+    let there: Vec<(String, Option<f64>)> = of(known).into_iter().map(|t| (size(&t.0), t.0)).map(|(n, t)| (t, n)).collect();
+    let mut made: Vec<String> = vec![];
+    for (is, written) in of(text) {
+        let Some(n) = size(&is) else { continue };
+        let small = n <= 10. && n.fract() == 0. && !is.contains(['%', '元', '倍', '年', '/', '分']);
+        if small || there.iter().any(|t| t.0 == is || t.1 == Some(n)) || made.contains(&written) {
+            continue;
+        }
+        made.push(written);
+    }
+    made
 }
 
 /// What some blocks would lose, and which figures would be new in them, if their wet ink dried.
@@ -314,5 +357,14 @@ mod tests {
             (value("一百三十六"), value("五百萬"), value("兩千零三"), value("十二")),
             ("136".into(), "5000000".into(), "2003".into(), "12".into())
         );
+    }
+
+    #[test]
+    fn figures_that_come_from_nowhere_are_found() {
+        let known = "本季營收 4,820 萬元，成長 12%。新增 214 家，平均 74 分鐘。預算五百萬元。";
+        let of = |t: &str| unknown(t, known);
+        assert!(of("三個原因：1. 營收 4820 萬，成長 12%；2. 五百萬預算；3. 500 萬元").is_empty());
+        assert!(of("revenue 48.2 million, 5 million").is_empty());
+        assert_eq!(of("成長 32%，省下 1.8 萬元，2027 年底前"), ["32%", "1.8 萬", "2027 年"]);
     }
 }

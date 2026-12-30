@@ -107,6 +107,11 @@ impl Strip {
             let line = window.text_system().shape_line(number.into(), px(11.5), &[run], None);
             let (wide, x) = (line.width(), b.left() - px(10.) - line.width());
             numbers.push((line, point(x, b.top() - px(1.))));
+            if !s.worry(i).is_none() && s.asking.is_none() {
+                // There is something to look at.
+                let dot = Bounds::new(point(x + wide / 2. - px(3.5), b.top() + px(21.)), size(px(7.), px(7.)));
+                window.paint_quad(fill(dot, light.wet).corner_radii(px(3.5)));
+            }
             if page.hidden {
                 // Not shown to anybody: its number is struck out.
                 window.paint_quad(fill(Bounds::new(point(x - px(2.), b.top() + px(6.5)), size(wide + px(4.), px(1.2))), ink));

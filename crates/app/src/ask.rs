@@ -475,6 +475,6 @@ const DRYING: f32 = 0.7;
 /// How wide a note is.
 pub const NOTE: f32 = 226.;
 
-fn token() -> std::path::PathBuf {
+pub fn token() -> std::path::PathBuf {
     dirs::config_dir().unwrap_or_else(std::env::temp_dir).join("iceoff").join("anyowl.token")
 }

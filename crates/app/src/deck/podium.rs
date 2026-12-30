@@ -278,6 +278,14 @@ impl Podium {
         Some(Left { path: self.path.clone()?, row: (self.stage.read(cx).page, 0.), window, ..Left::default() })
     }
 
+    /// Asks what is to be made of something, which the person has chosen already.
+    pub fn make_from(&mut self, from: super::Matters, window: &mut Window, cx: &mut Context<Self>) {
+        self.stage.update(cx, |s, cx| {
+            s.ask(window, cx);
+            s.made_from(Some(from), cx);
+        });
+    }
+
     /// Goes back to the page it was left at.
     pub fn resume(&mut self, page: usize, cx: &mut Context<Self>) {
         self.stage.update(cx, |s, cx| s.open(page, cx));
@@ -560,6 +568,16 @@ impl Podium {
         }
         all.extend([
             (0, 11., gap()),
+            (
+                0,
+                32.,
+                only(
+                    true,
+                    button("drop", format!("{}  {}", words::ask_the_ai(), keys("⌘J", "Ctrl+J")), s.asking.is_some(), light)
+                        .on_click(cx.listener(|d, _, window, cx| d.act(&Do::Ask, window, cx))),
+                ),
+            ),
+            (0, 11., gap()),
             (0, 32., only(true, does("words-box", words::words_box().to_owned(), Act::PutWords))),
             (0, 32., only(true, self.opener("shape", words::a_shape(), Open::Shape, light, cx))),
             (0, 32., only(true, picture)),
@@ -601,7 +619,7 @@ impl Podium {
         let mac = cfg!(target_os = "macos");
         let newer = !matches!(renew::the(cx).read(cx).stage, Newer::Quiet);
         let room = wide - 4. * 33. - 110. - if mac { 10. } else { 140. } - if newer { 130. } else { 0. } - 60. - if mac { 78. } else { 8. };
-        let named = (room - if self.stage.read(cx).can_dress() { 643. } else { 610. }).clamp(72., 260.);
+        let named = (room - if self.stage.read(cx).can_dress() { 688. } else { 655. }).clamp(72., 260.);
         (room - named, named)
     }
 
@@ -1215,7 +1233,16 @@ impl Render for Podium {
                     .h_full()
                     .flex()
                     .flex_col()
-                    .child(div().flex_1().min_h_0().w_full().child(Sheet { stage }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .relative()
+                            .child(Sheet { stage: stage.clone() })
+                            .children(super::askbar::worry(&stage, light, cx))
+                            .children(super::askbar::line(&stage, light, cx)),
+                    )
                     .child(self.notes.clone()),
             )
             .children(finder);
@@ -1240,7 +1267,7 @@ impl Render for Podium {
             .children(menu)
             .children(self.sheaf(light, window, cx))
             .children(self.made(light, cx))
-            .children(self.sorry.clone().map(|s| frame::toast(s, light).bottom(px(104.))))
+            .children(self.sorry.clone().map(|s| frame::toast(s, light).bottom(px(140.))))
             .children(still.then(|| frame::resting(&self.rest, light)));
         framed(inner, true, light, window)
     }

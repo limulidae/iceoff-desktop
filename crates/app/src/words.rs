@@ -310,6 +310,27 @@ words! {
     ai_failed: "The AI didn’t answer. Nothing was changed.", "AI 沒有回答，文件沒有動到。";
     again: "Try again", "再試一次";
     fine: "OK", "好";
+    ask_the_ai: "Have the AI help", "請 AI 幫忙";
+    ask_for_all: "Say what it’s about, and get the whole thing", "說你要講什麼，整份幫你做好";
+    from_a_file: "Make it from a file…", "用一份檔案來做…";
+    wish_deck: "What are you going to talk about, and to whom?", "你要講什麼？講給誰聽？";
+    make_of_it: "Make a presentation of the material", "把這份資料做成簡報";
+    how_long: "You speak for", "要講多久";
+    this_page: "This page", "這一頁";
+    all_pages_of_it: "All pages", "整份簡報";
+    ready_said: "Write what I say", "幫我寫講稿";
+    ready_said_all: "Write what I say on each page", "每一頁都寫講稿";
+    ready_other_tongue: "Translate into Chinese", "翻成英文";
+    nothing_in_it: "There’s nothing to read in that file.", "那份檔案裡讀不到字。";
+    ai_changed: "The AI has changed this page", "AI 改了這一頁";
+    keep_this: "Keep it", "留著";
+    that_is_right: "That’s right", "沒問題";
+    see_old: "See the old one", "看原來的";
+    see_new: "See the new one", "看改過的";
+    see_them: "Look at them", "去看看";
+    bring_back: "Bring back", "放回來";
+    and: ", ", "，";
+    into_slides: "Make a presentation of it", "做成簡報";
     ready_shorter: "Shorter", "更短";
     ready_clearer: "Clearer", "更好懂";
     ready_mistakes: "Fix mistakes", "挑錯字";
@@ -395,6 +416,74 @@ pub fn paragraphs(count: usize) -> String {
 
 pub fn count(letters: usize) -> String {
     if is_chinese() { format!("{} 字", grouped(letters)) } else { format!("{} word{}", grouped(letters), if letters == 1 { "" } else { "s" }) }
+}
+
+pub fn so_long(minutes: u32) -> String {
+    if is_chinese() {
+        format!("（要講 {minutes} 分鐘，大約一分鐘一頁）")
+    } else {
+        format!(" (to be spoken in {minutes} minutes, about a page a minute)")
+    }
+}
+
+pub fn minutes(n: u32) -> String {
+    if is_chinese() { format!("{n} 分鐘") } else { format!("{n} minutes") }
+}
+
+pub fn writing_page(n: usize) -> String {
+    if is_chinese() { format!("正在寫第 {n} 頁") } else { format!("Writing page {n}") }
+}
+
+pub fn pasted(letters: usize) -> String {
+    if is_chinese() { format!("貼上的文字，{letters} 字") } else { format!("The text you pasted, {letters} words") }
+}
+
+pub fn deck_made(pages: usize, doubts: usize) -> String {
+    match (is_chinese(), doubts) {
+        (true, 0) => format!("{pages} 頁做好了"),
+        (true, _) => format!("{pages} 頁做好了，其中 {doubts} 頁有地方要你確認"),
+        (false, 0) => format!("{pages} pages are ready"),
+        (false, _) => format!("{pages} pages are ready, and {doubts} of them need a look"),
+    }
+}
+
+pub fn pages_changed(pages: usize) -> String {
+    if is_chinese() {
+        format!("改了 {pages} 頁，有藍點的就是")
+    } else if pages == 1 {
+        "One page changed, the one with a dot".into()
+    } else {
+        format!("{pages} pages changed, those with a dot")
+    }
+}
+
+pub fn pages_to_see(pages: usize) -> String {
+    if is_chinese() { format!("還有 {pages} 頁要看") } else { format!("{pages} more to look at") }
+}
+
+pub fn pages_gone(pages: usize) -> String {
+    if is_chinese() { format!("AI 拿掉了 {pages} 頁") } else { format!("The AI took out {pages}") }
+}
+
+pub fn keep_every(pages: usize) -> String {
+    if is_chinese() { format!("{pages} 頁都留著") } else { format!("Keep all {pages}") }
+}
+
+/// Figures nobody has given, and what the AI did not know.
+pub fn doubts(figures: &[String], missing: &[String]) -> String {
+    let some = |all: &[String]| all.iter().take(4).cloned().collect::<Vec<_>>().join(if is_chinese() { "、" } else { ", " });
+    let mut told = vec![];
+    if !figures.is_empty() {
+        told.push(if is_chinese() {
+            format!("你的資料裡沒有：{}", some(figures))
+        } else {
+            format!("Not in what you gave: {}", some(figures))
+        });
+    }
+    if !missing.is_empty() {
+        told.push(if is_chinese() { format!("還缺：{}", some(missing)) } else { format!("Still missing: {}", some(missing)) });
+    }
+    told.join(if is_chinese() { "；" } else { "; " })
 }
 
 pub fn selected(letters: usize) -> String {

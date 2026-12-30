@@ -52,6 +52,27 @@ impl Kind for Excel {
     }
 }
 
+/// What a workbook says, as words: every sheet with its rows, each cell as it is seen.
+pub fn words_of(book: &Book) -> String {
+    let mut made = String::new();
+    for s in book.sheets().iter().filter(|s| !s.hidden && !s.is_other) {
+        made.push_str(&format!("## {}\n", s.name));
+        for (r, row) in &s.rows {
+            let of = |c: u32| {
+                let id = (s.id, At::new(*r, c));
+                let format = book.style_at(id).format.as_ref().map_or_else(iceoff_calc::Format::default, |f| iceoff_calc::Format::read(f));
+                format.show(book.see(id), 24).text
+            };
+            let cells: Vec<String> = row.cells.iter().map(|c| of(c.0)).collect();
+            if cells.iter().any(|c| !c.is_empty()) {
+                made.push_str(&cells.join(" | "));
+                made.push('\n');
+            }
+        }
+    }
+    made
+}
+
 /// What a workbook is called: the first words on its first sheet.
 pub fn title(book: &Book) -> String {
     let Some(s) = book.sheets().iter().find(|s| !s.hidden && !s.is_other) else { return String::new() };

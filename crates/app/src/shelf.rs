@@ -234,6 +234,14 @@ pub fn new_deck(cx: &mut App) {
     }
 }
 
+/// A presentation that is to be made from something.
+pub fn slides_of(from: deck::Matters, cx: &mut App) {
+    match deck::fresh() {
+        Ok((keep, deck)) => put_deck_from(keep, deck, Some(from), cx),
+        Err(e) => eprintln!("iceoff: no new presentation: {e:#}"),
+    }
+}
+
 /// Shows a document: in the window it has, or else in a new one.
 pub fn open(path: &Path, cx: &mut App) {
     let there = cx.global::<Shelf>().open.iter().find(|(_, d)| d.path(cx).as_deref() == Some(path)).map(|o| o.0);
@@ -297,12 +305,19 @@ fn put_book(keep: ledger::Keep, book: iceoff_calc::Book, cx: &mut App) {
 }
 
 fn put_deck(keep: deck::Keep, deck: iceoff_slides::Deck, cx: &mut App) {
+    put_deck_from(keep, deck, None, cx);
+}
+
+fn put_deck_from(keep: deck::Keep, deck: iceoff_slides::Deck, from: Option<deck::Matters>, cx: &mut App) {
     let path = keep.path().map(Path::to_owned);
     show(path, cx, move |left, window, cx| {
         let podium = cx.new(|cx| {
             let mut p = Podium::new(keep, deck, window, cx);
             if let Some(l) = left {
                 p.resume(l.row.0, cx);
+            }
+            if let Some(from) = from {
+                p.make_from(from, window, cx);
             }
             p
         });

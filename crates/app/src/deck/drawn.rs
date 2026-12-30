@@ -44,7 +44,7 @@ impl Ruler for Measure<'_> {
 }
 
 /// The place of a layout into which points are written.
-fn place_for_words<'a>(deck: &'a Deck, page: &Page) -> Option<&'a Thing> {
+pub fn place_for_words<'a>(deck: &'a Deck, page: &Page) -> Option<&'a Thing> {
     let places = &deck.layout(page).places;
     let by = |r: Role| places.iter().find(|t| t.holder.is_some_and(|h| h.role == r));
     by(Role::Any).or_else(|| by(Role::Words))
@@ -77,7 +77,7 @@ fn area(deck: &Deck, page: &Page) -> [f32; 4] {
 }
 
 /// Draws a page from its source.
-fn redrawn(deck: &Deck, page: &mut Page, ground: &text::Page, way: Option<Way>, writing: Option<usize>, window: &Window) {
+pub fn redrawn(deck: &Deck, page: &mut Page, ground: &text::Page, way: Option<Way>, writing: Option<usize>, window: &Window) {
     let ruler = Measure { page: ground, window };
     let paper = Paper { area: area(deck, page), base: deck.usual.clone(), palette: ground.palette, ruler: &ruler, size: deck.size };
     let title = page.things.iter().filter(|t| t.holder.is_some_and(|h| h.role.is_title())).find_map(|t| t.body().map(Body::text)).unwrap_or_default();
@@ -85,12 +85,12 @@ fn redrawn(deck: &Deck, page: &mut Page, ground: &text::Page, way: Option<Way>, 
 }
 
 /// Whether a presentation is dressed by iceoff, so that it may draw whole pages.
-fn is_ours(deck: &Deck) -> bool {
+pub fn is_ours(deck: &Deck) -> bool {
     iceoff_power::look(deck).is_some()
 }
 
 /// A page with a title and little else, in a presentation of iceoff's own.
-fn is_first(deck: &Deck, page: &Page) -> bool {
+pub fn is_first(deck: &Deck, page: &Page) -> bool {
     &*deck.layout(page).kind == "title" && is_ours(deck)
 }
 
@@ -122,7 +122,7 @@ fn hints(deck: &Deck, page: &Page) -> Vec<&'static Icon> {
     iceoff_sketch::icons::choose(&all).into_iter().flatten().take(8).collect()
 }
 
-fn covered(deck: &Deck, page: &mut Page, ground: &text::Page, way: Cover, chosen: bool, window: &Window) {
+pub fn covered(deck: &Deck, page: &mut Page, ground: &text::Page, way: Cover, chosen: bool, window: &Window) {
     let ruler = Measure { page: ground, window };
     let paper = Paper { area: area(deck, page), base: deck.usual.clone(), palette: ground.palette, ruler: &ruler, size: deck.size };
     let hints = hints(deck, page);
@@ -130,7 +130,7 @@ fn covered(deck: &Deck, page: &mut Page, ground: &text::Page, way: Cover, chosen
 }
 
 /// A page of which only the title is written, as one that stands between the others.
-fn as_first(deck: &Deck, page: &Page) -> Option<Page> {
+pub fn as_first(deck: &Deck, page: &Page) -> Option<Page> {
     let layout = deck.layouts.iter().position(|l| &*l.kind == "title").filter(|_| is_ours(deck))?;
     let is_open = |t: &Thing| t.holder.is_some_and(|h| matches!(h.role, Role::Words | Role::Any)) && t.body().is_some_and(Body::is_empty);
     let is_alone = page.things.iter().all(|t| t.holder.is_some_and(|h| h.role.is_title() || h.role.is_foot()) || is_open(t));
@@ -150,7 +150,7 @@ fn as_first(deck: &Deck, page: &Page) -> Option<Page> {
 }
 
 /// The way that suits a page best: tiles at the very beginning, and a page all in colour between chapters.
-fn best_cover(n: usize) -> Cover {
+pub fn best_cover(n: usize) -> Cover {
     if n == 0 { Cover::Tiles } else { Cover::Field }
 }
 
@@ -482,6 +482,7 @@ impl Stage {
     pub fn has_looks(&self) -> bool {
         let Some(p) = self.now() else { return false };
         self.typing.is_none()
+            && self.asking.is_none()
             && (as_first(&self.deck, p).is_some()
                 || is_first(&self.deck, p) && p.title().is_some_and(|t| !t.trim().is_empty())
                 || cover_of(p).is_none() && p.source.is_some()
@@ -794,7 +795,7 @@ impl Stage {
 }
 
 /// The place on a page that has points in it and can be drawn from.
-fn written(page: &Page) -> Option<u32> {
+pub fn written(page: &Page) -> Option<u32> {
     let mut all = page.things.iter().filter(|t| {
         t.holder.is_some_and(|h| matches!(h.role, Role::Words | Role::Any)) && t.body().is_some_and(|b| !b.is_empty()) && t.at.turn == 0.
     });

@@ -3,8 +3,10 @@
 
 mod owl;
 mod plain;
+mod talk;
 mod wish;
 
 pub use owl::{Event, Owl, Trouble, Why, get_it};
 pub use plain::{blocks, text};
+pub use talk::{Leaf, Matter, Point, Talk, talk, talk_question};
 pub use wish::{Answer, Passage, answer, question};

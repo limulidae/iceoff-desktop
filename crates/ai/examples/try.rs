@@ -4,8 +4,8 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use iceoff_ai::{Answer, Event, Owl, Passage, answer, question, text};
-use iceoff_doc::{Block, Role, loss, soak};
+use iceoff_ai::{Answer, Event, Leaf, Matter, Owl, Passage, Talk, answer, question, talk, talk_question, text};
+use iceoff_doc::{Block, Role, loss, soak, unknown};
 
 struct Try {
     file: &'static str,
@@ -31,9 +31,75 @@ const TRIES: [Try; 9] = [
     t("notes", "+", 1, "寫一封短信給房東，約時間點交，順便問迴路和冷氣"),
 ];
 
+/// A question and its answer, and after how long its first word came and its last.
+fn asked(owl: &Owl, system: &str, text: &str, wish: &str) -> Result<String, String> {
+    let began = Instant::now();
+    let mut first = None;
+    let mut end = Err(String::new());
+    owl.ask(system, text, wish, |e| match e {
+        Event::Text(_) => {
+            first.get_or_insert_with(|| began.elapsed().as_secs_f32());
+        }
+        Event::Done(text) => end = Ok(text),
+        Event::Failed(t) => end = Err(format!("{:?} {}", t.why, t.said)),
+        _ => {}
+    });
+    println!("--- answer, first word after {:.1} s, all after {:.1} s", first.unwrap_or(0.), began.elapsed().as_secs_f32());
+    end
+}
+
+/// Presentations: one from a report, one from a sentence, and then a page and all of them changed.
+fn slides(owl: &Owl, report: &str) {
+    let mut pages: Vec<Leaf> = vec![];
+    for (from, only, wish) in [
+        (None, None, "跟第一次開咖啡店的人講怎麼選地點，五頁"),
+        (Some(report), None, "做成給董事會的簡報，六頁"),
+        (None, Some(2), "更短"),
+        (None, Some(3), "幫我寫講稿"),
+        (None, None, "翻成英文"),
+    ] {
+        println!("=== slides | {wish}{}", if from.is_some() { " | from the report" } else { "" });
+        let there: &[Leaf] = if only.is_none() && wish != "翻成英文" { &[] } else { &pages };
+        let (system, text) = talk_question(&Matter { from, only, pages: there, today: "2026-12-30" }, wish);
+        match asked(owl, &system, &text, wish) {
+            Err(why) => println!("FAILED {why}"),
+            Ok(raw) => {
+                println!("{raw}\n--- understood as");
+                match talk(&raw, true) {
+                    Talk::Note(n) => println!("NOTE {n}"),
+                    Talk::Pages(all) => {
+                        for p in &all {
+                            println!(
+                                "{:?} gone {} | {:?} | {:?} | {} points | {} lines to say",
+                                p.nth,
+                                p.gone,
+                                p.title,
+                                p.under,
+                                p.points.len(),
+                                p.notes.len()
+                            );
+                        }
+                        let said = all.iter().map(Leaf::text).collect::<Vec<_>>().join("\n");
+                        println!("--- figures from nowhere: {:?}", unknown(&said, &text));
+                        if there.is_empty() {
+                            pages = all.into_iter().enumerate().map(|(i, p)| Leaf { nth: Some(i + 1), ..p }).collect();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn main() {
     let folder = std::env::args().nth(1).expect("the folder with the documents");
     let owl = Owl::new(std::env::temp_dir().join("iceoff-try.token"), "iceoff", "A try");
+    if std::env::args().nth(2).is_some_and(|w| w == "slides") {
+        let file = std::fs::read_to_string(format!("{folder}/report.iceoff")).unwrap();
+        let file: serde_json::Value = serde_json::from_str(&file).unwrap();
+        let all: Vec<Arc<Block>> = serde_json::from_value::<Vec<Block>>(file["blocks"].clone()).unwrap().into_iter().map(Arc::new).collect();
+        return slides(&owl, &text(&all, &mut 0));
+    }
     for one in &TRIES {
         let file = std::fs::read_to_string(format!("{folder}/{}.iceoff", one.file)).unwrap();
         let file: serde_json::Value = serde_json::from_str(&file).unwrap();
@@ -47,22 +113,10 @@ fn main() {
             from => all.iter().position(|b| b.words(0).text().starts_with(from)),
         };
         let range = from.map(|f| f..f + one.blocks).unwrap();
-        let (system, asked) = question(&all, &Passage { blocks: range.clone(), words: None }, one.wish);
-        let began = Instant::now();
-        let mut first = None;
-        let mut end = Err(String::new());
-        owl.ask(&system, &asked, one.wish, |e| match e {
-            Event::Text(_) => {
-                first.get_or_insert_with(|| began.elapsed().as_secs_f32());
-            }
-            Event::Done(text) => end = Ok(text),
-            Event::Failed(t) => end = Err(format!("{:?} {}", t.why, t.said)),
-            _ => {}
-        });
+        let (system, text_) = question(&all, &Passage { blocks: range.clone(), words: None }, one.wish);
         println!("=== {} | {}", one.file, one.wish);
         println!("--- before\n{}", text(&all[range.clone()], &mut 0));
-        println!("--- answer, first word after {:.1} s, all after {:.1} s", first.unwrap_or(0.), began.elapsed().as_secs_f32());
-        match end {
+        match asked(&owl, &system, &text_, one.wish) {
             Err(why) => println!("FAILED {why}"),
             Ok(raw) => match answer(&raw, true, &all, &all[range.clone()], one.wish) {
                 Answer::Note(note) => println!("NOTE {note}"),

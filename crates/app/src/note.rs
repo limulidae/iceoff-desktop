@@ -189,12 +189,12 @@ fn card(id: impl Into<ElementId>, w: &Writer, over: bool) -> Stateful<Div> {
         })
 }
 
-fn drop(color: Hsla) -> gpui::Svg {
+pub fn drop(color: Hsla) -> gpui::Svg {
     svg().path("drop").size(px(18.)).flex_none().text_color(color)
 }
 
 /// A drop that swells and falls back while the AI is at it.
-fn beating(color: Hsla) -> impl IntoElement {
+pub fn beating(color: Hsla) -> impl IntoElement {
     drop(color).with_animation("beat", Animation::new(std::time::Duration::from_millis(1300)).repeat(), move |d, t| {
         let t = (t * std::f32::consts::TAU).sin();
         d.text_color(color.opacity(0.7 + 0.3 * t)).size(px(17.5 + 1.2 * t))

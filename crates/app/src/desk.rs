@@ -725,6 +725,13 @@ impl Desk {
                 one("word", "page", words::make_word(), String::new()).on_click(cx.listener(|d, _, window, cx| d.make_word(&MakeWord, window, cx))),
             );
         }
+        list = list.child(one("slides", "slides", words::into_slides(), String::new()).on_click(cx.listener(|d, _, _, cx| {
+            d.open = None;
+            let blocks = d.writer.read(cx).editor.blocks().to_vec();
+            let from = crate::deck::Matters { name: d.name().into(), text: iceoff_ai::text(&blocks, &mut 0).into() };
+            cx.defer(move |cx| shelf::slides_of(from, cx));
+            cx.notify();
+        })));
         if let Some(before) = self.store.before().map(Path::to_owned) {
             list = list.child(one("before", "undo", words::see_before(), String::new()).on_click(cx.listener(move |d, _, _, cx| {
                 d.open = None;

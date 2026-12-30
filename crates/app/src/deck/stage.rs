@@ -128,6 +128,8 @@ pub enum Kind {
     Nudge(Vec<u32>),
     /// What is said to a page.
     Notes(u32),
+    /// All that comes of one wish to the AI.
+    Asked(u64),
     Dress(Vec<u32>, &'static str),
 }
 
@@ -178,6 +180,17 @@ pub struct Stage {
     /// Pages that stay as they were written, because somebody wanted it so.
     pub left_alone: std::collections::HashSet<u32>,
     pub looks: Looks,
+    /// The line in which the AI is asked, while there is one, and how many there have been.
+    pub asking: Option<super::wish::Ask>,
+    pub asks: u64,
+    /// What it was made from.
+    pub made_of: Option<super::wish::Matters>,
+    /// What the AI has changed and nobody has looked at.
+    pub fresh: Option<super::wish::Fresh>,
+    /// What there is to look at on each page, as long as it stays the same.
+    pub known: std::cell::RefCell<std::collections::HashMap<u32, (Arc<Page>, super::wish::Worry)>>,
+    /// The page is shown as it was before.
+    pub peeks: bool,
     pub dresses: super::drawn::Dresses,
     /// How far the wheel was turned towards another page, and when.
     turned: (f32, Instant),
@@ -229,11 +242,16 @@ impl Stage {
     pub fn new(deck: Deck, light: Light, cx: &mut Context<Self>) -> Self {
         Self {
             deck,
+            asking: None,
+            asks: 0,
+            made_of: None,
             easel: Easel::default(),
             focus: cx.focus_handle(),
+            fresh: None,
             guides: vec![],
             hold: None,
             hover: None,
+            known: std::cell::RefCell::default(),
             last: None,
             left_alone: std::collections::HashSet::new(),
             looks: Looks::default(),
@@ -243,6 +261,7 @@ impl Stage {
             off: (0., 0.),
             on_strip: false,
             page: 0,
+            peeks: false,
             picked: vec![],
             redo: vec![],
             stale: None,
@@ -285,7 +304,8 @@ impl Stage {
     /// Notes how it is, so that what comes next can be taken back.
     pub fn note(&mut self, kind: Kind) {
         let now = Instant::now();
-        let goes_on = kind != Kind::One && self.last.as_ref().is_some_and(|(k, at)| *k == kind && now - *at < Duration::from_millis(1500));
+        let goes_on = kind != Kind::One
+            && self.last.as_ref().is_some_and(|(k, at)| *k == kind && (matches!(kind, Kind::Asked(_)) || now - *at < Duration::from_millis(1500)));
         self.last = Some((kind, now));
         self.redo.clear();
         if goes_on {
@@ -377,6 +397,7 @@ impl Stage {
         self.quit_words(cx);
         self.picked.clear();
         self.hover = None;
+        self.peeks = false;
         self.page = page.min(self.deck.pages.len().saturating_sub(1));
         self.off = (0., 0.);
         self.show_in_strip();
@@ -413,7 +434,13 @@ impl Stage {
     // Pages
 
     /// A page like the one before it, with nothing written on it.
-    fn page_like(&self, before: usize) -> Page {
+    /// An empty page of one kind, if the presentation knows it.
+    pub fn page_of_kind(&self, kind: &str) -> Option<Page> {
+        let layout = self.deck.layouts.iter().position(|l| &*l.kind == kind)?;
+        Some(self.page_with(None, layout))
+    }
+
+    pub fn page_like(&self, before: usize) -> Page {
         let was = self.deck.pages.get(before);
         let is_first = |l: &iceoff_slides::Layout| matches!(&*l.kind, "title" | "secHead" | "blank");
         let own = was.map_or(0, |p| p.layout);
@@ -422,6 +449,10 @@ impl Stage {
             Some(l) if was.is_some() && is_first(l) => words().unwrap_or(own),
             _ => own,
         };
+        self.page_with(was, layout)
+    }
+
+    fn page_with(&self, was: Option<&Arc<Page>>, layout: usize) -> Page {
         let mut page = Page { id: self.deck.free_id(), layout, ..Page::default() };
         let Some(l) = self.deck.layouts.get(layout) else { return page };
         let mut next = 2;
@@ -1077,6 +1108,7 @@ impl Stage {
 
     pub fn act(&mut self, what: &Do, window: &mut Window, cx: &mut Context<Self>) {
         match *what {
+            Do::Ask => return self.ask(window, cx),
             Do::Undo => return self.put_back(true, cx),
             Do::Redo => return self.put_back(false, cx),
             Do::Copy => return self.copy(false, cx),
@@ -1105,6 +1137,7 @@ impl Stage {
                     self.write_in(Target { cell: None, path: vec![id] }, None, window, cx);
                 }
             }
+            Do::Leave if self.asking.as_ref().is_some_and(|a| !a.is_working()) => self.leave_ask(window, cx),
             Do::Leave => {
                 self.picked.clear();
                 cx.notify();

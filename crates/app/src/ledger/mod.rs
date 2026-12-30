@@ -2087,6 +2087,12 @@ pub fn fresh() -> anyhow::Result<(Keep, Book)> {
     keep::fresh()
 }
 
+/// What a workbook says, as words: every sheet with its rows.
+pub fn told(path: &Path) -> Option<String> {
+    let (_, book) = open(path.to_owned()).ok()?;
+    Some(keep::words_of(&book))
+}
+
 pub fn open(path: PathBuf) -> Result<(Keep, Book), &'static str> {
     keep::open(path)
 }

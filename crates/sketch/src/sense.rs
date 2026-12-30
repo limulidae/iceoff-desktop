@@ -975,8 +975,10 @@ impl Talk {
         let times = p.iter().map(|p| p.when).collect::<Option<Vec<_>>>().filter(|w| w.iter().all(|t| t.kind == w[0].kind));
         // A number is what a point is about if it stands in its head, or right behind it.
         let speaks = |q: &Point| {
-            num(q)
-                .is_some_and(|n| !n.of.is_empty() && (n.digits.start < q.head.end || q.rest.as_ref().is_some_and(|r| n.digits.start <= r.start + 12)))
+            num(q).is_some_and(|n| {
+                (!n.of.is_empty() || !n.unit.is_empty())
+                    && (n.digits.start < q.head.end || q.rest.as_ref().is_some_and(|r| n.digits.start <= r.start + 12))
+            })
         };
         // Or if there is nothing else beside it: Shops: 3.
         let alone = |q: &Point| {
@@ -1143,6 +1145,7 @@ mod tests {
         assert_eq!(first("怎麼做", "拍照 → 比對 → 提醒"), Kind::Steps);
         assert_eq!(first("How an order moves", "Take the order: by phone\nBake: ovens start at 4\nDeliver: by bike"), Kind::Steps);
         assert_eq!(first("We grew", "Revenue: $1.2M\nRepeat customers 64%\nNew shops: 3\nBread sold 410,000"), Kind::Metrics);
+        assert_eq!(first("Revenue", "48.2 million: this quarter\n12%: more than last quarter\n103%: of the plan"), Kind::Metrics);
         assert_eq!(first("團隊", "周以安：執行長\n林書瑋：技術長\n許家瑜：營運長"), Kind::People);
         assert_eq!(first("差在哪", "以前：每天對帳 74 分鐘\n現在：每天 3 分鐘"), Kind::Versus);
         assert_eq!(first("留得住", "94% 的店家第三個月還在付費"), Kind::Figure);

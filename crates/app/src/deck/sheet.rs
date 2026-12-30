@@ -384,7 +384,9 @@ impl Element for Sheet {
         window.handle_input(&focus, ElementInputHandler::new(bounds, self.stage.clone()), cx);
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             let s = self.stage.read(cx);
-            let Some(page) = s.now().cloned() else { return };
+            // Before the AI had changed it, for as long as that is asked for.
+            let was = if s.peeks { s.was() } else { None };
+            let Some(page) = was.clone().or_else(|| s.now().cloned()) else { return };
             let to = s.to();
             let (w, h) = s.deck.size;
             let sheet = super::paint::bounds(to, Place::new(0., 0., w, h));
@@ -397,7 +399,9 @@ impl Element for Sheet {
                 }
                 Self::ghosts(s, &page, to, window);
             });
-            Self::over(s, &page, to, window);
+            if was.is_none() {
+                Self::over(s, &page, to, window);
+            }
         });
         self.stage.update(cx, |s, cx| s.make_pots(cx));
         self.hear(hitbox, window, cx);

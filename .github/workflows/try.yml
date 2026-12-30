@@ -7,6 +7,9 @@ on:
       models:
         description: Models of Ollama's library
         default: '["gemma3:4b", "qwen3:4b"]'
+      what:
+        description: documents or slides
+        default: documents
 
 permissions:
   contents: read
@@ -22,6 +25,7 @@ jobs:
     env:
       ANYOWL_HOME: ${{ github.workspace }}/owl
       MODEL: ${{ matrix.model }}
+      WHAT: ${{ inputs.what }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal && rustup default stable
@@ -36,4 +40,4 @@ jobs:
           mkdir -p "$ANYOWL_HOME"
           PATH="$PWD:$PATH" node .github/try/allow.mjs &
           sleep 5
-          timeout 3000 target/debug/examples/try .github/look
+          timeout 3000 target/debug/examples/try .github/look "$WHAT"

@@ -1,5 +1,6 @@
 //! The window of a presentation.
 
+mod askbar;
 mod bend;
 mod chart;
 mod drawn;
@@ -21,10 +22,12 @@ mod strip;
 mod text;
 pub mod turned;
 mod typing;
+mod wish;
 
 pub use keep::{Keep, fresh, is_deck, is_old, open};
 pub use podium::Podium;
 pub use stage::Act;
+pub use wish::Matters;
 
 /// Writes presentations as PDFs, for whoever compares them with those of other programs.
 #[cfg(debug_assertions)]
