@@ -49,6 +49,7 @@ function Window($path) {
     if ($p) { Start-Sleep 2; return $p.MainWindowHandle }
     Start-Sleep -Milliseconds 500
   }
+  Picture "no window" | Out-Host
   throw "No window of $path"
 }
 function Build { (Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\iceoff -ErrorAction SilentlyContinue).Build }
@@ -66,10 +67,18 @@ $second = [int64](Get-Content "$two\latest.json" -Raw | ConvertFrom-Json).build
 Copy-Item "$one\iceoff-windows-x64.exe" "$loads\iceoff-windows-x64.exe"
 # As a browser would leave it.
 Set-Content "$loads\iceoff-windows-x64.exe" -Stream Zone.Identifier "[ZoneTransfer]`r`nZoneId=3"
+# Opens what was downloaded, as from its folder. Windows asks first whether a program without a signature is to run.
+function Load {
+  Start-Process explorer.exe "$loads\iceoff-windows-x64.exe"
+  Start-Sleep 6
+  Picture "what Windows asks" | Out-Host
+  $shell = New-Object -ComObject WScript.Shell
+  if ($shell.AppActivate("Open File - Security Warning")) { Start-Sleep 1; Type "%r" }
+}
 
 try {
 "--- What was downloaded is opened"
-Start-Process "$loads\iceoff-windows-x64.exe"
+Load
 $w = Window "$loads\iceoff-windows-x64.exe"
 Picture "install"
 Check "nothing is installed before anybody says so" (-not (Test-Path $place))
@@ -158,7 +167,7 @@ All | Stop-Process; Start-Sleep 1
 $env:ICEOFF_FROM = "http://127.0.0.1:8123/none/"
 
 "--- The old download is opened again"
-Start-Process "$loads\iceoff-windows-x64.exe"
+Load
 $w = Window "$loads\iceoff-windows-x64.exe"
 Picture "opened again"
 [Screen]::Press($w, 220, -88)
@@ -200,6 +209,7 @@ Check "nothing of it is left in the folder for what is thrown away" (-not (Get-C
 Check "the documents are there" ((Test-Path "$papers\contract.iceoff") -and (Test-Path "$papers\word 2.docx"))
 
 "--- By a program that installs others"
+Unblock-File "$loads\iceoff-windows-x64.exe"
 $p = Start-Process "$loads\iceoff-windows-x64.exe" -ArgumentList "--install", "--quiet" -PassThru -Wait
 Check "it is installed without a window" ($p.ExitCode -eq 0 -and (Test-Path $place))
 $p = Start-Process $place -ArgumentList "--remove", "--quiet" -PassThru -Wait

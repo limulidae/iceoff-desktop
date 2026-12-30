@@ -67,6 +67,7 @@ jobs:
           key: pack-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
       - if: runner.os == 'Linux'
         name: Try it
+        timeout-minutes: 20
         run: |
           sudo apt-get install -y xvfb xfwm4 dbus-x11 xdotool ffmpeg mesa-vulkan-drivers libegl1 desktop-file-utils xdg-utils shared-mime-info libgtk-3-bin policykit-1
           sudo mkdir -p /etc/polkit-1/rules.d /etc/polkit-1/localauthority/50-local.d
@@ -75,8 +76,10 @@ jobs:
           pack/try/linux.sh out/1 out/2
       - if: runner.os == 'macOS'
         name: Try it
+        timeout-minutes: 20
         run: pack/try/mac.sh out/1 out/2
       - if: runner.os == 'Windows'
         name: Try it
+        timeout-minutes: 20
         shell: pwsh
         run: pack\try\windows.ps1 out\1 out\2

@@ -6,7 +6,7 @@ work=$(mktemp -d) failed=0
 export DISPLAY=:77 ICEOFF_LANG=zh-TW
 Xvfb :77 -screen 0 1400x900x24 > /dev/null 2>&1 &
 sleep 1
-dbus-launch --exit-with-x11 xfwm4 --compositor=on > /dev/null 2>&1 &
+dbus-launch --exit-with-x11 xfwm4 --compositor=on --vblank=off > /dev/null 2>&1 &
 sleep 2
 papers=$(xdg-user-dir DOCUMENTS 2> /dev/null || echo "$HOME/Documents")/iceoff
 data=$HOME/.local/share
