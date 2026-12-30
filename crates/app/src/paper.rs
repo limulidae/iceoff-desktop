@@ -412,10 +412,19 @@ fn paint_sheet(w: &Writer, focused: bool, window: &mut Window) {
     let cells = matches!(extent, Extent::Cells { .. });
     let color = if focused { light.selection } else { light.selection.opacity(0.55) };
     let last = w.editor.selection().ends().1.block;
+    // Which figure it is that still tells an old total.
+    let echoes: Vec<_> = w.echoes.iter().flat_map(|e| e.places(w.editor.blocks())).collect();
     let mut i = w.sheet.row_at(top);
     while let Some(r) = w.sheet.rows.get(i).filter(|r| r.top < bottom) {
         let Some(shown) = r.shown.as_deref() else { break };
         let at = origin.to(0., r.top);
+        for (_, range) in echoes.iter().filter(|e| e.0 == i) {
+            let (x, y, words) = &shown.slots[0];
+            for a in words.areas(range, false) {
+                let a = Area { h: a.h - 4., w: a.w + 4., x: a.x - 2., y: a.y + 2. };
+                window.paint_quad(fill(at.to(*x, *y).area(a), light.wet.opacity(0.14)).corner_radii(at.len(4.)));
+            }
+        }
         for (x, y, words) in &shown.slots {
             words.paint_back(at.to(*x, *y), light, window);
         }

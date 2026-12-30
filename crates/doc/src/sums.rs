@@ -245,13 +245,41 @@ pub fn mended(t: &Table, off: &[Off]) -> Table {
 pub struct Echo {
     pub was: String,
     pub is: String,
+    /// What the table counts, as far as it says so: 萬元, 人. The text may count something else that comes to the same figure.
+    pub unit: String,
 }
 
+/// What figures of money are followed by. A table seldom says it at each of them.
+const MONEY: [&str; 12] = ["元", "萬", "万", "億", "亿", "塊", "块", "圓", "NT", "USD", "TWD", "dollar"];
+/// What stands before a figure that only names something.
+const NAMING: [&str; 14] = ["第", "編號", "编号", "號碼", "号码", "字號", "字号", "電話", "电话", "分機", "分机", "No.", "no.", "#"];
+
 impl Echo {
+    /// Whether a figure of the text may be that of the table: it counts the same, or neither says what it counts, or it is money.
+    fn is_meant(&self, before: &str, after: &str) -> bool {
+        if NAMING.iter().any(|n| before.trim_end().ends_with(n)) || before.ends_with(['-', '/']) || after.starts_with(['-', '/', ':']) {
+            return false;
+        }
+        let after = after.trim_start_matches(' ');
+        let money = |t: &str| MONEY.iter().any(|m| t.starts_with(m));
+        let counts = after
+            .chars()
+            .next()
+            .filter(|c| "%％‰年月日天週周時时分秒條条項项人位家件台輛辆戶户坪頁页次份個个張张本歲岁樓楼號号公平度倍".contains(*c));
+        match counts {
+            None => true,
+            Some(c) => self.unit.contains(c) && !money(after),
+        }
+    }
+
     /// What a mended total was and is, if it is a figure one would know again.
     pub fn of(t: &Table, off: &Off) -> Option<Self> {
         let bare = |t: &str| t.trim_matches(|c: char| !c.is_ascii_digit()).to_owned();
-        let one = Self { was: bare(t.cell(off.cell).settled().text()), is: bare(&off.should) };
+        let column = off.cell % t.columns();
+        // Beside the figure, in the head of its column, or in the corner where it holds for all of them.
+        let says = [t.cell(off.cell), t.cell(column), t.cell(0)].map(|c| c.settled().text().to_owned());
+        let unit = says.iter().map(|s| s.trim_matches(|c: char| c.is_ascii_digit() || c == ',' || c == '.')).collect::<Vec<_>>().join(" ");
+        let one = Self { was: bare(t.cell(off.cell).settled().text()), is: bare(&off.should), unit };
         (one.was != one.is && one.was.chars().filter(char::is_ascii_digit).count() >= 3).then_some(one)
     }
 
@@ -263,7 +291,8 @@ impl Echo {
             return vec![];
         }
         let texts = blocks.iter().enumerate().filter(|(_, b)| matches!(***b, Block::Para(_)));
-        texts.flat_map(|(i, b)| of_figure(b.words(0).text(), &self.was).into_iter().map(move |r| (i, r))).collect()
+        let of = |text: &str| of_figure(text, &self.was).into_iter().filter(|r| self.is_meant(&text[..r.start], &text[r.end..])).collect::<Vec<_>>();
+        texts.flat_map(|(i, b)| of(b.words(0).text()).into_iter().map(move |r| (i, r))).collect()
     }
 }
 
@@ -383,10 +412,22 @@ mod tests {
         let old = table(&[&["項目", "金額"], &["租金", "4,000"], &["停車位", "820"], &["合計", "NT$4,820"]]);
         let off = Off { cell: 7, should: "NT$4,900".into() };
         let echo = Echo::of(&old, &off).unwrap();
-        assert_eq!(echo, Echo { was: "4,820".into(), is: "4,900".into() });
+        assert_eq!((echo.was.as_str(), echo.is.as_str()), ("4,820", "4,900"));
         let text = Arc::new(Block::para(Role::Body, "共 4,820 元，不是 14,820 或 4,820.5。"));
         assert!(echo.places(&[text.clone(), Arc::new(Block::Table(old.clone()))]).is_empty());
         assert_eq!(echo.places(&[text, Arc::new(Block::Table(mended(&old, &[off])))]), [(0, 4..9)]);
+        // What counts something else, or only names it, is not the total.
+        let now = Arc::new(Block::Table(mended(&old, &[Off { cell: 7, should: "NT$4,900".into() }])));
+        let told = |text: &str| echo.places(&[Arc::new(Block::para(Role::Body, text)), now.clone()]).len();
+        assert_eq!(told("營收 4,820 萬元"), 1);
+        assert_eq!(told("a total of 4,820 this quarter"), 1);
+        for other in ["共 4,820 人到場", "編號 4,820", "漲了 4,820%", "分機 4,820", "第 4,820 號", "2026-4,820"] {
+            assert_eq!(told(other), 0, "{other}");
+        }
+        let people = table(&[&["場次", "人數（人）"], &["一", "4,000"], &["二", "820"], &["合計", "4,820"]]);
+        let echo = Echo::of(&people, &Off { cell: 7, should: "4,900".into() }).unwrap();
+        let now = Arc::new(Block::Table(mended(&people, &[Off { cell: 7, should: "4,900".into() }])));
+        assert_eq!(echo.places(&[Arc::new(Block::para(Role::Body, "共 4,820 人到場")), now]).len(), 1);
         // A small figure stands for many things.
         assert_eq!(Echo::of(&table(&[&["", ""], &["合計", "20"]]), &Off { cell: 3, should: "25".into() }), None);
     }

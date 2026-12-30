@@ -102,10 +102,12 @@ pub fn all(writer: &Entity<Writer>, cx: &App) -> Vec<Placed> {
     }
     // And where the text still tells an old total.
     for echo in &w.echoes {
-        let mut places: Vec<usize> = echo.places(blocks).into_iter().map(|p| p.0).collect();
-        places.dedup();
-        for i in places {
-            let (top, bottom) = (rows[i].top, rows[i].bottom());
+        let mut places = echo.places(blocks);
+        places.dedup_by_key(|p| p.0);
+        for (i, range) in places {
+            // Beside the line the figure is in, so that nobody changes what they do not see.
+            let line = rows[i].shown.as_deref().and_then(|s| s.slots.first()?.2.areas(&range, false).first().map(|a| (a.y, a.h)));
+            let (top, bottom) = line.map_or((rows[i].top, rows[i].bottom()), |(y, h)| (rows[i].top + y, rows[i].top + y + h));
             if f32::from(w.at().point(0., top).y) >= f32::from(w.frame.view.bottom()) - 30. {
                 below.push(top);
             } else if f32::from(w.at().point(0., bottom).y) <= f32::from(w.frame.view.top()) + BAR + 14. {
