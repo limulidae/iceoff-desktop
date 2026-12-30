@@ -1,0 +1,36 @@
+# Tries iceoff with small open models, through AnyOwl, on a machine of GitHub's. Only when somebody asks for it.
+name: Try a real AI
+
+on:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: Models of Ollama's library
+        default: '["gemma3:4b", "qwen3:4b"]'
+
+permissions:
+  contents: read
+
+jobs:
+  try:
+    strategy:
+      fail-fast: false
+      matrix:
+        model: ${{ fromJSON(inputs.models) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      ANYOWL_HOME: ${{ github.workspace }}/owl
+      MODEL: ${{ matrix.model }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo build --locked -p iceoff-ai --example try
+      - run: curl -fsSL https://ollama.com/install.sh | sh
+      - run: ollama pull "$MODEL"
+      - run: |
+          curl -fsSL https://github.com/limulidae/AnyOwl/releases/latest/download/anyowl-linux-amd64.tar.gz | tar -xz anyowl
+          mkdir -p "$ANYOWL_HOME"
+          PATH="$PWD:$PATH" node .github/try/allow.mjs &
+          sleep 5
+          timeout 3000 target/debug/examples/try .github/look
