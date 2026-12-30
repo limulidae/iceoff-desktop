@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
 
+# What is pushed later is what counts.
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
