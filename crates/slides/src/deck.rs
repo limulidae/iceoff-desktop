@@ -9,7 +9,7 @@ use crate::form::Form;
 use crate::paint::{Fill, Line, Shadow, Tile};
 use crate::pen::Affine;
 use crate::table::Table;
-use crate::words::{Body, Link};
+use crate::words::{Body, Levels, Link};
 
 /// Where something is before it is turned: left, top, width and height in points, and how it is turned.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -59,6 +59,18 @@ impl Place {
     /// What it covers on the page: left, top, width, height.
     pub fn around(self) -> [f32; 4] {
         self.affine().around([0., 0., self.w, self.h])
+    }
+
+    /// Where something stands that lies in a group which has a space of its own.
+    #[must_use]
+    pub fn in_group(self, [ix, iy, iw, ih]: [f32; 4], p: Self) -> Self {
+        let (kx, ky) = (if iw > 0. { self.w / iw } else { 1. }, if ih > 0. { self.h / ih } else { 1. });
+        // What lies on its side is stretched along its own height by the group's width.
+        let lies = (p.turn.rem_euclid(180.) - 90.).abs() < 45.;
+        let (sx, sy) = if lies { (ky, kx) } else { (kx, ky) };
+        let (mx, my) = p.middle();
+        let (mx, my, w, h) = ((mx - ix) * kx, (my - iy) * ky, p.w * sx, p.h * sy);
+        Self { h, w, x: mx - w / 2., y: my - h / 2., ..p }
     }
 
     pub fn has(self, x: f32, y: f32) -> bool {
@@ -343,6 +355,8 @@ pub struct Deck {
     pub pages: Vec<Arc<Page>>,
     /// The number the first page has.
     pub first: u32,
+    /// What is behind words that stand in no place of a layout.
+    pub usual: Arc<Levels>,
 }
 
 impl Deck {

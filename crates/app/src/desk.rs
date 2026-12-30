@@ -324,6 +324,12 @@ impl Desk {
     }
 
     /// How the document is left, for the next time.
+    /// Whether nobody has done anything here yet.
+    pub fn is_untouched(&self, cx: &gpui::App) -> bool {
+        let w = self.writer.read(cx);
+        self.store.path().is_none() && self.saving.is_none() && !self.unsaved && !w.editor.can_undo() && w.asks.is_empty() && !w.is_asking()
+    }
+
     pub fn left(&self, cx: &gpui::App) -> Option<Left> {
         let b = self.place?.get_bounds();
         let (row, off, at) = self.writer.read(cx).left_at();
@@ -702,6 +708,10 @@ impl Desk {
             .child(one("new-book", "sheet", words::new_book(), keys("⇧⌘N", "Ctrl+Shift+N")).on_click(cx.listener(|d, _, _, cx| {
                 d.open = None;
                 shelf::new_book(cx);
+            })))
+            .child(one("new-deck", "slides", words::new_deck(), keys("⌥⌘N", "Ctrl+Alt+N")).on_click(cx.listener(|d, _, _, cx| {
+                d.open = None;
+                shelf::new_deck(cx);
             })))
             .child(one("open", "folder", words::open_one(), keys("⌘O", "Ctrl+O")).on_click(cx.listener(|d, _, window, cx| {
                 d.open = None;

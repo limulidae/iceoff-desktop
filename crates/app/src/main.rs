@@ -6,12 +6,12 @@ mod ask;
 mod bar;
 mod canvas;
 mod clip;
-#[allow(dead_code, reason = "the window of a presentation is still being built")]
 mod deck;
 mod desk;
 mod field;
 mod find;
 mod frame;
+mod keep;
 mod leaves;
 mod ledger;
 mod look;
@@ -65,7 +65,7 @@ macro_rules! icons {
     };
 }
 
-icons!("plus" "down" "before" "after" "bold" "italic" "underline" "strike" "marker" "bullet" "number" "task" "undo" "redo" "moon" "sun" "table" "picture" "quote" "row-add" "column-add" "row-remove" "column-remove" "head" "trash" "close" "minimize" "maximize" "check" "find" "up" "out" "link" "page" "folder" "drop" "print" "ink" "fill" "edges" "left" "middle" "right" "top" "centre" "bottom" "wrap" "merge" "sum" "grow" "shrink" "sheet" "more" "digit-more" "digit-less" "sieve" "pick" "chart" "chart-bars" "chart-lying" "chart-stack" "chart-whole" "chart-line" "chart-area" "chart-pie" "chart-ring" "digits" "title");
+icons!("plus" "down" "before" "after" "bold" "italic" "underline" "strike" "marker" "bullet" "number" "task" "undo" "redo" "moon" "sun" "table" "picture" "quote" "row-add" "column-add" "row-remove" "column-remove" "head" "trash" "close" "minimize" "maximize" "check" "find" "up" "out" "link" "page" "folder" "drop" "print" "ink" "fill" "edges" "left" "middle" "right" "top" "centre" "bottom" "wrap" "merge" "sum" "grow" "shrink" "sheet" "more" "digit-more" "digit-less" "sieve" "pick" "chart" "chart-bars" "chart-lying" "chart-stack" "chart-whole" "chart-line" "chart-area" "chart-pie" "chart-ring" "digits" "title" "slides" "words-box" "shape" "stroke" "slide-add");
 
 /// What this start is about.
 #[derive(Default)]
@@ -210,7 +210,7 @@ fn path_of(url: &str) -> Option<PathBuf> {
 }
 
 fn keys(cx: &App) -> Vec<KeyBinding> {
-    let here = KeyBindingContextPredicate::parse("Writer || Field || Cells").ok().map(Rc::new);
+    let here = KeyBindingContextPredicate::parse("Writer || Field || Cells || Stage").ok().map(Rc::new);
     let one = |key: &str, action: Box<dyn Action>| KeyBinding::load(key, action, here.clone(), false, None, cx).ok();
     let mut made = vec![];
     let mut go = |key: &str, way: Way| {
@@ -304,6 +304,7 @@ fn keys(cx: &App) -> Vec<KeyBinding> {
         act("ctrl-y", Do::Redo);
     }
     made.extend(cell_keys(cx));
+    made.extend(stage_keys(cx));
     made
 }
 
@@ -345,6 +346,29 @@ fn cell_keys(cx: &App) -> Vec<KeyBinding> {
     // On other computers this one is for letters.
     .filter(|(key, _)| mac || *key != "ctrl-u")
     .filter_map(|(key, what)| KeyBinding::load(key, Box::new(what), cells.clone(), false, None, cx).ok())
+    .collect()
+}
+
+fn stage_keys(cx: &App) -> Vec<KeyBinding> {
+    use deck::Act;
+    let stage = KeyBindingContextPredicate::parse("Stage").ok().map(Rc::new);
+    [
+        ("secondary-m", Act::NewPage),
+        ("secondary-d", Act::Again),
+        ("secondary-shift->", Act::Grow(1)),
+        ("secondary-shift-.", Act::Grow(1)),
+        ("secondary-shift-<", Act::Grow(-1)),
+        ("secondary-shift-,", Act::Grow(-1)),
+        ("secondary-g", Act::Group),
+        ("secondary-shift-g", Act::Ungroup),
+        ("secondary-l", Act::Align(iceoff_slides::Align::Left)),
+        ("secondary-e", Act::Align(iceoff_slides::Align::Middle)),
+        ("secondary-r", Act::Align(iceoff_slides::Align::Right)),
+        ("secondary-]", Act::Front(true)),
+        ("secondary-[", Act::Front(false)),
+    ]
+    .into_iter()
+    .filter_map(|(key, what)| KeyBinding::load(key, Box::new(what), stage.clone(), false, None, cx).ok())
     .collect()
 }
 

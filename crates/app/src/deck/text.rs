@@ -3,7 +3,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use gpui::{FontId, GlyphId, Hsla, Pixels, TextRun, Window, fill, point, px};
+use gpui::{FontId, GlyphId, Hsla, TextRun, Window, fill, px};
 use iceoff_slides::{Align, Anchor, Body, Caps, Dot, Fill, Fit, Gap, Ink, Look, Palette, Para, Room, Set, Slot, Spot, TURN, Theme, Way};
 use iceoff_typeset::{Kind, Letter, Rules};
 
@@ -89,6 +89,8 @@ pub struct Text {
     pub wide: f32,
     /// How much smaller all of it was made.
     pub scale: f32,
+    /// How much less there is between its lines.
+    pub less: f32,
     pictures: Vec<([f32; 4], Arc<Vec<u8>>)>,
     pub way: Way,
 }
@@ -311,6 +313,7 @@ impl Text {
             pictures: vec![],
             rows: vec![],
             scale,
+            less,
             shown: vec![],
             way: Way::Across,
             wide: 0.,
@@ -581,10 +584,6 @@ impl Text {
         (x, r.base - r.em * 0.96, h)
     }
 
-    pub fn row(&self, s: Spot) -> usize {
-        self.row_of(s)
-    }
-
     fn on(&self, k: usize, x: f32) -> Spot {
         let r = &self.rows[k];
         let last = self.rows.get(k + 1).is_none_or(|n| n.para != r.para);
@@ -613,7 +612,7 @@ impl Text {
     pub fn end(&self, s: Spot, last: bool) -> Spot {
         let k = self.row_of(s);
         let r = &self.rows[k];
-        if last { self.on(k, f32::MAX) } else { Spot { at: r.range.start, para: r.para } }
+        if last { self.on(k, 1e6) } else { Spot { at: r.range.start, para: r.para } }
     }
 
     /// What a stretch covers, a box for each line.
@@ -683,16 +682,6 @@ impl Text {
     /// Marks of points that are pictures: where, and their files.
     pub fn pictures(&self) -> &[([f32; 4], Arc<Vec<u8>>)] {
         &self.pictures
-    }
-
-    /// Fills it into the window as the caret of an input method wants to know it.
-    pub fn at_caret(&self, at: At, s: Spot) -> gpui::Bounds<Pixels> {
-        let (x, y, h) = self.caret(s);
-        gpui::Bounds::new(at.point(x, y), gpui::size(px(1.), at.len(h)))
-    }
-
-    pub fn origin(&self) -> gpui::Point<Pixels> {
-        point(px(self.frame[0]), px(self.frame[1]))
     }
 }
 

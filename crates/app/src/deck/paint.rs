@@ -138,7 +138,7 @@ impl Brush<'_> {
         let mut all = iceoff_slides::Pen::default();
         all.rect(0., 0., w, h);
         canvas.apart(true);
-        self.fill(&all.steps, deck.back(p), Shade::Plain, to, (w, h), canvas);
+        self.fill(&to.steps(&all.steps), deck.back(p), Shade::Plain, to, (w, h), canvas);
         if !p.bare {
             for t in &layout.under {
                 self.thing(t, to, None, canvas);
@@ -215,16 +215,9 @@ impl Brush<'_> {
             }
             What::Table(table) => self.table(table, own, canvas),
             What::Chart(f) => self.chart(f, at, own, &t.told, canvas),
-            What::Group(all, [ix, iy, iw, ih]) => {
-                let (kx, ky) = (if *iw > 0. { at.w / iw } else { 1. }, if *ih > 0. { at.h / ih } else { 1. });
+            What::Group(all, inner) => {
                 for c in all {
-                    let p = c.at;
-                    // What lies on its side is stretched along its own height by the group's width.
-                    let lies = (p.turn.rem_euclid(180.) - 90.).abs() < 45.;
-                    let (sx, sy) = if lies { (ky, kx) } else { (kx, ky) };
-                    let (mx, my) = p.middle();
-                    let (mx, my, w, h) = ((mx - ix) * kx, (my - iy) * ky, p.w * sx, p.h * sy);
-                    self.thing_at(c, Place { h, w, x: mx - w / 2., y: my - h / 2., ..p }, own, group, canvas);
+                    self.thing_at(c, at.in_group(*inner, c.at), own, group, canvas);
                 }
             }
             What::Other(all, name) => {
@@ -504,29 +497,22 @@ impl Brush<'_> {
         self.set(&c.body, [0., 0., wide, high.unwrap_or(0.)], Some(&under), window)
     }
 
-    fn table(&self, t: &Arc<Table>, own: Affine, canvas: &mut dyn Canvas) {
-        let high = self.rows(t, canvas.window());
-        let x: Vec<f32> = std::iter::once(0.)
-            .chain(t.columns.iter().scan(0., |s, w| {
-                Some({
-                    *s += w;
-                    *s
-                })
-            }))
-            .collect();
-        let y: Vec<f32> = std::iter::once(0.)
-            .chain(high.iter().scan(0., |s, h| {
-                Some({
-                    *s += h;
-                    *s
-                })
-            }))
-            .collect();
-        let spans = |i: usize, k: usize| {
-            let c = &t.rows[i].cells[k];
-            let (r, b) = ((k + usize::from(c.over.0.max(1))).min(x.len() - 1), (i + usize::from(c.over.1.max(1))).min(y.len() - 1));
-            [x[k], y[i], x[r] - x[k], y[b] - y[i]]
+    /// Where its columns and its rows begin, and at last where it ends.
+    pub fn grid(&self, t: &Table, window: &Window) -> (Vec<f32>, Vec<f32>) {
+        let sums = |all: &[f32]| {
+            let mut at = 0.;
+            let ends = all.iter().map(|w| {
+                at += w;
+                at
+            });
+            std::iter::once(0.).chain(ends).collect()
         };
+        (sums(&t.columns), sums(&self.rows(t, window)))
+    }
+
+    fn table(&self, t: &Arc<Table>, own: Affine, canvas: &mut dyn Canvas) {
+        let (x, y) = self.grid(t, canvas.window());
+        let spans = |i: usize, k: usize| span(t, &x, &y, (i, k));
         if let Some(g) = t.look.as_ref().and_then(|l| l.ground.as_ref()) {
             let mut p = iceoff_slides::Pen::default();
             p.rect(0., 0., x[x.len() - 1], y[y.len() - 1]);
@@ -626,6 +612,13 @@ impl Brush<'_> {
         }
         canvas.shows(None);
     }
+}
+
+/// The room of a cell: left, top, width and height.
+pub fn span(t: &Table, x: &[f32], y: &[f32], (i, k): (usize, usize)) -> [f32; 4] {
+    let c = &t.rows[i].cells[k];
+    let (r, b) = ((k + usize::from(c.over.0.max(1))).min(x.len() - 1), (i + usize::from(c.over.1.max(1))).min(y.len() - 1));
+    [x[k], y[i], x[r] - x[k], y[b] - y[i]]
 }
 
 /// How a cell of a table is told from things of the page.

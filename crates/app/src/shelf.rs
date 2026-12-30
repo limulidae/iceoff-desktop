@@ -10,13 +10,14 @@ use gpui::{
 use iceoff_doc::{Block, Role, Trait};
 use serde::{Deserialize, Serialize};
 
+use crate::deck::{self, Podium};
 use crate::desk::Desk;
 use crate::ledger::{self, Board};
 use crate::store::{self, Store};
 use crate::words;
 use crate::writer::Do;
 
-actions!(iceoff, [New, NewBook, Open, ShowFile, MakePdf, MakeWord, Print, CloseWindow, Quit, Hide]);
+actions!(iceoff, [New, NewBook, NewDeck, Open, ShowFile, MakePdf, MakeWord, Print, CloseWindow, Quit, Hide]);
 
 /// How many are listed.
 const LISTED: usize = 7;
@@ -26,14 +27,16 @@ const LISTED: usize = 7;
 enum One {
     Document(WeakEntity<Desk>),
     Workbook(WeakEntity<Board>),
+    Presentation(WeakEntity<Podium>),
 }
 
-/// The same for both, as long as it is there.
+/// The same for all of them, as long as it is there.
 macro_rules! both {
     ($one:expr, $cx:ident, |$d:ident, $c:ident| $does:expr) => {
         match $one {
             One::Document(d) => d.upgrade().map(|d| d.update($cx, |$d, $c| $does)),
             One::Workbook(d) => d.upgrade().map(|d| d.update($cx, |$d, $c| $does)),
+            One::Presentation(d) => d.upgrade().map(|d| d.update($cx, |$d, $c| $does)),
         }
     };
 }
@@ -43,6 +46,7 @@ impl One {
         match self {
             One::Document(d) => d.upgrade()?.read(cx).store.path().map(Path::to_owned),
             One::Workbook(d) => d.upgrade()?.read(cx).path().map(Path::to_owned),
+            One::Presentation(d) => d.upgrade()?.read(cx).path().map(Path::to_owned),
         }
     }
 
@@ -50,6 +54,15 @@ impl One {
         match self {
             One::Document(d) => d.upgrade()?.read(cx).left(cx),
             One::Workbook(d) => d.upgrade()?.read(cx).left(),
+            One::Presentation(d) => d.upgrade()?.read(cx).left(cx),
+        }
+    }
+
+    fn is_untouched(&self, cx: &App) -> bool {
+        match self {
+            One::Document(d) => d.upgrade().is_some_and(|d| d.read(cx).is_untouched(cx)),
+            One::Workbook(d) => d.upgrade().is_some_and(|d| d.read(cx).is_untouched(cx)),
+            One::Presentation(d) => d.upgrade().is_some_and(|d| d.read(cx).is_untouched(cx)),
         }
     }
 
@@ -156,6 +169,7 @@ pub fn begin(asked: Vec<PathBuf>, after: Option<String>, cx: &mut App) {
     .detach();
     cx.on_action(|_: &New, cx| new(cx));
     cx.on_action(|_: &NewBook, cx| new_book(cx));
+    cx.on_action(|_: &NewDeck, cx| new_deck(cx));
     cx.on_action(|_: &Open, cx| ask(cx));
     cx.on_action(|_: &Quit, cx| {
         // One that cannot be written keeps iceoff open, and says why.
@@ -168,6 +182,7 @@ pub fn begin(asked: Vec<PathBuf>, after: Option<String>, cx: &mut App) {
         [
             KeyBinding::load("secondary-n", Box::new(New), None, false, None, cx),
             KeyBinding::load("secondary-shift-n", Box::new(NewBook), None, false, None, cx),
+            KeyBinding::load("secondary-alt-n", Box::new(NewDeck), None, false, None, cx),
             KeyBinding::load("secondary-o", Box::new(Open), None, false, None, cx),
             KeyBinding::load("secondary-p", Box::new(Print), None, false, None, cx),
             KeyBinding::load("secondary-w", Box::new(CloseWindow), None, false, None, cx),
@@ -211,6 +226,14 @@ pub fn new_book(cx: &mut App) {
     }
 }
 
+/// An empty presentation.
+pub fn new_deck(cx: &mut App) {
+    match deck::fresh() {
+        Ok((keep, deck)) => put_deck(keep, deck, cx),
+        Err(e) => eprintln!("iceoff: no new presentation: {e:#}"),
+    }
+}
+
 /// Shows a document: in the window it has, or else in a new one.
 pub fn open(path: &Path, cx: &mut App) {
     let there = cx.global::<Shelf>().open.iter().find(|(_, d)| d.path(cx).as_deref() == Some(path)).map(|o| o.0);
@@ -218,14 +241,21 @@ pub fn open(path: &Path, cx: &mut App) {
         let _ = window.update(cx, |_, window, _| window.activate_window());
         return;
     }
+    // Told on a sheet that is open already, or else on an empty page.
+    let sorry = |why: &'static str, cx: &mut App| match all(cx).last() {
+        Some(d) => d.say(why, cx),
+        None => put(Store::new(), vec![], Some(why), cx),
+    };
     if ledger::is_book(path) {
         return match ledger::open(path.to_owned()) {
             Ok((keep, book)) => put_book(keep, book, cx),
-            // Told on a sheet that is open already, or else on an empty page.
-            Err(why) => match all(cx).last() {
-                Some(d) => d.say(why, cx),
-                None => put(Store::new(), vec![], Some(why), cx),
-            },
+            Err(why) => sorry(why, cx),
+        };
+    }
+    if deck::is_deck(path) || deck::is_old(path) {
+        return match deck::open(path.to_owned()) {
+            Ok((keep, deck)) => put_deck(keep, deck, cx),
+            Err(why) => sorry(why, cx),
         };
     }
     let (store, blocks) = Store::open(path.to_owned());
@@ -266,6 +296,20 @@ fn put_book(keep: ledger::Keep, book: iceoff_calc::Book, cx: &mut App) {
     });
 }
 
+fn put_deck(keep: deck::Keep, deck: iceoff_slides::Deck, cx: &mut App) {
+    let path = keep.path().map(Path::to_owned);
+    show(path, cx, move |left, window, cx| {
+        let podium = cx.new(|cx| {
+            let mut p = Podium::new(keep, deck, window, cx);
+            if let Some(l) = left {
+                p.resume(l.row.0, cx);
+            }
+            p
+        });
+        (podium.clone().into(), One::Presentation(podium.downgrade()))
+    });
+}
+
 /// What is shown in every window.
 struct Shown(AnyView);
 
@@ -279,7 +323,10 @@ impl Render for Shown {
 fn show(path: Option<PathBuf>, cx: &mut App, make: impl FnOnce(Option<Left>, &mut Window, &mut App) -> (AnyView, One) + 'static) {
     let already = cx.global::<Shelf>().open.len();
     let left = remembered().left.into_iter().find(|l| Some(&l.path) == path.as_ref());
-    let bounds = left.as_ref().and_then(|l| placed(l, cx)).unwrap_or_else(|| {
+    // An empty one nobody has touched makes way for it.
+    let empty = cx.global::<Shelf>().open.iter().find(|(_, d)| d.is_untouched(cx)).map(|o| o.0);
+    let there = empty.and_then(|w| w.update(cx, |_, window, _| window.window_bounds().get_bounds()).ok());
+    let bounds = left.as_ref().and_then(|l| placed(l, cx)).or(there).unwrap_or_else(|| {
         let mut b = Bounds::centered(None, size(px(1240.), px(860.)), cx);
         // Each a little lower than the one before, so that all of them can be seen.
         b.origin += point(px(28.), px(28.)) * (already % 6) as f32;
@@ -311,6 +358,9 @@ fn show(path: Option<PathBuf>, cx: &mut App, make: impl FnOnce(Option<Left>, &mu
     cx.global_mut::<Shelf>().coming += 1;
     cx.spawn(async move |cx| match opened.await {
         Ok(_) => cx.update(|cx| {
+            if let Some(w) = empty {
+                let _ = w.update(cx, |_, window, _| window.remove_window());
+            }
             remember(cx);
             let shelf = cx.global_mut::<Shelf>();
             shelf.coming -= 1;
@@ -385,6 +435,7 @@ fn menus() -> Vec<Menu> {
             vec![
                 MenuItem::action(words::new_one(), New),
                 MenuItem::action(words::new_book(), NewBook),
+                MenuItem::action(words::new_deck(), NewDeck),
                 MenuItem::action(words::open_one(), Open),
                 MenuItem::separator(),
                 MenuItem::action(words::make_pdf(), MakePdf),

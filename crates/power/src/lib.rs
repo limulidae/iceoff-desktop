@@ -15,7 +15,7 @@ mod write;
 
 pub use empty::{Names, SIZE};
 use iceoff_office::package::Package;
-use iceoff_slides::Deck;
+use iceoff_slides::{Deck, TableLook};
 
 /// A file that was opened, and what is needed to write it again.
 pub struct Power {
@@ -23,6 +23,11 @@ pub struct Power {
     part: String,
     /// How it was read.
     was: Deck,
+}
+
+/// One of the looks for tables that everybody has, by its name in files.
+pub fn table_look(id: &str) -> Option<std::sync::Arc<TableLook>> {
+    styles::known(&id.to_uppercase())
 }
 
 impl Power {

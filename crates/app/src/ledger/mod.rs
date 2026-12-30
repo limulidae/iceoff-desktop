@@ -345,6 +345,12 @@ impl Board {
         if self.unsaved { Err(words::cannot_leave(&self.name(cx))) } else { Ok(()) }
     }
 
+    /// Whether nobody has done anything here yet.
+    pub fn is_untouched(&self, cx: &App) -> bool {
+        let c = self.cells.read(cx);
+        self.path.is_none() && !self.unsaved && !c.book.can_undo() && c.typing.is_none()
+    }
+
     pub fn left(&self) -> Option<Left> {
         let b = self.place?.get_bounds();
         let window = [b.origin.x, b.origin.y, b.size.width, b.size.height].map(f32::from);
@@ -1293,6 +1299,10 @@ impl Board {
                 d.open = None;
                 shelf::new_book(cx);
             })))
+            .child(one("new-deck", "slides", words::new_deck(), keys("⌥⌘N", "Ctrl+Alt+N")).on_click(cx.listener(|d, _, _, cx| {
+                d.open = None;
+                shelf::new_deck(cx);
+            })))
             .child(one("open", "folder", words::open_one(), keys("⌘O", "Ctrl+O")).on_click(cx.listener(|d, _, window, cx| {
                 d.open = None;
                 window.dispatch_action(Box::new(shelf::Open), cx);
@@ -2074,11 +2084,11 @@ impl Render for Board {
 
 /// An empty workbook.
 pub fn fresh() -> anyhow::Result<(Keep, Book)> {
-    Keep::fresh()
+    keep::fresh()
 }
 
 pub fn open(path: PathBuf) -> Result<(Keep, Book), &'static str> {
-    Keep::open(path)
+    keep::open(path)
 }
 
 #[cfg(test)]

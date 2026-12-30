@@ -50,7 +50,8 @@ pub fn kept() -> Vec<(PathBuf, SystemTime)> {
         .flatten()
         .filter(|e| {
             e.path().extension().is_some_and(|x| x == ENDING)
-                || ((is_word(&e.path()) || crate::ledger::is_excel(&e.path())) && !e.file_name().to_string_lossy().starts_with("~$"))
+                || ((is_word(&e.path()) || crate::ledger::is_excel(&e.path()) || crate::deck::is_deck(&e.path()))
+                    && !e.file_name().to_string_lossy().starts_with("~$"))
         })
         .filter_map(|e| Some((e.path(), e.metadata().ok()?.modified().ok()?)))
         .collect();

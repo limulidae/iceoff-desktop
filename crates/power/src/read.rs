@@ -789,7 +789,8 @@ impl<'a> Reader<'a> {
         }
         let mut masters: HashMap<String, Arc<MasterPart>> = HashMap::new();
         let mut layouts: HashMap<String, (usize, Arc<LayoutPart>)> = HashMap::new();
-        let mut deck = Deck { first: number(root, "firstSlideNum").unwrap_or(1.).max(0.) as u32, size, ..Deck::default() };
+        let first = number(root, "firstSlideNum").unwrap_or(1.).max(0.) as u32;
+        let mut deck = Deck { first, size, usual: Arc::new(reader.usual.clone()), ..Deck::default() };
         // All layouts of all masters, in their order, used or not.
         for m in child(root, "sldMasterIdLst").into_iter().flat_map(elements).filter_map(|n| ties.get(tied(n, "id")?)) {
             let Ok(master) = reader.master(&m.to, &mut themes, &mut masters) else { continue };

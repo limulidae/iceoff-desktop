@@ -3,12 +3,23 @@
 mod bend;
 mod chart;
 pub mod fonts;
+mod keep;
 mod leaf;
 mod paint;
+mod podium;
 pub mod pots;
 pub mod raster;
+mod scene;
+mod sheet;
+mod stage;
+mod strip;
 mod text;
 pub mod turned;
+mod typing;
+
+pub use keep::{Keep, fresh, is_deck, is_old, open};
+pub use podium::Podium;
+pub use stage::Act;
 
 /// Writes presentations as PDFs, for whoever compares them with those of other programs.
 #[cfg(debug_assertions)]
