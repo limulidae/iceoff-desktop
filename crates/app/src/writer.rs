@@ -364,7 +364,7 @@ impl Writer {
         let still = (frame.width - self.frame.width).abs() > 0.01 && self.sheet.width() > 0.;
         let anchor = still.then(|| self.anchor());
         self.frame = frame;
-        self.dry_out();
+        self.dry_out(cx);
         self.sheet.sync(&self.editor, frame.width, frame.left >= MARGIN + 8.);
         self.writing = self.writing.filter(|b| *b == self.editor.head().block);
         self.sheet.write_in(self.writing);

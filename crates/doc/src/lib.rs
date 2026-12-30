@@ -8,7 +8,7 @@ mod rich;
 mod typed;
 mod wet;
 
-pub use block::{Block, DEEPEST, Para, Picture, Role, Table};
+pub use block::{Block, DEEPEST, Para, Picture, Role, Table, is_row_gone};
 pub use count::numbered;
 pub use editor::{Editor, Line, Reach};
 pub use place::{Extent, Place, Selection};

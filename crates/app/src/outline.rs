@@ -30,7 +30,7 @@ fn entries(w: &Writer) -> Vec<Entry> {
         return vec![];
     }
     let of = |(i, r): (usize, &crate::sheet::Row)| match r.role() {
-        Role::Heading(n) if !r.block.words(0).is_empty() => Some((i, n)),
+        Role::Heading(n) if !r.block.words(0).is_empty() && !r.block.is_gone() => Some((i, n)),
         _ => None,
     };
     let all: Vec<(usize, u8)> = w.sheet.rows.iter().enumerate().filter_map(of).collect();

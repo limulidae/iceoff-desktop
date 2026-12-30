@@ -317,8 +317,12 @@ fn turning(writer: &Entity<Writer>, w: &Writer) -> Option<Placed> {
     let (x, y, words) = row.shown.as_deref()?.slots.get(p.slot)?;
     let first = *words.areas(&range, false).first()?;
     let text = other.text().trim();
+    let block = &w.editor.blocks()[p.block];
+    let out = block.words(p.slot).runs_in(range.clone()).any(|(_, l)| l.gone);
     let gone = text.is_empty();
-    let shown: String = if gone {
+    let shown: String = if out {
+        words::put_in_again().to_owned()
+    } else if gone {
         words::was_nothing().to_owned()
     } else if text.chars().count() > 90 {
         text.chars().take(89).chain(['…']).collect()

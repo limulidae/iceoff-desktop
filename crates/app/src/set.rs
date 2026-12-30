@@ -145,7 +145,8 @@ impl Words {
                 line.runs.iter().flat_map(|r| r.glyphs.iter().map(|g| (g.index, r.font_id, g.id, g.position, g.is_emoji))).collect();
             found.sort_by_key(|g| g.0);
             // The number is smaller than the name, and only stands in the margin where the margin holds it.
-            let long = found.iter().find(|g| g.0 >= hung).map_or(f32::from(line.width), |g| f32::from(g.3.x)) * NUMBER + APART;
+            let end = rich.text()[..hung].trim_end().len();
+            let long = found.iter().find(|g| g.0 >= end).map_or(f32::from(line.width), |g| f32::from(g.3.x)) * NUMBER + APART;
             if long > way.margin {
                 hung = 0;
             }
@@ -258,7 +259,7 @@ impl Words {
             // Not by colour alone: new words lie on a tint of their own, a link has a line under it.
             let color = match look.marker {
                 Some(m) => light.marker(m),
-                None if look.wet.is_some() && !self.is_new() => light.damp,
+                None if look.wet.is_some() && !look.gone && !self.is_new() => light.damp,
                 None => continue,
             };
             for a in self.areas(&range, false) {
@@ -289,6 +290,7 @@ impl Words {
                 run = runs.next();
             }
             let ink = match &run {
+                Some((_, l)) if l.gone => light.gone,
                 Some((_, l)) if l.wet.is_some() => light.wet,
                 Some((_, l)) if l.link.is_some() => light.accent,
                 _ if l.at < self.hung || l.at >= self.side => light.soft,
@@ -297,7 +299,7 @@ impl Words {
             // They come one after the other, as fast as the eye goes over them.
             let come =
                 new.map_or(1., |(from, passed)| (if g.letter < from { 1. } else { (passed * 260. - (g.letter - from) as f32) / 14. }).clamp(0., 1.));
-            let ink = if come < 1. && run.as_ref().is_some_and(|r| r.1.wet.is_some()) { ink.opacity(come) } else { ink };
+            let ink = if come < 1. && run.as_ref().is_some_and(|r| r.1.wet.is_some() && !r.1.gone) { ink.opacity(come) } else { ink };
             let x = self.left(line) + self.lines.spots[g.letter].draw;
             let foot = at.point(x, line as f32 * self.setting.line + self.base) + g.off * at.zoom;
             let end = self.letters.get(g.letter + 1).map_or(self.rich.len(), |n| n.at);
@@ -315,7 +317,7 @@ impl Words {
 
     /// Whether all of it is ink that has not dried. Never said of a table's cells.
     pub fn is_new(&self) -> bool {
-        !self.cell && !self.rich.is_empty() && self.rich.runs_in(0..self.rich.len()).all(|(_, l)| l.wet.is_some())
+        !self.cell && !self.rich.is_empty() && self.rich.runs_in(0..self.rich.len()).all(|(_, l)| l.wet.is_some() && !l.gone)
     }
 
     /// Lines under and through the letters, and the dots that stress Chinese.
@@ -323,8 +325,11 @@ impl Words {
         let em = self.setting.size;
         let thick = (em / 15.).max(1.).round();
         for (range, look) in self.rich.runs_in(0..self.rich.len()) {
-            if look.underline || look.strike || look.link.is_some() {
-                let ink = if look.wet.is_some() {
+            let strike = look.strike || look.gone;
+            if look.underline || strike || look.link.is_some() {
+                let ink = if look.gone {
+                    light.gone
+                } else if look.wet.is_some() {
                     light.wet
                 } else if look.link.is_some() {
                     light.accent
@@ -336,7 +341,7 @@ impl Words {
                         let y = a.y + self.base + em * 0.17;
                         canvas.quad(fill(at.area(Area { h: thick, y, ..a }), if look.underline { ink } else { ink.opacity(0.4) }));
                     }
-                    if look.strike {
+                    if strike {
                         canvas.quad(fill(at.area(Area { h: thick, y: a.y + self.base - em * 0.33, ..a }), ink));
                     }
                 }

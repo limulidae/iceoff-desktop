@@ -83,7 +83,7 @@ impl Store {
     /// Written beside the old file and only then put in its place, so that a computer that stops halfway loses nothing.
     pub fn write(&mut self, blocks: &[Arc<Block>]) -> anyhow::Result<()> {
         anyhow::ensure!(!self.closed, "this file is not one of iceoff's");
-        let name = file_name(&title(blocks.iter().map(|b| &**b)));
+        let name = file_name(&title(settled(blocks).iter()));
         let path = match &self.path {
             Some(p) if !self.follows || p.file_stem().is_some_and(|s| s == name.as_str() || numbered(&s.to_string_lossy()) == name) => p.clone(),
             Some(p) => {
@@ -105,6 +105,11 @@ impl Store {
         self.path = Some(path);
         Ok(())
     }
+}
+
+/// The document as it is once the ink is dry.
+pub fn settled(blocks: &[Arc<Block>]) -> Vec<Block> {
+    blocks.iter().filter_map(|b| b.settled()).collect()
 }
 
 /// What a document is called: its first words.
@@ -158,6 +163,20 @@ mod tests {
         assert_eq!(read, Some(vec![]));
         store.write(Editor::new(blocks.clone()).blocks()).unwrap();
         assert_eq!(Store::open(path).1, Some(blocks));
+    }
+
+    #[test]
+    fn what_was_not_decided_yet_is_still_open_the_next_day() {
+        let path = place("wet").join("a.iceoff");
+        let mut e = Editor::new(vec![Block::para(Role::Body, "One. Two."), Block::para(Role::Body, "Three.")]);
+        let new = iceoff_doc::soak(e.blocks(), &[Block::para(Role::Body, "Won.")], false);
+        e.exchange(0..2, new, 0);
+        let (mut store, _) = Store::open(path.clone());
+        store.write(e.blocks()).unwrap();
+        let mut e = Editor::new(Store::open(path).1.unwrap());
+        assert_eq!(settled(e.blocks()), [Block::para(Role::Body, "Won.")]);
+        e.unwet(0..e.blocks().len());
+        assert_eq!(settled(e.blocks()), [Block::para(Role::Body, "One. Two."), Block::para(Role::Body, "Three.")]);
     }
 
     #[test]

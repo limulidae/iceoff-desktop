@@ -338,11 +338,12 @@ impl Writer {
     }
 
     /// Ink that has had its time is dry.
-    pub fn dry_out(&mut self) {
+    pub fn dry_out(&mut self, cx: &mut Context<Self>) {
         while let Some(k) = self.drying.iter().position(|d| d.1.elapsed().as_secs_f32() > DRYING) {
             let (these, _) = self.drying.remove(k);
             if let Some(place) = find(self.editor.blocks(), &these) {
                 self.editor.dry(place);
+                cx.emit(crate::writer::Told::Changed);
             }
         }
     }

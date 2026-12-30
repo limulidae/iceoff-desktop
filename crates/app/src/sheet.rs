@@ -138,7 +138,7 @@ impl Sheet {
                 Row {
                     block: b.clone(),
                     height: guess(b, width),
-                    length: (0..b.slots()).map(|s| words::length(b.words(s).text())).sum(),
+                    length: b.settled().map_or(0, |b| (0..b.slots()).map(|s| words::length(b.words(s).text())).sum()),
                     number: 0,
                     shown: None,
                     top: 0.,
@@ -160,6 +160,11 @@ impl Sheet {
             };
             let depth = usize::from(p.depth).min(counts.len() - 1);
             counts[depth + 1..].fill(0);
+            if p.role == Role::Number && r.block.is_gone() {
+                // The next has its number.
+                r.number = 0;
+                continue;
+            }
             counts[depth] = if p.role == Role::Number { counts[depth] + 1 } else { 0 };
             r.number = counts[depth];
         }

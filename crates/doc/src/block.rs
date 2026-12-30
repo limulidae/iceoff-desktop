@@ -125,6 +125,11 @@ pub enum Block {
     Table(Table),
 }
 
+/// Whether a row of a table was taken out as a whole.
+pub fn is_row_gone(row: &[Rich]) -> bool {
+    row.iter().any(Rich::is_gone) && row.iter().all(|c| c.is_empty() || c.is_gone())
+}
+
 impl Default for Block {
     fn default() -> Self {
         Block::Para(Para::default())
@@ -196,6 +201,42 @@ impl Block {
     /// Whether there is nothing in it at all.
     pub fn is_empty(&self) -> bool {
         self.as_para().is_some_and(|p| p.words.is_empty())
+    }
+
+    /// Whether it was taken out as a whole.
+    pub fn is_gone(&self) -> bool {
+        match self {
+            Block::Para(p) => p.words.is_gone(),
+            Block::Picture(_) => false,
+            Block::Table(t) => t.rows.iter().all(|r| is_row_gone(r)),
+        }
+    }
+
+    /// It as it is once the ink is dry, if there is anything of it then.
+    pub fn settled(&self) -> Option<Self> {
+        self.after(Rich::settled)
+    }
+
+    /// It as it was before anyone else wrote in it, if it was there.
+    pub fn original(&self) -> Option<Self> {
+        self.after(Rich::original)
+    }
+
+    fn after(&self, of: impl Fn(&Rich) -> Rich) -> Option<Self> {
+        // What was empty already stays; what only now is goes.
+        let left = |was: &[Rich], is: &[Rich]| was.iter().all(Rich::is_empty) || is.iter().any(|c| !c.is_empty());
+        match self {
+            Block::Para(p) => {
+                let words = of(&p.words);
+                left(std::slice::from_ref(&p.words), std::slice::from_ref(&words)).then(|| Block::Para(Para { words, ..p.clone() }))
+            }
+            Block::Picture(p) => Some(Block::Picture(Picture { caption: of(&p.caption), ..p.clone() })),
+            Block::Table(t) => {
+                let rows = t.rows.iter().map(|r| (r, r.iter().map(&of).collect::<Vec<_>>())).filter(|(was, is)| left(was, is));
+                let rows: Vec<_> = rows.map(|r| r.1).collect();
+                (!rows.is_empty()).then(|| Block::Table(Table { rows, ..t.clone() }))
+            }
+        }
     }
 
     pub fn as_para(&self) -> Option<&Para> {

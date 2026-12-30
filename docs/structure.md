@@ -23,7 +23,7 @@ In `crates/app`:
 - `desk.rs` is the top of the window, the buttons above a selection, and the menus. `look.rs` holds every colour, size and gap. `words.rs` holds everything iceoff says, in each language.
 - `shelf.rs` knows all documents and gives each a window. `store.rs` keeps one on disk, in the person's own documents folder, under its title. `clip.rs` is the clipboard.
 
-What the AI writes is wet ink (`crates/doc/src/wet.rs`): each piece it changed knows what stood there before, so a person can turn any of them back, or let all of it dry. It is never saved wet; a document opened again is dry.
+What the AI writes is wet ink (`crates/doc/src/wet.rs`): each piece it changed knows what stood there before, so a person can turn any of them back, or let all of it dry. What it took out stands there struck through until the person is content, so nothing disappears unseen. A file keeps both, so closing the window decides nothing.
 
 A change always goes through `Editor::replace` in `crates/doc/src/editor.rs`. That is what makes undo complete: there is no other way to touch a block.
 

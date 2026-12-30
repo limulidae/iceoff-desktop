@@ -18,6 +18,8 @@ pub struct Light {
     /// Ink that has not dried, and what is behind it.
     pub wet: Hsla,
     pub damp: Hsla,
+    /// Words the AI took out.
+    pub gone: Hsla,
     /// What notes beside the words are written on.
     pub note: Hsla,
     pub soft: Hsla,
@@ -45,6 +47,7 @@ impl Light {
             desk: c(0xeff2_f5ff),
             faint: c(0x9aa5_b1ff),
             found: c(0xf5a5_1fff),
+            gone: c(0x7884_90ff),
             hover: c(0x1b2b_3b0f),
             ink: c(0x1a20_27ff),
             line: c(0xdfe4_eaff),
@@ -67,6 +70,7 @@ impl Light {
             desk: c(0x1114_18ff),
             faint: c(0x6b76_82ff),
             found: c(0xd98c_10ff),
+            gone: c(0x8b96_a2ff),
             hover: c(0xffff_ff12),
             ink: c(0xe4e8_ecff),
             line: c(0x2d34_3bff),

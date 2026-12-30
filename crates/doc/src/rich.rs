@@ -38,9 +38,12 @@ pub struct Look {
     pub marker: Option<Marker>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub link: Option<Arc<str>>,
-    /// What stood here before, while the ink is wet. It is never written to a file.
-    #[serde(skip)]
+    /// What stood here before, while the ink is wet.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub wet: Option<Arc<Rich>>,
+    /// Words that someone else took out. They stand here, struck through, until the person is content with that.
+    #[serde(skip_serializing_if = "is_false")]
+    pub gone: bool,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -134,7 +137,56 @@ impl Rich {
         if !whole || at != self.text.len() {
             self = Self::plain(&self.text);
         }
+        // Runs of one wet piece know it by having the very same words before them.
+        let mut last: Option<Arc<Rich>> = None;
+        for r in &mut self.runs {
+            r.look.gone &= r.look.wet.is_some();
+            if let (Some(l), Some(o)) = (&last, &mut r.look.wet)
+                && l == o
+            {
+                *o = l.clone();
+            }
+            last.clone_from(&r.look.wet);
+        }
         self
+    }
+
+    fn has(&self, what: impl Fn(&Look) -> bool) -> bool {
+        self.runs.iter().any(|r| what(&r.look))
+    }
+
+    /// Whether all of it was taken out.
+    pub fn is_gone(&self) -> bool {
+        !self.runs.is_empty() && !self.has(|l| !l.gone)
+    }
+
+    /// The words as they are once the ink is dry.
+    pub fn settled(&self) -> Self {
+        let mut made = Self::default();
+        for (r, _) in self.runs_in(0..self.len()).filter(|(_, l)| !l.gone) {
+            made.push(&self.slice(r));
+        }
+        made.change(0..made.len(), |l| l.wet = None);
+        made
+    }
+
+    /// The words as they were before anyone else wrote in them.
+    pub fn original(&self) -> Self {
+        let mut made = Self::default();
+        let mut last: Option<&Arc<Rich>> = None;
+        for (r, l) in self.runs_in(0..self.len()) {
+            match &l.wet {
+                Some(o) if !l.gone => {
+                    if !last.is_some_and(|l| Arc::ptr_eq(l, o)) {
+                        made.push(o);
+                    }
+                }
+                _ => made.push(&self.slice(r)),
+            }
+            last = l.wet.as_ref();
+        }
+        made.change(0..made.len(), |l| (l.wet, l.gone) = (None, false));
+        made
     }
 
     /// Ends this line with another.
@@ -172,7 +224,7 @@ impl Rich {
             let end = seen + r.len;
             if at <= end && (at > seen || i == 0) {
                 let mut look = r.look.clone();
-                look.wet = None;
+                (look.wet, look.gone) = (None, false);
                 let goes_on = at < end || self.runs.get(i + 1).is_some_and(|n| n.look.link == look.link);
                 if at == 0 || !goes_on {
                     look.link = None;

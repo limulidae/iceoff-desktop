@@ -149,7 +149,7 @@ impl Editor {
     }
 
     fn count_again(&mut self) {
-        let levels: Vec<Option<u8>> = (0..self.blocks().len()).map(|i| self.level(i).filter(|l| *l > 0)).collect();
+        let levels: Vec<Option<u8>> = (0..self.blocks().len()).map(|i| self.level(i).filter(|l| *l > 0 && !self.blocks()[i].is_gone())).collect();
         let mut words: Vec<Option<Rich>> = vec![None; levels.len()];
         // What each article was called, and what it is called now.
         let mut told: Vec<(char, usize, usize)> = vec![];
@@ -191,7 +191,7 @@ impl Editor {
             return;
         }
         for (i, level) in levels.iter().enumerate() {
-            if level.is_some() || self.blocks()[i].as_para().is_none() {
+            if level.is_some() || self.blocks()[i].is_gone() || self.blocks()[i].as_para().is_none() {
                 continue;
             }
             let mut words = self.blocks()[i].words(0).clone();

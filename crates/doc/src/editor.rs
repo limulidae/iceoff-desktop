@@ -494,6 +494,7 @@ impl Editor {
                     None => look.clone(),
                     Some(f) => Look {
                         wet: None,
+                        gone: false,
                         bold: f.bold && look.bold,
                         italic: f.italic && look.italic,
                         link: f.link.filter(|l| look.link.as_ref() == Some(l)),
@@ -782,9 +783,7 @@ impl Editor {
 
     /// What is selected, as blocks of their own.
     pub fn copy(&self) -> Vec<Block> {
-        let mut made = self.taken();
-        made.iter_mut().for_each(crate::wet::dry);
-        made
+        self.taken().iter().filter_map(Block::settled).collect()
     }
 
     fn taken(&self) -> Vec<Block> {

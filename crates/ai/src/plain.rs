@@ -32,7 +32,7 @@ fn escaped(text: &str) -> String {
 
 fn line(words: &Rich) -> String {
     let mut made = String::new();
-    for (r, look) in words.runs_in(0..words.len()) {
+    for (r, look) in words.runs_in(0..words.len()).filter(|(_, l)| !l.gone) {
         let text = &words.text()[r];
         // Signs stand right beside letters, never beside a space.
         let inner = text.trim();
@@ -59,7 +59,8 @@ pub fn text(blocks: &[impl AsRef<Block>], pictures: &mut usize) -> String {
     let mut made = String::new();
     let mut was_list = false;
     let mut counts = [0_usize; DEEPEST as usize + 1];
-    for b in blocks {
+    // What was taken out is no longer said.
+    for b in blocks.iter().filter(|b| !b.as_ref().is_gone()) {
         let is_list = b.as_ref().as_para().is_some_and(|p| p.role.is_list());
         if !made.is_empty() {
             made.push_str(if is_list && was_list { "\n" } else { "\n\n" });
@@ -93,13 +94,14 @@ pub fn text(blocks: &[impl AsRef<Block>], pictures: &mut usize) -> String {
                 made.push_str(&format!("![{}](picture:{pictures})", line(&p.caption)));
             }
             Block::Table(t) => {
-                for (i, row) in t.rows.iter().enumerate() {
+                let left: Vec<_> = t.rows.iter().filter(|r| !iceoff_doc::is_row_gone(r)).collect();
+                for (i, row) in left.iter().enumerate() {
                     let cells: Vec<String> = row.iter().map(line).collect();
                     made.push_str(&format!("| {} |", cells.join(" | ")));
                     if i == 0 {
                         made.push_str(&format!("\n|{}", " --- |".repeat(row.len())));
                     }
-                    if i + 1 < t.rows.len() {
+                    if i + 1 < left.len() {
                         made.push('\n');
                     }
                 }
@@ -320,6 +322,17 @@ mod tests {
         there_and_back("| 月 | 收入 |\n| --- | --- |\n| 五 | 1,200 |\n| 六 | **1,400** |");
         there_and_back("看[這裡](https://example.com/a)和 2 \\* 3 \\* 4。");
         there_and_back("a <u>line</u> under");
+    }
+
+    #[test]
+    fn what_was_taken_out_is_not_read() {
+        let old: Vec<_> = blocks("第一句。第二句。\n\n整段不要\n\n| 項 | 數 |\n| --- | --- |\n| 甲 | 1 |\n| 乙 | 2 |", |_, _| None)
+            .into_iter()
+            .map(Arc::new)
+            .collect();
+        let new = "第一句。\n\n| 項 | 數 |\n| --- | --- |\n| 乙 | 2 |";
+        let made = iceoff_doc::soak(&old, &blocks(new, |_, _| None), false);
+        assert_eq!((made.len(), text(&made, &mut 0).as_str()), (3, new));
     }
 
     #[test]

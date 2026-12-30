@@ -561,6 +561,7 @@ fn paint_row(w: &Writer, (i, r, shown): (usize, &Row, &Shown), focused: bool, at
     let dried = w.dried(&r.block);
     light.wet = light.wet.blend(light.ink.opacity(dried));
     light.damp = light.damp.opacity(1. - dried);
+    light.gone = light.gone.opacity(1. - dried);
     let new = w.fresh.iter().rev().find(|f| Arc::ptr_eq(&f.block, &r.block)).map(|f| (f.from, f.since.elapsed().as_secs_f32()));
     let light = &light;
     let here = w.editor.head();
@@ -711,6 +712,8 @@ fn paint_sign(r: &Row, at: At, base: f32, em: f32, light: &Light, canvas: &mut d
             ),
             _ => canvas.quad(fill(at.area(Area { h: 1.5, w: 8., x: -STEP / 2. - 5., y: middle - 0.75 }), light.soft)),
         },
+        // One that was taken out has no number any more.
+        Role::Number if r.number == 0 => {}
         Role::Number => {
             let n = r.number;
             let text = match depth % 3 {

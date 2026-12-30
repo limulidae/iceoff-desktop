@@ -86,9 +86,10 @@ words! {
     working: "Writing…", "正在寫…";
     thinking: "Reading…", "正在看…";
     stop: "Stop", "停";
-    keep_it: "Keep", "留下";
+    keep_it: "Accept", "照這樣改";
     put_back: "Put back", "換回原本";
     turn_to: "Turn into", "換成";
+    put_in_again: "Taken out. Press to put it back.", "這是拿掉的字，按一下放回來。";
     was_nothing: "New. Press to take it out.", "這是新加的，按一下拿掉。";
     nothing_to_change: "Nothing here needs changing.", "這裡沒有要改的地方。";
     you_changed_it: "You changed this part meanwhile, so yours stayed.", "這裡你剛才自己改過，所以留你的。";
@@ -161,16 +162,16 @@ pub fn selected(letters: usize) -> String {
 /// That the AI wrote something further up or down.
 pub fn wet_away(below: bool, places: usize) -> String {
     match (is_chinese(), below) {
-        (true, true) => format!("下面有 {places} 處新的字"),
-        (true, false) => format!("上面有 {places} 處新的字"),
-        (false, true) => format!("{places} new further down"),
-        (false, false) => format!("{places} new further up"),
+        (true, true) => format!("下面有 {places} 處改動"),
+        (true, false) => format!("上面有 {places} 處改動"),
+        (false, true) => format!("{places} changed further down"),
+        (false, false) => format!("{places} changed further up"),
     }
 }
 
 /// To keep all that the AI wrote, in so many places.
 pub fn keep_all(places: usize) -> String {
-    if is_chinese() { format!("{places} 處新的字，全部留下") } else { format!("Keep all {places} changes") }
+    if is_chinese() { format!("{places} 處改動，全部照改") } else { format!("Accept all {places} changes") }
 }
 
 pub fn cells(cells: usize) -> String {
