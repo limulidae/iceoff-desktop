@@ -55,7 +55,14 @@ macro_rules! fonts {
 fn main() {
     let named = std::env::args_os().nth(1).map(Into::into);
     gpui_platform::application().with_assets(Icons).run(move |cx: &mut App| {
-        if let Err(e) = cx.text_system().add_fonts(fonts!("Regular" "Italic" "Medium" "SemiBold" "SemiBoldItalic")) {
+        let mut fonts = fonts!("Regular" "Italic" "Medium" "SemiBold" "SemiBoldItalic");
+        // A Mac has a Chinese typeface that is as good. Windows' own is too thin beside Inter, and on Linux there may be none.
+        #[cfg(not(target_os = "macos"))]
+        fonts.extend([
+            Cow::Borrowed(include_bytes!("../../../assets/han/IceoffHan-Regular.otf").as_slice()),
+            Cow::Borrowed(include_bytes!("../../../assets/han/IceoffHan-Bold.otf").as_slice()),
+        ]);
+        if let Err(e) = cx.text_system().add_fonts(fonts) {
             eprintln!("iceoff: its letters could not be loaded: {e}");
         }
         let keys = keys(cx);

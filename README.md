@@ -10,4 +10,4 @@ iceoff is a new kind of office for Windows, Mac and Linux. It is being built fro
 
 [Building iceoff](docs/building.md) · [How it is put together](docs/structure.md)
 
-iceoff is free software under the [GNU AGPL, version 3](LICENSE). It is drawn with [GPUI](https://www.gpui.rs) and comes with the typeface [Inter](https://rsms.me/inter/), under the [SIL Open Font License](assets/fonts/OFL.txt).
+iceoff is free software under the [GNU AGPL, version 3](LICENSE). It is drawn with [GPUI](https://www.gpui.rs) and comes with the typefaces [Inter](https://rsms.me/inter/) and [Noto Sans CJK](https://github.com/notofonts/noto-cjk), under the [SIL Open Font License](assets/han/OFL.txt).

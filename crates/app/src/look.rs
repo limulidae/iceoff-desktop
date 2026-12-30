@@ -86,7 +86,7 @@ impl Light {
     }
 }
 
-/// Inter comes with iceoff. Chinese is written in what the computer has, for that is what its owner is used to reading.
+/// Inter comes with iceoff, and so does the Chinese that is set beside it, but for Macs, where the system's own is as good.
 pub const FAMILY: &str = "Inter";
 
 pub fn face(weight: FontWeight, italic: bool, figures: bool) -> Font {
@@ -124,12 +124,11 @@ fn chinese() -> Vec<String> {
                 ("macos", "SC") => &["PingFang SC"],
                 ("macos", "JP") => &["Hiragino Sans"],
                 ("macos", _) => &["Apple SD Gothic Neo"],
-                // Newer Windows brings Noto, which goes with Inter better than Microsoft's own, thinner ones.
-                ("windows", "TC") => &["Noto Sans TC", "Microsoft JhengHei UI"],
-                ("windows", "SC") => &["Noto Sans SC", "Microsoft YaHei UI"],
-                ("windows", "JP") => &["Noto Sans JP", "Yu Gothic UI"],
-                ("windows", _) => &["Noto Sans KR", "Malgun Gothic"],
-                (_, "TC") => &["Noto Sans CJK TC", "Noto Sans TC", "Source Han Sans TC"],
+                ("windows", "TC") => &["Iceoff Han", "Microsoft JhengHei UI"],
+                ("windows", "SC") => &["Microsoft YaHei UI"],
+                ("windows", "JP") => &["Yu Gothic UI"],
+                ("windows", _) => &["Malgun Gothic"],
+                (_, "TC") => &["Iceoff Han"],
                 (_, "SC") => &["Noto Sans CJK SC", "Noto Sans SC", "WenQuanYi Zen Hei"],
                 (_, "JP") => &["Noto Sans CJK JP", "Noto Sans JP"],
                 _ => &["Noto Sans CJK KR", "Noto Sans KR"],
