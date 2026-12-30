@@ -15,7 +15,7 @@ use crate::store::{self, Store};
 use crate::words;
 use crate::writer::Do;
 
-actions!(iceoff, [New, Open, ShowFile, MakePdf, Print, CloseWindow, Quit, Hide]);
+actions!(iceoff, [New, Open, ShowFile, MakePdf, MakeWord, Print, CloseWindow, Quit, Hide]);
 
 /// How many are listed.
 const LISTED: usize = 7;
@@ -134,7 +134,10 @@ pub fn open(path: &Path, cx: &mut App) {
     match blocks {
         Some(blocks) => put(store, blocks, None, cx),
         // It is left as it is, and the person is told so on an empty page.
-        None => put(Store::new(), vec![], Some(words::not_ours()), cx),
+        None => {
+            let old = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("doc"));
+            put(Store::new(), vec![], Some(if old { words::old_word() } else { words::not_ours() }), cx);
+        }
     }
 }
 
@@ -207,6 +210,7 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action(words::open_one(), Open),
                 MenuItem::separator(),
                 MenuItem::action(words::make_pdf(), MakePdf),
+                MenuItem::action(words::make_word(), MakeWord),
                 MenuItem::action(words::print(), Print),
                 MenuItem::separator(),
                 MenuItem::action(words::show_file(), ShowFile),

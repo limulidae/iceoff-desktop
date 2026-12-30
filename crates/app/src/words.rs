@@ -68,6 +68,11 @@ words! {
     start: "Write something", "從這裡開始寫";
     name_tip: "Press to change, drag to move", "按一下可以換，拖著可以搬";
     make_pdf: "Make a PDF", "做成 PDF";
+    make_word: "Make a Word file", "做成 Word 檔";
+    no_word: "The Word file could not be made.", "Word 檔沒有做成。";
+    see_before: "As it was before", "看打開前的樣子";
+    word_kept: "Saved into the Word file. How it was before is kept too", "存回 Word 檔了，打開前的樣子也留著";
+    word_is_open: "Word has this file open. It is saved here as soon as you close it there", "Word 正開著這個檔案，在那邊關掉以後，這裡會自己存";
     making_pdf: "Making the PDF…", "正在做 PDF…";
     no_pdf: "The PDF couldn’t be made.", "PDF 做不出來。";
     nothing_yet: "There’s nothing in it yet.", "裡面還沒有東西。";
@@ -151,7 +156,8 @@ words! {
     open_one: "Open…", "打開…";
     show_file: "Show in folder", "在資料夾裡看";
     documents: "Your documents", "你的文件";
-    not_ours: "That file isn’t an iceoff document. Nothing in it was changed.", "這個檔案不是 iceoff 的文件，裡面什麼都沒有動到。";
+    not_ours: "iceoff can’t open that file. Nothing in it was changed.", "這個檔案 iceoff 打不開，裡面什麼都沒有動到。";
+    old_word: "That is a Word file of the old kind. Save it in Word as .docx, and it opens here.", "這是舊式的 Word 檔。在 Word 另存成 .docx，這裡就打得開。";
     not_a_picture: "That file isn’t a picture iceoff can show.", "這個檔案不是 iceoff 看得懂的圖片。";
     not_saved: "Your latest changes aren’t saved: this computer won’t let iceoff write its file.", "剛才的修改沒有存到：這台電腦不讓 iceoff 寫入檔案。";
 }
@@ -226,6 +232,11 @@ pub fn look_first(left: usize) -> String {
         (false, 1) => "1 change touches a figure, a date or a name. Look at it before you decide".into(),
         (false, n) => format!("{n} changes touch figures, dates or names. Look at them before you decide"),
     }
+}
+
+/// What the copy of a file is called that is as it was before it was changed.
+pub fn before(name: &str) -> String {
+    if is_chinese() { format!("{name}（打開前）") } else { format!("{name} (before)") }
 }
 
 pub fn undecided(n: usize) -> String {

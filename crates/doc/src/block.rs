@@ -88,6 +88,16 @@ impl Table {
     }
 }
 
+/// Whether a row says in its first cell that it adds up the others.
+pub fn is_sum(name: &str) -> bool {
+    let name = name.trim().to_lowercase();
+    let short = name.chars().count() <= 14;
+    short
+        && ["合計", "總計", "小計", "總額", "共計", "合计", "总计", "小计", "total", "sum", "subtotal", "grand total"]
+            .iter()
+            .any(|s| name.starts_with(s))
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Picture {
     /// The file as it came.

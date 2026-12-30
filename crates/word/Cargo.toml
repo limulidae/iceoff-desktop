@@ -1,0 +1,17 @@
+[package]
+name = "iceoff-word"
+description = "Opens Word files and writes them back with nothing lost: what nobody touched stays as it was, to the letter."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = "1"
+iceoff-doc = { path = "../doc" }
+roxmltree = "0.21"
+zip = { version = "9", default-features = false, features = ["deflate"] }

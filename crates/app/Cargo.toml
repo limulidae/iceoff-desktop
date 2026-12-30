@@ -24,6 +24,7 @@ iceoff-pdf = { path = "../pdf" }
 iceoff-press = { path = "../press" }
 iceoff-typeset = { path = "../typeset" }
 iceoff-web = { path = "../web" }
+iceoff-word = { path = "../word" }
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

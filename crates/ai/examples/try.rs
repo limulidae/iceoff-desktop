@@ -64,7 +64,7 @@ fn main() {
         println!("--- answer, first word after {:.1} s, all after {:.1} s", first.unwrap_or(0.), began.elapsed().as_secs_f32());
         match end {
             Err(why) => println!("FAILED {why}"),
-            Ok(raw) => match answer(&raw, true, &all) {
+            Ok(raw) => match answer(&raw, true, &all, &all[range.clone()], one.wish) {
                 Answer::Note(note) => println!("NOTE {note}"),
                 Answer::Blocks(new) => {
                     println!("{}", text(&new.iter().cloned().map(Arc::new).collect::<Vec<_>>(), &mut 0));

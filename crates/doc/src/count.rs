@@ -112,6 +112,11 @@ fn number_of(text: &str) -> Option<Number> {
     (end < text.len()).then(|| Number { chinese: !text[from.clone()].bytes().all(|b| b.is_ascii_digit()), at: from, end, n })
 }
 
+/// A number as it is written in Chinese: 12 is 十二.
+pub fn in_chinese(n: usize) -> String {
+    written(n, true)
+}
+
 /// How much of a heading is its number, the space after it included. Nothing where there is only that.
 pub fn numbered(text: &str) -> usize {
     number_of(text).map_or(0, |n| n.end)

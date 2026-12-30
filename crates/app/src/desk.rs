@@ -14,7 +14,7 @@ use crate::bar::{button, hint, pressable};
 use crate::field::{Field, Said};
 use crate::look::{BAR, Light, face, setting_of};
 use crate::paper::name_of;
-use crate::shelf::{self, CloseWindow, MakePdf, Print, ShowFile};
+use crate::shelf::{self, CloseWindow, MakePdf, MakeWord, Print, ShowFile};
 use crate::store::Store;
 use crate::words::{self, keys};
 use crate::writer::{Do, Told, Writer, address};
@@ -220,8 +220,23 @@ impl Desk {
         }
         let blocks = self.writer.read(cx).editor.blocks().to_vec();
         let was = self.store.path().map(Path::to_owned);
-        if self.store.write(&blocks).is_err() {
-            self.say(words::not_saved(), cx);
+        let kept = self.store.before().is_some();
+        match self.store.write(&blocks) {
+            Ok(()) if self.store.is_word() && !kept && self.store.before().is_some() => self.say(words::word_kept(), cx),
+            Ok(()) => {}
+            Err(e) => {
+                eprintln!("iceoff: not written: {e:#}");
+                // Word lets nobody else write a file it has open. It is tried again until it is closed there.
+                if self.store.is_word() {
+                    self.say(words::word_is_open(), cx);
+                    self.saving = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(Duration::from_secs(4)).await;
+                        let _ = this.update(cx, |d, cx| d.save(cx));
+                    }));
+                } else {
+                    self.say(words::not_saved(), cx);
+                }
+            }
         }
         if self.store.path() != was.as_deref() {
             cx.defer(|cx| shelf::remember(cx));
@@ -612,6 +627,18 @@ impl Desk {
         list = list
             .child(line())
             .child(one("pdf", "page", words::make_pdf(), String::new()).on_click(cx.listener(|d, _, window, cx| d.make_pdf(&MakePdf, window, cx))));
+        if !self.store.is_word() {
+            list = list.child(
+                one("word", "page", words::make_word(), String::new()).on_click(cx.listener(|d, _, window, cx| d.make_word(&MakeWord, window, cx))),
+            );
+        }
+        if let Some(before) = self.store.before().map(Path::to_owned) {
+            list = list.child(one("before", "undo", words::see_before(), String::new()).on_click(cx.listener(move |d, _, _, cx| {
+                d.open = None;
+                let before = before.clone();
+                cx.defer(move |cx| shelf::open(&before, cx));
+            })));
+        }
         list = list
             .child(one("print", "print", words::print(), keys("⌘P", "Ctrl+P")).on_click(cx.listener(|d, _, window, cx| d.print(&Print, window, cx))));
         if self.store.path().is_some() {
@@ -675,6 +702,27 @@ impl Desk {
                 }
             });
         }));
+    }
+
+    /// Makes a Word file of the document, for those who have Word.
+    fn make_word(&mut self, _: &MakeWord, _: &mut Window, cx: &mut Context<Self>) {
+        self.open = None;
+        self.save(cx);
+        let w = self.writer.read(cx);
+        let blocks = w.editor.blocks().to_vec();
+        if blocks.iter().all(|b| b.is_empty()) {
+            return self.say(words::nothing_yet(), cx);
+        }
+        let document = self.store.path().map(Path::to_owned);
+        let id = crate::store::id_of(document.as_deref());
+        let name = crate::store::title(crate::store::settled(&blocks).iter());
+        match crate::store::put_word(document.as_deref(), &name, &id, &blocks) {
+            Ok(path) => self.tell(path, 0, cx),
+            Err(e) => {
+                eprintln!("iceoff: no Word file: {e:#}");
+                self.say(words::no_word(), cx);
+            }
+        }
     }
 
     /// Asks how it is to be printed.
@@ -1119,6 +1167,7 @@ impl Render for Desk {
             .on_action(cx.listener(Self::asked))
             .on_action(cx.listener(Self::show_file))
             .on_action(cx.listener(Self::make_pdf))
+            .on_action(cx.listener(Self::make_word))
             .on_action(cx.listener(Self::print))
             .on_action(cx.listener(Self::close_window))
             .children(above)

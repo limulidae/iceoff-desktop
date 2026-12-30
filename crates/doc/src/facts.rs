@@ -5,6 +5,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::block::Block;
+use crate::rich::Rich;
 
 /// What a rewriting left out, and which figures it brought in, each as it stands in the text.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -173,42 +174,62 @@ fn facts(text: &str, names: &[String], made: &mut Vec<Fact>) {
 /// What some blocks would lose, and which figures would be new in them, if their wet ink dried.
 pub fn loss(document: &[Arc<Block>], blocks: Range<usize>) -> Loss {
     let names = names(document);
-    let (mut old, mut new) = (vec![], vec![]);
+    let (mut old, mut new): (Vec<Placed>, Vec<Placed>) = (vec![], vec![]);
     for b in &document[blocks.clone()] {
-        let across = if let Block::Table(t) = &**b { t.rows.first().map_or(1, Vec::len).max(1) } else { usize::MAX };
-        for (slot, w) in (0..b.slots()).map(|s| (s, b.words(s))) {
-            let known = (old.len(), new.len());
-            if w.runs().iter().all(|r| r.look.wet.is_none()) {
-                // What nobody touched says the same as before, and so keeps what is said again elsewhere.
-                facts(w.text(), &names, &mut old);
-                facts(w.text(), &names, &mut new);
-                continue;
-            }
-            facts(w.original().text(), &names, &mut old);
-            facts(w.settled().text(), &names, &mut new);
-            // A figure that fills a cell is told by the name of its row.
-            if across != usize::MAX && slot % across > 0 {
-                let row = b.words(slot - slot % across).original().text().trim().to_owned();
-                for f in old[known.0..].iter_mut().chain(&mut new[known.1..]) {
-                    if !row.is_empty() && row.chars().count() <= 12 && w.text().trim_matches([' ', '$', '+', '-']) == f.1 {
-                        f.1 = format!("{row} {}", f.1);
-                    }
-                }
-            }
+        for slot in 0..b.slots() {
+            told(b, slot, Rich::original, &names, &mut old);
+            told(b, slot, Rich::settled, &names, &mut new);
         }
     }
-    let but = |of: &[Fact], other: &[Fact]| -> Vec<String> {
+    let but = |of: &[Placed], other: &[Placed]| -> Vec<String> {
         let mut made: Vec<String> = vec![];
-        for (is, written) in of {
-            if !other.iter().any(|o| o.0 == *is) && !made.contains(written) {
-                made.push(written.clone());
+        for one in of {
+            let said = other.iter().any(|o| o.is == one.is);
+            // A figure of a table belongs where it stands: said in another row, it says something else.
+            let elsewhere =
+                one.place.is_some() && other.iter().any(|o| o.place == one.place) && !other.iter().any(|o| o.place == one.place && o.is == one.is);
+            if (!said || elsewhere) && !made.contains(&one.written) {
+                made.push(one.written.clone());
             }
         }
         made
     };
-    let figures_only: Vec<Fact> = new.iter().filter(|f| !names.contains(&f.1) && !POINTING.contains(&f.1.as_str())).cloned().collect();
+    let figures_only: Vec<Placed> = new.iter().filter(|f| !names.contains(&f.written) && !POINTING.contains(&f.written.as_str())).cloned().collect();
     let whole = document[blocks].iter().any(|b| b.is_gone());
     Loss { whole, lost: but(&old, &new), new: but(&figures_only, &old) }
+}
+
+/// A fact, and the row and column it stands in if that is a table.
+#[derive(Clone)]
+struct Placed {
+    is: String,
+    written: String,
+    place: Option<(String, String)>,
+}
+
+/// The facts of one text, as it was or as it will be.
+fn told(b: &Block, slot: usize, then: fn(&Rich) -> Rich, names: &[String], made: &mut Vec<Placed>) {
+    let words = then(b.words(slot));
+    let mut all = vec![];
+    facts(words.text(), names, &mut all);
+    let mut place = None;
+    if let Block::Table(t) = b {
+        let across = t.rows.first().map_or(1, Vec::len).max(1);
+        let row = then(b.words(slot - slot % across)).text().trim().to_owned();
+        if !slot.is_multiple_of(across) && !row.is_empty() {
+            let column = if t.head { then(b.words(slot % across)).text().trim().to_owned() } else { String::new() };
+            place = Some((row, if column.is_empty() { (slot % across).to_string() } else { column }));
+        }
+    }
+    made.extend(all.into_iter().map(|(is, written)| {
+        // A figure that fills a cell is told by the name of its row.
+        let alone = words.text().trim_matches([' ', '$', '+', '-']) == written;
+        let written = match &place {
+            Some((row, _)) if alone && row.chars().count() <= 12 => format!("{row} {written}"),
+            _ => written,
+        };
+        Placed { is, written, place: place.clone() }
+    }));
 }
 
 #[cfg(test)]
@@ -240,6 +261,23 @@ mod tests {
         assert_eq!(change(who, "保證金新臺幣 136,000 元整。", "保證金是 163,000 元。"), of(&["136,000 元"], &["163,000 元"]));
         assert_eq!(change(who, "按千分之一計收，前項亦同。", "按千分之一計收。"), of(&["前項"], &[]));
         assert_eq!(change("", "Paid by 3/15, 12% more.", "Paid in time, 12 % more."), of(&["3/15"], &[]));
+    }
+
+    #[test]
+    fn figures_of_a_table_may_change_their_row_and_not_their_cell() {
+        let table = |rows: &[[&str; 3]]| {
+            let rows = rows.iter().map(|r| r.iter().map(|c| crate::rich::Rich::plain(c)).collect()).collect();
+            Block::Table(crate::block::Table { head: true, rows, widths: vec![0.4, 0.3, 0.3] })
+        };
+        let old = Arc::new(table(&[["方案", "十月", "十二月"], ["企業", "820", "905"], ["個人", "540", "548"]]));
+        let after = |new: Block| {
+            let all = soak(std::slice::from_ref(&old), &[new], false);
+            let l = loss(&all, 0..all.len());
+            (l.lost, l.new)
+        };
+        assert_eq!(after(table(&[["方案", "十月", "十二月"], ["個人", "540", "548"], ["企業", "820", "905"]])), of(&[], &[]));
+        let (lost, new) = after(table(&[["方案", "十月", "十二月"], ["企業", "820", "905"], ["個人", "548", "540"]]));
+        assert_eq!((lost, new), of(&["個人 540", "個人 548"], &["個人 548", "個人 540"]));
     }
 
     #[test]

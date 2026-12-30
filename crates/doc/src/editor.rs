@@ -495,6 +495,7 @@ impl Editor {
                     Some(f) => Look {
                         wet: None,
                         gone: false,
+                        kept: None,
                         bold: f.bold && look.bold,
                         italic: f.italic && look.italic,
                         link: f.link.filter(|l| look.link.as_ref() == Some(l)),

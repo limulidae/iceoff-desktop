@@ -246,6 +246,12 @@ pub const COLUMN: f32 = 646.;
 /// How far out of the words a heading's number may stand: a printed page has that much and a little more beside them.
 pub const MARGIN: f32 = 88.;
 
+/// Whether people here print on Letter, and not on A4.
+pub fn is_letter() -> bool {
+    let locale = crate::words::locale();
+    ["-US", "-CA", "-MX", "-PH", "-CO", "-CL"].iter().any(|p| locale.ends_with(p))
+}
+
 /// A printed page. Its words are as large as on the screen beside each other: 17 of the sheet's own steps are 12 points.
 pub struct Leaf {
     /// In points.
@@ -258,11 +264,7 @@ impl Leaf {
     /// The paper people have where this computer is.
     pub fn here() -> &'static Self {
         static HERE: OnceLock<Leaf> = OnceLock::new();
-        HERE.get_or_init(|| {
-            let locale = crate::words::locale();
-            let letter = ["-US", "-CA", "-MX", "-PH", "-CO", "-CL"].iter().any(|p| locale.ends_with(p));
-            Self { size: if letter { (612., 792.) } else { (595.28, 841.89) }, step: 454.55 / COLUMN }
-        })
+        HERE.get_or_init(|| Self { size: if is_letter() { (612., 792.) } else { (595.28, 841.89) }, step: 454.55 / COLUMN })
     }
 
     /// From the paper's edge to the words, at the side and above, in the sheet's steps.

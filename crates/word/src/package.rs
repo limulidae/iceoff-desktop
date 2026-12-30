@@ -1,0 +1,180 @@
+//! The file itself: a zip of many, of which all but a few are never looked at and go back as they came.
+
+use std::collections::BTreeMap;
+use std::io::{Cursor, Read, Write};
+
+use anyhow::{Context, ensure};
+use roxmltree::Document;
+use zip::write::SimpleFileOptions;
+use zip::{ZipArchive, ZipWriter};
+
+use crate::raw::escaped;
+use crate::styles::said;
+
+/// Nobody writes a text longer than this. What says it is wants to fill the computer.
+const MOST: u64 = 400 << 20;
+
+#[derive(Clone)]
+pub struct Package {
+    file: Vec<u8>,
+}
+
+/// What is to be exchanged or added.
+pub type Changes = BTreeMap<String, Vec<u8>>;
+
+impl Package {
+    pub fn new(file: Vec<u8>) -> anyhow::Result<Self> {
+        ZipArchive::new(Cursor::new(&file[..]))?;
+        Ok(Self { file })
+    }
+
+    pub fn file(&self) -> &[u8] {
+        &self.file
+    }
+
+    pub fn part(&self, name: &str) -> Option<Vec<u8>> {
+        let mut zip = ZipArchive::new(Cursor::new(&self.file[..])).ok()?;
+        let name = zip.file_names().flatten().find(|n| n.eq_ignore_ascii_case(name))?.into_owned();
+        let entry = zip.by_name(&name).ok()?;
+        let mut made = vec![];
+        entry.take(MOST + 1).read_to_end(&mut made).ok()?;
+        (made.len() as u64 <= MOST).then_some(made)
+    }
+
+    pub fn text(&self, name: &str) -> Option<String> {
+        let part = self.part(name)?;
+        // Some programs write two bytes for each letter.
+        match part.get(..2) {
+            Some([0xff, 0xfe]) => Some(String::from_utf16_lossy(&pairs(&part[2..], u16::from_le_bytes))),
+            Some([0xfe, 0xff]) => Some(String::from_utf16_lossy(&pairs(&part[2..], u16::from_be_bytes))),
+            _ => String::from_utf8(part).ok().map(|t| t.trim_start_matches('\u{feff}').to_owned()),
+        }
+    }
+
+    pub fn with(&self, changes: &Changes) -> anyhow::Result<Vec<u8>> {
+        let mut zip = ZipArchive::new(Cursor::new(&self.file[..]))?;
+        let mut made = ZipWriter::new(Cursor::new(Vec::with_capacity(self.file.len())));
+        let mut left = changes.clone();
+        let how = SimpleFileOptions::default().large_file(false);
+        for i in 0..zip.len() {
+            let entry = zip.by_index_raw(i)?;
+            let name = entry.name()?.into_owned();
+            match left.remove(&name) {
+                Some(new) => {
+                    made.start_file(&name, how)?;
+                    made.write_all(&new)?;
+                }
+                None => made.raw_copy_file(entry)?,
+            }
+        }
+        for (name, new) in left {
+            made.start_file(name, how)?;
+            made.write_all(&new)?;
+        }
+        Ok(made.finish()?.into_inner())
+    }
+
+    /// The part that is the document.
+    pub fn main(&self) -> anyhow::Result<String> {
+        let all = Relations::read(&self.text("_rels/.rels").context("no list of parts")?, "");
+        let main = all.all.iter().find(|r| r.kind.ends_with("/officeDocument")).context("no document in it")?;
+        let types = self.text("[Content_Types].xml").context("no kinds of parts")?;
+        ensure!(types.contains("wordprocessingml") || types.contains("ms-word"), "not a text");
+        Ok(main.to.clone())
+    }
+}
+
+fn pairs(bytes: &[u8], of: fn([u8; 2]) -> u16) -> Vec<u16> {
+    bytes.as_chunks::<2>().0.iter().map(|b| of(*b)).collect()
+}
+
+#[derive(Clone, Debug)]
+pub struct Relation {
+    pub id: String,
+    pub kind: String,
+    /// Inside the package, or anywhere in the world.
+    pub to: String,
+    pub outside: bool,
+}
+
+/// What a part refers to by names of its own.
+#[derive(Clone, Debug, Default)]
+pub struct Relations {
+    pub all: Vec<Relation>,
+    pub xml: String,
+    pub changed: bool,
+}
+
+const TIES: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+
+impl Relations {
+    pub fn read(xml: &str, folder: &str) -> Self {
+        let mut all = vec![];
+        if let Ok(d) = Document::parse(xml) {
+            for n in d.root_element().children().filter(|n| n.tag_name().name() == "Relationship") {
+                let (Some(id), Some(to)) = (said(n, "Id"), said(n, "Target")) else { continue };
+                let outside = said(n, "TargetMode") == Some("External");
+                let to = if outside { to.to_owned() } else { inside(folder, to) };
+                all.push(Relation { id: id.into(), kind: said(n, "Type").unwrap_or_default().into(), outside, to });
+            }
+        }
+        Self { all, changed: false, xml: xml.to_owned() }
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Relation> {
+        self.all.iter().find(|r| r.id == id)
+    }
+
+    /// The part of a kind, if there is one.
+    pub fn kind(&self, kind: &str) -> Option<&str> {
+        self.all.iter().find(|r| r.kind.ends_with(kind)).map(|r| r.to.as_str())
+    }
+
+    /// Adds one, or finds the one that is there, and gives its name.
+    pub fn add(&mut self, kind: &str, to: &str, written: &str, outside: bool) -> String {
+        if let Some(r) = self.all.iter().find(|r| r.to == to && r.outside == outside && r.kind.ends_with(kind)) {
+            return r.id.clone();
+        }
+        let id = (1..).map(|i| format!("rIdIce{i}")).find(|id| self.get(id).is_none()).unwrap_or_default();
+        if self.xml.trim().is_empty() {
+            self.xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"></Relationships>".into();
+        }
+        let mode = if outside { " TargetMode=\"External\"" } else { "" };
+        let new = format!("<Relationship Id=\"{id}\" Type=\"{TIES}/{kind}\" Target=\"{}\"{mode}/>", escaped(written));
+        self.xml = before_end(&self.xml, &new);
+        self.all.push(Relation { id: id.clone(), kind: format!("{TIES}/{kind}"), outside, to: to.into() });
+        self.changed = true;
+        id
+    }
+}
+
+/// XML with something put in before its last tag closes.
+pub fn before_end(xml: &str, new: &str) -> String {
+    let end = xml.trim_end();
+    if let Some(open) = end.strip_suffix("/>") {
+        // An empty list has one tag only.
+        let from = end.rfind('<').unwrap_or(0);
+        let name = end[from + 1..].split([' ', '/', '>']).next().unwrap_or_default();
+        return format!("{open}>{new}</{name}>");
+    }
+    let at = xml.rfind("</").unwrap_or(xml.len());
+    format!("{}{new}{}", &xml[..at], &xml[at..])
+}
+
+/// A place told from a folder, as one from the top.
+fn inside(folder: &str, to: &str) -> String {
+    if let Some(to) = to.strip_prefix('/') {
+        return to.to_owned();
+    }
+    let mut all: Vec<&str> = folder.split('/').filter(|p| !p.is_empty()).collect();
+    for p in to.split('/') {
+        match p {
+            ".." => {
+                all.pop();
+            }
+            "." | "" => {}
+            p => all.push(p),
+        }
+    }
+    all.join("/")
+}

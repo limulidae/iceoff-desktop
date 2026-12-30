@@ -44,6 +44,9 @@ pub struct Look {
     /// Words that someone else took out. They stand here, struck through, until the person is content with that.
     #[serde(skip_serializing_if = "is_false")]
     pub gone: bool,
+    /// Something of a Word file that iceoff only shows, like the number of a footnote or a formula: it as it stands in that file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kept: Option<Arc<str>>,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -151,7 +154,7 @@ impl Rich {
         self
     }
 
-    fn has(&self, what: impl Fn(&Look) -> bool) -> bool {
+    pub fn has(&self, what: impl Fn(&Look) -> bool) -> bool {
         self.runs.iter().any(|r| what(&r.look))
     }
 
@@ -224,7 +227,7 @@ impl Rich {
             let end = seen + r.len;
             if at <= end && (at > seen || i == 0) {
                 let mut look = r.look.clone();
-                (look.wet, look.gone) = (None, false);
+                (look.wet, look.gone, look.kept) = (None, false, None);
                 let goes_on = at < end || self.runs.get(i + 1).is_some_and(|n| n.look.link == look.link);
                 if at == 0 || !goes_on {
                     look.link = None;

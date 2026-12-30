@@ -9,9 +9,16 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use iceoff_doc::Block;
+use iceoff_word::Word;
 use serde::{Deserialize, Serialize};
 
 pub const ENDING: &str = "iceoff";
+/// The ending of a Word file. One that was opened stays one.
+pub const WORD: &str = "docx";
+
+fn is_word(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case(WORD) || e.eq_ignore_ascii_case("docm"))
+}
 
 #[derive(Serialize)]
 struct Written<'a> {
@@ -41,7 +48,7 @@ pub fn kept() -> Vec<(PathBuf, SystemTime)> {
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x == ENDING))
+        .filter(|e| e.path().extension().is_some_and(|x| x == ENDING) || (is_word(&e.path()) && !e.file_name().to_string_lossy().starts_with("~$")))
         .filter_map(|e| Some((e.path(), e.metadata().ok()?.modified().ok()?)))
         .collect();
     found.sort_by_key(|f| std::cmp::Reverse(f.1));
@@ -56,6 +63,18 @@ pub struct Store {
     follows: bool,
     /// The file is something else, or cannot be read. It is not ours to write over.
     closed: bool,
+    word: Option<Opened>,
+}
+
+/// A Word file that is open. It stays the file it is, and only what is changed in it is written.
+struct Opened {
+    word: Word,
+    /// What it was when it was last read or written here.
+    seen: u64,
+    /// As it was before anything was changed in it.
+    first: Vec<u8>,
+    /// Where that is kept, from the first change on.
+    before: Option<PathBuf>,
 }
 
 impl Store {
@@ -65,6 +84,19 @@ impl Store {
 
     /// A file, and what is in it.
     pub fn open(path: PathBuf) -> (Self, Option<Vec<Block>>) {
+        if is_word(&path) {
+            let read = fs::read(&path).map_err(anyhow::Error::from).and_then(|file| Ok((Word::open(file.clone(), crate::clip::size_of)?, file)));
+            return match read {
+                Ok(((word, blocks), first)) => {
+                    let word = Some(Opened { before: None, seen: sum(&first), first, word });
+                    (Self { path: Some(path), word, ..Self::default() }, Some(blocks))
+                }
+                Err(e) => {
+                    eprintln!("iceoff: this Word file was not opened: {e:#}");
+                    (Self { closed: true, path: Some(path), ..Self::default() }, None)
+                }
+            };
+        }
         let read = match fs::read(&path) {
             Ok(file) => serde_json::from_slice::<Read>(&file).ok().map(|r| r.blocks.into_iter().filter_map(Block::mended).collect()),
             Err(e) if e.kind() == ErrorKind::NotFound => Some(vec![]),
@@ -73,16 +105,53 @@ impl Store {
         let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let named_after = |blocks: &Vec<Block>| stem == file_name(&title(blocks.iter())) || numbered(&stem) == file_name(&title(blocks.iter()));
         let follows = path.parent() == Some(&folder()) && read.as_ref().is_some_and(named_after);
-        (Self { closed: read.is_none(), follows, path: Some(path) }, read)
+        (Self { closed: read.is_none(), follows, path: Some(path), word: None }, read)
     }
 
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
     }
 
-    /// Written beside the old file and only then put in its place, so that a computer that stops halfway loses nothing.
+    pub fn is_word(&self) -> bool {
+        self.word.is_some()
+    }
+
+    /// The copy of a Word file as it was before it was changed here.
+    pub fn before(&self) -> Option<&Path> {
+        self.word.as_ref()?.before.as_deref()
+    }
+
+    /// Written back into the file it came from. Should that have been changed by someone else meanwhile, both stay.
+    fn write_word(&mut self, blocks: &[Arc<Block>]) -> anyhow::Result<()> {
+        let (Some(open), Some(path)) = (&mut self.word, &mut self.path) else { return Ok(()) };
+        let new = open.word.write(blocks)?;
+        let there = fs::read(&*path);
+        if there.as_ref().is_ok_and(|t| *t == new) {
+            return Ok(());
+        }
+        if there.is_ok_and(|t| sum(&t) != open.seen)
+            && let (Some(folder), Some(name)) = (path.parent(), path.file_stem())
+        {
+            *path = free(folder, &name.to_string_lossy(), WORD, |_| false);
+        }
+        if open.before.is_none() {
+            let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            let folder = dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("iceoff").join("before").join(id_of(Some(path)));
+            fs::create_dir_all(&folder)?;
+            let copy = folder.join(format!("{}.{WORD}", crate::words::before(&name)));
+            fs::write(&copy, &open.first)?;
+            open.before = Some(copy);
+        }
+        put(path, &new)?;
+        open.seen = sum(&new);
+        Ok(())
+    }
+
     pub fn write(&mut self, blocks: &[Arc<Block>]) -> anyhow::Result<()> {
         anyhow::ensure!(!self.closed, "this file is not one of iceoff's");
+        if self.word.is_some() {
+            return self.write_word(blocks);
+        }
         let name = file_name(&title(settled(blocks).iter()));
         let path = match &self.path {
             Some(p) if !self.follows || p.file_stem().is_some_and(|s| s == name.as_str() || numbered(&s.to_string_lossy()) == name) => p.clone(),
@@ -97,14 +166,24 @@ impl Store {
         if let Some(folder) = path.parent().filter(|p| *p != Path::new("")) {
             fs::create_dir_all(folder)?;
         }
-        let beside = path.with_extension("iceoff.new");
-        let mut file = fs::File::create(&beside)?;
-        file.write_all(&serde_json::to_vec(&Written { blocks, iceoff: 1 })?)?;
-        file.sync_all()?;
-        fs::rename(&beside, &path)?;
+        put(&path, &serde_json::to_vec(&Written { blocks, iceoff: 1 })?)?;
         self.path = Some(path);
         Ok(())
     }
+}
+
+/// Written beside the old file and only then put in its place, so that a computer that stops halfway loses nothing.
+fn put(path: &Path, new: &[u8]) -> std::io::Result<()> {
+    let mut ending = path.extension().unwrap_or_default().to_owned();
+    ending.push(".new");
+    let beside = path.with_extension(ending);
+    let mut file = fs::File::create(&beside)?;
+    file.write_all(new)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&beside, path).inspect_err(|_| {
+        let _ = fs::remove_file(&beside);
+    })
 }
 
 /// The document as it is once the ink is dry.
@@ -144,25 +223,39 @@ pub fn free(folder: &Path, name: &str, ending: &str, may: impl Fn(&Path) -> bool
     all.into_iter().find(|p| !p.exists() || may(p)).unwrap_or_else(|| of(name.to_owned()))
 }
 
-/// Puts a PDF beside the document it was made from, in place of an older one of the same document but never of any other file.
-pub fn put_pdf(document: Option<&Path>, name: &str, id: &str, file: &[u8]) -> anyhow::Result<PathBuf> {
+/// Puts what was made of a document beside it, in place of an older one made of the same but never of any other file.
+fn put_beside(document: Option<&Path>, name: &str, ending: &str, id: &str, file: &[u8]) -> anyhow::Result<PathBuf> {
     let folder = document.and_then(Path::parent).map_or_else(folder, Path::to_owned);
     fs::create_dir_all(&folder)?;
     let ours = |p: &Path| fs::read(p).is_ok_and(|f| f.windows(id.len()).any(|w| w == id.as_bytes()));
-    let path = free(&folder, &file_name(name), "pdf", ours);
-    let beside = path.with_extension("pdf.new");
-    // The last line of a PDF may be a remark, which nobody who reads it sees.
-    fs::write(&beside, [file, b"\n% ", id.as_bytes(), b"\n"].concat())?;
-    fs::rename(&beside, &path)?;
+    let path = free(&folder, &file_name(name), ending, ours);
+    put(&path, file)?;
     Ok(path)
+}
+
+pub fn put_pdf(document: Option<&Path>, name: &str, id: &str, file: &[u8]) -> anyhow::Result<PathBuf> {
+    // The last line of a PDF may be a remark, which nobody who reads it sees.
+    put_beside(document, name, "pdf", id, &[file, b"\n% ", id.as_bytes(), b"\n"].concat())
+}
+
+/// Makes a Word file of a document.
+pub fn put_word(document: Option<&Path>, name: &str, id: &str, blocks: &[Arc<Block>]) -> anyhow::Result<PathBuf> {
+    let file = Word::new(&crate::words::locale(), crate::look::is_letter())?.write(blocks)?;
+    // A zip may end with a remark as well, and says before it how long that is.
+    let (file, none) = file.split_at(file.len() - 2);
+    anyhow::ensure!(none == [0, 0], "the file has a remark already");
+    put_beside(document, name, WORD, id, &[file, &(id.len() as u16).to_le_bytes(), id.as_bytes()].concat())
+}
+
+fn sum(bytes: &[u8]) -> u64 {
+    // FNV-1a: the same tomorrow as today.
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
 }
 
 /// What tells a document's PDF from other files, and says nothing about the document.
 pub fn id_of(document: Option<&Path>) -> String {
     let path = document.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-    // FNV-1a: the same tomorrow as today.
-    let sum = path.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
-    format!("iceoff-{sum:016x}")
+    format!("iceoff-{:016x}", sum(path.as_bytes()))
 }
 
 #[cfg(test)]
@@ -209,6 +302,32 @@ mod tests {
         assert!(read.is_none());
         assert!(store.write(&[]).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "my notes");
+    }
+
+    #[test]
+    fn a_word_file_stays_the_file_it_is() {
+        let folder = place("word");
+        let blocks = [Block::para(Role::Title, "合約"), Block::para(Role::Body, "第一段。")].map(Arc::new);
+        let path = put_word(Some(&folder.join("合約.iceoff")), "合約", "iceoff-1", &blocks).unwrap();
+        assert_eq!(path.file_name().unwrap(), "合約.docx");
+        assert_eq!(put_word(Some(&folder.join("合約.iceoff")), "合約", "iceoff-1", &blocks).unwrap(), path);
+        let first = fs::read(&path).unwrap();
+        let (mut store, read) = Store::open(path.clone());
+        let mut read: Vec<Arc<Block>> = read.unwrap().into_iter().map(Arc::new).collect();
+        assert_eq!(read, blocks);
+        store.write(&read).unwrap();
+        assert!(fs::read(&path).unwrap() == first && store.before().is_none());
+        // A change goes into the file, and what it was is kept.
+        read.push(Arc::new(Block::para(Role::Body, "第二段。")));
+        store.write(&read).unwrap();
+        assert_eq!(Store::open(path.clone()).1.unwrap().len(), 3);
+        assert_eq!(fs::read(store.before().unwrap()).unwrap(), first);
+        // Someone else writes in it too: theirs stays as well.
+        fs::write(&path, &first).unwrap();
+        read.pop();
+        read.push(Arc::new(Block::para(Role::Body, "別的。")));
+        store.write(&read).unwrap();
+        assert_eq!((fs::read(&path).unwrap() == first, store.path().unwrap().file_name().unwrap().to_owned()), (true, "合約 2.docx".into()));
     }
 
     #[test]

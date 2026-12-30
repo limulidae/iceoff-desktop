@@ -234,7 +234,7 @@ impl Writer {
             Event::Begun(_) => a.state = State::Working(0),
             Event::Text(text) => {
                 a.state = State::Working(words::length(&text));
-                let Answer::Blocks(mut new) = answer(&text, false, &document) else { return };
+                let Answer::Blocks(mut new) = answer(&text, false, &document, &a.old, &a.wish) else { return };
                 let blank = a.is_blank();
                 // A line that is still being written cannot be told from the old one yet.
                 if !blank && !text.ends_with('\n') {
@@ -245,7 +245,7 @@ impl Writer {
                     self.write(k, new, cx);
                 }
             }
-            Event::Done(text) => match answer(&text, true, &document) {
+            Event::Done(text) => match answer(&text, true, &document, &a.old, &a.wish) {
                 Answer::Note(note) => {
                     let old = a.old.clone();
                     self.write(k, old, cx);

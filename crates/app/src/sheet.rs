@@ -493,16 +493,6 @@ fn guess(block: &Block, width: f32) -> f32 {
     }
 }
 
-/// Whether a row says in its first cell that it adds up the others.
-fn is_sum(name: &str) -> bool {
-    let name = name.trim().to_lowercase();
-    let short = name.chars().count() <= 14;
-    short
-        && ["合計", "總計", "小計", "總額", "共計", "合计", "总计", "小计", "total", "sum", "subtotal", "grand total"]
-            .iter()
-            .any(|s| name.starts_with(s))
-}
-
 fn table(t: &Table, width: f32, window: &Window) -> Shown {
     let mut x = 0.;
     let columns: Vec<(f32, f32)> = t
@@ -521,7 +511,7 @@ fn table(t: &Table, width: f32, window: &Window) -> Shown {
     columns[0].1 += PAD.0;
     columns[last].1 += PAD.0;
     let figures: Vec<bool> = (0..columns.len()).map(|c| t.is_figures(c)).collect();
-    let sums: Vec<bool> = t.rows.iter().enumerate().map(|(i, r)| i > 0 && is_sum(r[0].text())).collect();
+    let sums: Vec<bool> = t.rows.iter().enumerate().map(|(i, r)| i > 0 && iceoff_doc::is_sum(r[0].text())).collect();
     let (mut slots, mut rows, mut y) = (vec![], vec![], 0.);
     for (i, row) in t.rows.iter().enumerate() {
         let head = t.head && i == 0;
