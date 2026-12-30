@@ -168,6 +168,18 @@ impl Store {
         Ok(())
     }
 
+    /// Where a Word file cannot be written, because Word has it open for one, it goes on under another name beside it.
+    pub fn aside(&mut self, blocks: &[Arc<Block>]) -> anyhow::Result<()> {
+        let (Some(open), Some(path)) = (&mut self.word, &mut self.path) else { anyhow::bail!("only for Word files") };
+        let new = open.word.write(blocks)?;
+        let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let beside = path.parent().map_or_else(folder, Path::to_owned);
+        let to = [beside, folder()].into_iter().map(|f| free(&f, &name, WORD, |_| false)).find(|to| put(to, &new).is_ok());
+        *path = to.ok_or_else(|| anyhow::anyhow!("nowhere to put it"))?;
+        open.seen = sum(&new);
+        Ok(())
+    }
+
     pub fn write(&mut self, blocks: &[Arc<Block>]) -> anyhow::Result<()> {
         anyhow::ensure!(!self.closed, "this file is not one of iceoff's");
         if self.word.is_some() {

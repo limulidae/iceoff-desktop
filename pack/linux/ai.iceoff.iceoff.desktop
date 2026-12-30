@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=iceoff
+GenericName=Documents
+GenericName[zh_TW]=文件
+Comment=Documents that look right, written on your own computer
+Comment[zh_TW]=在自己電腦上寫出好看的文件
+Exec=iceoff %F
+Icon=ai.iceoff.iceoff
+Terminal=false
+Categories=Office;WordProcessor;
+MimeType=application/x-iceoff;application/vnd.openxmlformats-officedocument.wordprocessingml.document;
+StartupNotify=true
+StartupWMClass=ai.iceoff.iceoff
+Keywords=document;word;docx;write;文件;合約;報告;

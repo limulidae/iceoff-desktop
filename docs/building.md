@@ -21,3 +21,7 @@ The tests run without a window:
 ```sh
 cargo test -p iceoff-doc -p iceoff-typeset
 ```
+
+## Packing
+
+`ICEOFF_BUILD` tells a build when it was made, in minutes since 1970. Without it iceoff takes itself for one that is being worked on: it neither offers to install itself nor looks for a new one. `pack/linux.sh`, `pack/mac.sh` and `pack/latest.py` say at their top how they are used.

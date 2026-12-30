@@ -425,6 +425,11 @@ impl Writer {
     }
 
     /// How many places have wet ink, and in how many of them something is left out.
+    /// The AI is writing right now.
+    pub fn is_asking(&self) -> bool {
+        self.asks.iter().any(|a| matches!(a.state, State::Working(_)))
+    }
+
     pub fn wet_places(&self) -> (usize, usize) {
         let wet = self.editor.wet();
         (wet.len(), wet.iter().filter(|r| self.is_careful(r)).count())

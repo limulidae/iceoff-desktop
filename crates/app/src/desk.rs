@@ -4,17 +4,18 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, BoxShadow, Context, CursorStyle, Decorations, Entity, FocusHandle, Focusable, FontWeight, IntoElement,
-    MouseButton, ParentElement, Pixels, Point, Render, ResizeEdge, SharedString, Styled, Subscription, Task, Window, WindowControlArea, anchored,
-    deferred, div, point, prelude::*, px, svg,
+    Animation, AnimationExt, AnyElement, BoxShadow, Context, Decorations, Entity, FocusHandle, Focusable, FontWeight, IntoElement, MouseButton,
+    ParentElement, Pixels, Point, Render, SharedString, Styled, Subscription, Task, Window, WindowBounds, WindowControlArea, anchored, deferred, div,
+    point, prelude::*, px, svg,
 };
-use iceoff_doc::{Block, Extent, Marker, Role, Trait};
+use iceoff_doc::{Block, Extent, Marker, Place, Role, Trait};
 
-use crate::bar::{button, hint, pressable};
+use crate::bar::{button, framed, hint, is_night, pressable};
 use crate::field::{Field, Said};
 use crate::look::{BAR, Light, face, setting_of};
 use crate::paper::name_of;
-use crate::shelf::{self, CloseWindow, MakePdf, MakeWord, Print, ShowFile};
+use crate::renew::{self, Stage};
+use crate::shelf::{self, CloseWindow, Left, MakePdf, MakeWord, Print, ShowFile};
 use crate::store::Store;
 use crate::words::{self, keys};
 use crate::writer::{Do, Told, Writer, address};
@@ -28,6 +29,7 @@ enum Open {
     Link,
     Marker,
     Print,
+    Renew,
     Style,
 }
 
@@ -64,21 +66,54 @@ pub struct Desk {
     /// A PDF that was just made, and how many changes in it nobody has decided on.
     made: Option<(PathBuf, usize)>,
     saving: Option<Task<()>>,
+    /// The last time it was to be written it was not.
+    unsaved: bool,
+    /// The person was told so, and closes the window all the same.
+    warned: bool,
+    /// Where the window is.
+    place: Option<WindowBounds>,
+    /// Where a new iceoff was asked for.
+    pressed: Option<Point<Pixels>>,
+    /// Holds the keys while nothing may be written.
+    rest: FocusHandle,
     leaving: Option<Task<()>>,
     /// The person chose this light over the computer's.
     chosen: bool,
     _heard: Vec<Subscription>,
 }
 
-const EDGE: f32 = 10.;
-
 impl Desk {
-    pub fn new(store: Store, blocks: Vec<Block>, sorry: Option<&'static str>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        store: Store,
+        blocks: Vec<Block>,
+        left: Option<Left>,
+        sorry: Option<&'static str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let light = if is_night(window) { Light::night() } else { Light::day() };
         let writer = cx.new(|cx| Writer::new(blocks, light, cx));
+        if let Some(Left { row, caret: (block, slot, at), .. }) = left {
+            writer.update(cx, |w, _| w.go_on_at((row.0, row.1, Place::new(block, slot, at))));
+        }
         window.focus(&writer.read(cx).focus.clone(), cx);
         let heard = vec![
             cx.observe(&writer, |_, _, cx| cx.notify()),
+            cx.observe_in(&renew::the(cx), window, |d, r, window, cx| {
+                // While another iceoff takes over, nothing more is written here.
+                // What went wrong is told where the person pressed.
+                if let (Stage::Failed(_), Some(at)) = (&r.read(cx).stage, d.pressed) {
+                    d.pressed = None;
+                    d.open = Some((Open::Renew, at));
+                }
+                if r.read(cx).is_still() {
+                    d.open = None;
+                    window.focus(&d.rest, cx);
+                } else if d.rest.is_focused(window) {
+                    window.focus(&d.writer.focus_handle(cx), cx);
+                }
+                cx.notify();
+            }),
             cx.subscribe_in(&writer, window, |d, _, told: &Told, window, cx| match told {
                 Told::Changed => {
                     d.recount(cx);
@@ -110,10 +145,15 @@ impl Desk {
             linking: None,
             made: None,
             open: None,
+            place: None,
+            pressed: None,
             printing: None,
+            rest: cx.focus_handle(),
             saving: None,
             sorry: None,
             store,
+            unsaved: false,
+            warned: false,
             writer,
         };
         if let Some(what) = sorry {
@@ -230,13 +270,16 @@ impl Desk {
     }
 
     pub fn save(&mut self, cx: &mut Context<Self>) {
-        if self.saving.take().is_none() {
+        if self.saving.take().is_none() && !self.unsaved {
             return;
         }
         let blocks = self.writer.read(cx).editor.blocks().to_vec();
         let was = self.store.path().map(Path::to_owned);
         let kept = self.store.before().is_some();
-        match self.store.write(&blocks) {
+        let done = self.store.write(&blocks);
+        self.unsaved = done.is_err();
+        self.warned &= self.unsaved;
+        match done {
             Ok(()) if self.store.is_word() && !kept && self.store.before().is_some() => self.say(words::word_kept(), cx),
             Ok(()) => {}
             Err(e) => {
@@ -258,6 +301,54 @@ impl Desk {
         }
     }
 
+    /// Whether everything is written, so that the window may go. If not, the person is told why it stays, or under what other name it is kept.
+    pub fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
+        self.save(cx);
+        if !self.unsaved || self.warned {
+            return true;
+        }
+        let blocks = self.writer.read(cx).editor.blocks().to_vec();
+        if self.store.aside(&blocks).is_ok() {
+            (self.saving, self.unsaved) = (None, false);
+            self.say(words::kept_aside(&self.name()), cx);
+            cx.defer(|cx| shelf::remember(cx));
+        } else {
+            self.warned = true;
+            self.say(words::close_unsaved(), cx);
+        }
+        false
+    }
+
+    /// Writes everything. If something would be lost should iceoff leave now, that is told.
+    pub fn settle(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        self.save(cx);
+        if self.unsaved {
+            return Err(words::cannot_leave(&self.name()));
+        }
+        let w = self.writer.read(cx);
+        // A Word file has no room for what is not decided.
+        if self.store.is_word() && w.wet_places().0 > 0 {
+            return Err(words::first_decide(&self.name()));
+        }
+        if w.is_asking() { Err(words::still_writing(&self.name())) } else { Ok(()) }
+    }
+
+    /// How the document is left, for the next time.
+    pub fn left(&self, cx: &gpui::App) -> Option<Left> {
+        let b = self.place?.get_bounds();
+        let (row, off, at) = self.writer.read(cx).left_at();
+        Some(Left {
+            caret: (at.block, at.slot, at.at),
+            path: self.store.path()?.to_owned(),
+            row: (row, off),
+            window: [b.origin.x, b.origin.y, b.size.width, b.size.height].map(f32::from),
+        })
+    }
+
+    fn name(&self) -> String {
+        self.store.path().and_then(Path::file_stem).map_or_else(|| words::untitled().to_owned(), |s| s.to_string_lossy().into_owned())
+    }
+
     fn set_light(&mut self, light: Light, cx: &mut Context<Self>) {
         self.writer.update(cx, |w, cx| {
             w.light = light;
@@ -268,7 +359,7 @@ impl Desk {
         }
     }
 
-    fn say(&mut self, what: impl Into<SharedString>, cx: &mut Context<Self>) {
+    pub fn say(&mut self, what: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.made = None;
         self.sorry = Some(what.into());
         self.leaving = Some(cx.spawn(async move |this, cx| {
@@ -391,6 +482,7 @@ impl Desk {
                         })),
                 )
             })
+            .children(self.newer(light, cx))
             .child(
                 div()
                     .flex_none()
@@ -953,8 +1045,115 @@ impl Desk {
     }
 
     fn close_window(&mut self, _: &CloseWindow, window: &mut Window, cx: &mut Context<Self>) {
-        self.save(cx);
-        window.remove_window();
+        if self.may_close(cx) {
+            self.place = Some(window.window_bounds());
+            window.remove_window();
+        }
+    }
+
+    /// On the bar, that there is a newer iceoff, and how far it is.
+    fn newer(&self, light: Light, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let renew = renew::the(cx);
+        let r = renew.read(cx);
+        let (name, color) = match &r.stage {
+            Stage::Quiet => return None,
+            Stage::There => (words::there_is_new().to_owned(), light.accent),
+            Stage::Coming(part) => (words::coming(*part), light.accent),
+            Stage::Swapping => (words::coming(1.), light.accent),
+            Stage::Failed(_) => (words::not_renewed().to_owned(), light.care),
+        };
+        let pill = pressable("renew", self.open.is_some_and(|o| o.0 == Open::Renew), light)
+            .h(px(27.))
+            .px(px(11.))
+            .mr(px(8.))
+            .rounded(px(14.))
+            .border_1()
+            .border_color(color.opacity(0.3))
+            .text_size(px(13.))
+            .text_color(color)
+            .child(name)
+            .on_click(cx.listener(|d, e: &gpui::ClickEvent, _, cx| d.opens(Open::Renew, below(e.position()), cx)));
+        Some(pill.into_any_element())
+    }
+
+    /// What is new, and the one button that brings it here.
+    fn renewal(&self, light: Light, cx: &mut Context<Self>) -> gpui::Div {
+        let renew = renew::the(cx);
+        let r = renew.read(cx);
+        let title = |t: &'static str| div().text_size(px(15.5)).font_weight(FontWeight::SEMIBOLD).child(t);
+        let small = |t: String| div().text_size(px(12.5)).line_height(px(19.)).text_color(light.soft).child(t);
+        let go = |name: &'static str| {
+            pressable("go", true, light)
+                .h(px(36.))
+                .justify_center()
+                .rounded(px(18.))
+                .bg(light.accent)
+                .text_color(if light.night { light.sheet } else { gpui::white() })
+                .font_weight(FontWeight::MEDIUM)
+                .hover(move |s| s.bg(light.accent.opacity(0.88)))
+                .child(name)
+                .on_click(cx.listener(|d, _, _, cx| {
+                    d.pressed = d.open.take().map(|o| o.1);
+                    renew::the(cx).update(cx, |r, cx| r.go(cx));
+                }))
+        };
+        let card = div().p(px(16.)).w(px(300.)).flex().flex_col().gap(px(10.));
+        match &r.stage {
+            Stage::Quiet => card,
+            Stage::There => card
+                .child(title(words::new_iceoff()))
+                .children((!r.told().is_empty()).then(|| {
+                    div().flex().flex_col().gap(px(5.)).children(r.told().iter().map(|t| {
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .text_size(px(13.5))
+                            .line_height(px(20.))
+                            .child(div().flex_none().text_color(light.accent).child("•"))
+                            .child(div().flex_1().min_w_0().child(SharedString::from(t.clone())))
+                    }))
+                }))
+                .child(small(words::renew_says().to_owned()))
+                .child(go(words::renew_it())),
+            Stage::Coming(_) | Stage::Swapping => {
+                let part = if let Stage::Coming(p) = r.stage { p } else { 1. };
+                card.child(title(words::fetching()))
+                    .child(
+                        div()
+                            .h(px(5.))
+                            .rounded(px(3.))
+                            .bg(light.line)
+                            .child(div().h_full().rounded(px(3.)).bg(light.accent).w(gpui::relative(part.clamp(0.02, 1.)))),
+                    )
+                    .child(small(words::go_on_writing().to_owned()))
+            }
+            Stage::Failed(why) => card
+                .child(title(words::not_renewed_title()))
+                .child(small(words::still_the_old().to_owned()))
+                .child(
+                    div()
+                        .id("reason")
+                        .max_h(px(120.))
+                        .overflow_y_scroll()
+                        .px(px(10.))
+                        .py(px(8.))
+                        .rounded(px(8.))
+                        .bg(light.hover)
+                        .text_size(px(12.5))
+                        .line_height(px(19.))
+                        .child(SharedString::from(why.clone())),
+                )
+                .child(go(words::again()))
+                .child(
+                    pressable("log", false, light)
+                        .h(px(28.))
+                        .justify_center()
+                        .text_size(px(13.))
+                        .text_color(light.soft)
+                        .child(words::see_log())
+                        .on_click(|_, _, cx| cx.open_with_system(&iceoff_settle::log_file())),
+                ),
+        }
     }
 
     fn menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -965,6 +1164,7 @@ impl Desk {
             Open::Chapters => self.chapters(light, cx),
             Open::Document => self.documents(light, cx),
             Open::Print => self.press(light, cx),
+            Open::Renew => self.renewal(light, cx),
             Open::Edit => {
                 let none = self.writer.read(cx).editor.selection().is_caret();
                 [
@@ -1131,10 +1331,6 @@ impl Dim for AnyElement {
     }
 }
 
-fn is_night(window: &Window) -> bool {
-    matches!(window.appearance(), gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark)
-}
-
 /// The three buttons of a window, where the computer leaves them to it.
 fn controls(light: Light) -> impl IntoElement {
     let one = |id: &'static str, tip: &str, area: WindowControlArea| {
@@ -1162,13 +1358,12 @@ impl Render for Desk {
         let above = self.tools_above(window, cx);
         let menu = self.menu(cx);
         let made = self.made(light, cx);
-        let edited = self.saving.is_some();
+        let edited = self.saving.is_some() || self.unsaved;
+        self.place = Some(window.window_bounds());
+        let still = renew::the(cx).read(cx).is_still();
         window.set_window_edited(edited);
-        let round =
-            matches!(window.window_decorations(), Decorations::Client { tiling } if !(tiling.top || tiling.bottom || tiling.left || tiling.right));
         let inner = div()
             .size_full()
-            .when(round && cfg!(target_os = "linux"), |d| d.rounded(px(10.)))
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -1197,67 +1392,30 @@ impl Render for Desk {
                     .flex()
                     .justify_center()
                     .child(div().px(px(16.)).py(px(10.)).rounded(px(10.)).bg(light.ink).text_color(light.sheet).child(s))
-            }));
-        // Where the computer draws no frame around the window, the window brings its own.
-        match window.window_decorations() {
-            Decorations::Client { tiling } if cfg!(target_os = "linux") => {
-                window.set_client_inset(px(EDGE));
-                let free = !(tiling.top || tiling.bottom || tiling.left || tiling.right);
+            }))
+            .children(still.then(|| {
                 div()
+                    .id("rest")
+                    .track_focus(&self.rest)
+                    .occlude()
+                    .absolute()
                     .size_full()
-                    .when(!tiling.top, |d| d.pt(px(EDGE)))
-                    .when(!tiling.bottom, |d| d.pb(px(EDGE)))
-                    .when(!tiling.left, |d| d.pl(px(EDGE)))
-                    .when(!tiling.right, |d| d.pr(px(EDGE)))
-                    .on_mouse_down(MouseButton::Left, |e, window, _| {
-                        if let Some(edge) = edge_at(e.position, window) {
-                            window.start_window_resize(edge);
-                        }
-                    })
-                    .on_mouse_move(|_, window, _| window.refresh())
-                    .cursor(match edge_at(window.mouse_position(), window) {
-                        Some(ResizeEdge::Top | ResizeEdge::Bottom) => CursorStyle::ResizeUpDown,
-                        Some(ResizeEdge::Left | ResizeEdge::Right) => CursorStyle::ResizeLeftRight,
-                        Some(ResizeEdge::TopLeft | ResizeEdge::BottomRight) => CursorStyle::ResizeUpLeftDownRight,
-                        Some(_) => CursorStyle::ResizeUpRightDownLeft,
-                        None => CursorStyle::Arrow,
-                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(light.desk.opacity(0.72))
                     .child(
                         div()
-                            .size_full()
-                            .overflow_hidden()
-                            .on_mouse_move(|_, _, cx| cx.stop_propagation())
-                            .when(free, |d| {
-                                d.rounded(px(11.)).border_1().border_color(light.shadow).shadow(vec![BoxShadow {
-                                    blur_radius: px(EDGE),
-                                    color: light.shadow,
-                                    inset: false,
-                                    offset: point(px(0.), px(2.)),
-                                    spread_radius: px(0.),
-                                }])
-                            })
-                            .child(inner),
+                            .px(px(22.))
+                            .py(px(14.))
+                            .rounded(px(12.))
+                            .bg(light.raised)
+                            .border_1()
+                            .border_color(light.line)
+                            .text_size(px(15.))
+                            .child(words::swapping()),
                     )
-                    .into_any_element()
-            }
-            _ => inner.into_any_element(),
-        }
+            }));
+        framed(inner, true, light, window)
     }
-}
-
-fn edge_at(p: Point<Pixels>, window: &Window) -> Option<ResizeEdge> {
-    let s = window.viewport_size();
-    let (l, r) = (p.x < px(EDGE), p.x > s.width - px(EDGE));
-    let (t, b) = (p.y < px(EDGE), p.y > s.height - px(EDGE));
-    Some(match (l, r, t, b) {
-        (true, _, true, _) => ResizeEdge::TopLeft,
-        (_, true, true, _) => ResizeEdge::TopRight,
-        (true, _, _, true) => ResizeEdge::BottomLeft,
-        (_, true, _, true) => ResizeEdge::BottomRight,
-        (true, ..) => ResizeEdge::Left,
-        (_, true, ..) => ResizeEdge::Right,
-        (_, _, true, _) => ResizeEdge::Top,
-        (.., true) => ResizeEdge::Bottom,
-        _ => return None,
-    })
 }

@@ -206,6 +206,8 @@ pub struct Writer {
     pub frame: Frame,
     /// What the AI was asked and has not done yet, and the ink that is new.
     pub asks: Vec<Ask>,
+    /// The row to show first, and how far its top is from the view's.
+    back: Option<(usize, f32)>,
     pub fresh: Vec<Fresh>,
     pub drying: Vec<(Vec<Arc<Block>>, Instant)>,
     /// Blocks in which only the numbers of articles were made to follow. Those were counted, so nothing is lost in them.
@@ -335,6 +337,7 @@ impl Writer {
         let now = Instant::now();
         Self {
             asks: vec![],
+            back: None,
             drying: vec![],
             counted: vec![],
             losses: std::cell::RefCell::new((u64::MAX, vec![])),
@@ -392,6 +395,13 @@ impl Writer {
             f.now = f.now.min(f.hits.len().saturating_sub(1));
             f.version = self.editor.version();
         }
+        if let Some((i, off)) = self.back.take()
+            && i < self.sheet.rows.len()
+        {
+            self.sheet.lay(i, window);
+            self.scroll = (self.sheet.rows[i].top - off).max(0.);
+            self.target = self.scroll;
+        }
         if let Some(a) = anchor {
             self.sheet.lay(a.0, window);
             self.hold_to(a);
@@ -439,6 +449,20 @@ impl Writer {
             window.request_animation_frame();
         }
         self.lay_rest(window, cx);
+    }
+
+    /// Where the person is in the document: what is on the screen, and where the caret is.
+    pub fn left_at(&self) -> (usize, f32, Place) {
+        let (row, off) = if self.scroll > 0. { self.anchor() } else { (0, 0.) };
+        (row, off, self.editor.head())
+    }
+
+    /// Goes on where they were the last time.
+    pub fn go_on_at(&mut self, (row, off, at): (usize, f32, Place)) {
+        if at.block < self.editor.blocks().len() {
+            self.editor.go(at, false);
+        }
+        self.back = (row > 0 || off < 0.).then_some((row, off));
     }
 
     /// The first row on the screen, and how far its top is from the view's.

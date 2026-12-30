@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-iceoff">
+    <comment>iceoff document</comment>
+    <comment xml:lang="zh_TW">iceoff 文件</comment>
+    <glob pattern="*.iceoff"/>
+    <icon name="ai.iceoff.iceoff"/>
+  </mime-type>
+</mime-info>

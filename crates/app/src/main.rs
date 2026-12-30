@@ -1,6 +1,7 @@
 //! iceoff on the desktop.
 #![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
 
+mod arrive;
 mod ask;
 mod bar;
 mod canvas;
@@ -14,6 +15,7 @@ mod note;
 mod outline;
 mod paper;
 mod rail;
+mod renew;
 mod set;
 mod sheet;
 mod shelf;
@@ -23,11 +25,17 @@ mod writer;
 
 use std::borrow::Cow;
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::rc::Rc;
 
-use gpui::{Action, App, AssetSource, KeyBinding, KeyBindingContextPredicate, SharedString};
+use futures::StreamExt;
+use futures::channel::mpsc::UnboundedReceiver;
+use gpui::{Action, App, AppContext, AssetSource, KeyBinding, KeyBindingContextPredicate, SharedString};
 use iceoff_doc::{Role, Trait};
 
+use iceoff_settle::{Home, Turn};
+
+use crate::arrive::Why;
 use crate::writer::{Do, Go, Way};
 
 /// The pictures on the buttons, inside the program itself.
@@ -38,6 +46,7 @@ macro_rules! icons {
         impl AssetSource for Icons {
             fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
                 Ok(match path {
+                    "logo" => Some(Cow::Borrowed(include_bytes!("../../../assets/logo/iceoff.svg").as_slice())),
                     $($name => Some(Cow::Borrowed(include_bytes!(concat!("../../../assets/icons/", $name, ".svg")).as_slice())),)*
                     _ => None,
                 })
@@ -52,25 +61,138 @@ macro_rules! icons {
 
 icons!("plus" "down" "bold" "italic" "underline" "strike" "marker" "bullet" "number" "task" "undo" "redo" "moon" "sun" "table" "picture" "quote" "row-add" "column-add" "row-remove" "column-remove" "head" "trash" "close" "minimize" "maximize" "check" "find" "up" "out" "link" "page" "folder" "drop" "print");
 
-fn main() {
-    let named: Vec<PathBuf> = std::env::args_os().skip(1).map(Into::into).collect();
-    let app = gpui_platform::application().with_assets(Icons);
-    app.on_reopen(shelf::come_back);
-    app.run(move |cx: &mut App| {
-        let fonts = look::INTERS.map(Cow::Borrowed).to_vec();
-        let fonts = [fonts, look::HANS.map(Cow::Borrowed).to_vec()].concat();
-        if let Err(e) = cx.text_system().add_fonts(fonts) {
-            eprintln!("iceoff: its letters could not be loaded: {e}");
+/// What this start is about.
+#[derive(Default)]
+struct Asked {
+    documents: Vec<PathBuf>,
+    /// Another iceoff made this one take its place, and waits to hear from it there.
+    after: Option<String>,
+    install: bool,
+    remove: bool,
+    /// Asked by a program that installs others, so nobody looks at a window.
+    quiet: bool,
+}
+
+fn asked() -> Asked {
+    let mut a = Asked::default();
+    let mut all = std::env::args_os().skip(1);
+    while let Some(one) = all.next() {
+        match one.to_str() {
+            Some("--after") => a.after = all.next().and_then(|a| a.into_string().ok()),
+            Some("--install") => a.install = true,
+            Some("--remove") => a.remove = true,
+            Some("--quiet") => a.quiet = true,
+            // Another iceoff may be the one that opens it, and that one has a folder of its own.
+            _ => a.documents.push(std::path::absolute(&one).unwrap_or_else(|_| one.into())),
         }
-        let keys = keys(cx);
-        cx.bind_keys(keys);
-        cx.on_app_quit(|cx| {
-            shelf::save_all(cx);
-            async {}
-        })
-        .detach();
-        shelf::begin(named, cx);
+    }
+    a
+}
+
+fn main() -> ExitCode {
+    let mut asked = asked();
+    if asked.quiet && (asked.install || asked.remove) {
+        let done = if asked.remove { iceoff_settle::remove() } else { iceoff_settle::install(|_| {}).map(drop) };
+        return if done.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+    }
+    let why = match iceoff_settle::is_older_there() {
+        _ if asked.remove => Some(Why::Remove),
+        _ if asked.after.is_some() || iceoff_settle::home() != Home::Elsewhere => None,
+        None => Some(Why::Install),
+        Some(true) => Some(Why::Update),
+        Some(false) => Some(Why::There),
+    };
+    let app = gpui_platform::application().with_assets(Icons);
+    // On a Mac, documents to open do not come with the start of the program but a moment after.
+    let (send, mut later) = futures::channel::mpsc::unbounded::<Vec<String>>();
+    app.on_open_urls(move |urls| drop(send.unbounded_send(urls)));
+    app.on_reopen(|cx| {
+        if cx.has_global::<shelf::Shelf>() {
+            shelf::come_back(cx);
+        }
     });
+    if why.is_none() {
+        // There is one iceoff. If it runs already, it opens what this one was to open.
+        let turn = match &asked.after {
+            Some(_) => None,
+            None => match Turn::take(&iceoff_settle::Asked::Open(asked.documents.clone())) {
+                Some(turn) => Some(turn),
+                None => return ExitCode::SUCCESS,
+            },
+        };
+        app.run(move |cx| {
+            ready(cx);
+            while let Ok(urls) = later.try_recv() {
+                asked.documents.extend(urls.iter().filter_map(|u| path_of(u)));
+            }
+            work(asked.documents, asked.after, turn, later, cx);
+        });
+        return ExitCode::SUCCESS;
+    }
+    app.run(move |cx| {
+        ready(cx);
+        let Some(why) = why else { return };
+        let documents = asked.documents;
+        let args = documents.iter().map(|d| d.clone().into_os_string()).collect();
+        let without = move |cx: &mut App| match Turn::take(&iceoff_settle::Asked::Open(documents.clone())) {
+            Some(turn) => work(documents, None, Some(turn), later, cx),
+            None => cx.quit(),
+        };
+        arrive::show(why, args, (why == Why::Install).then(|| Box::new(without) as arrive::GoOn), cx);
+    });
+    ExitCode::SUCCESS
+}
+
+/// What every window needs.
+fn ready(cx: &mut App) {
+    cx.set_app_identity("ai.iceoff.iceoff", "iceoff");
+    let fonts = look::INTERS.map(Cow::Borrowed).to_vec();
+    let fonts = [fonts, look::HANS.map(Cow::Borrowed).to_vec()].concat();
+    if let Err(e) = cx.text_system().add_fonts(fonts) {
+        eprintln!("iceoff: its letters could not be loaded: {e}");
+    }
+}
+
+/// Opens the documents. What else is asked for later comes in by `later`.
+fn work(documents: Vec<PathBuf>, after: Option<String>, turn: Option<Turn>, mut later: UnboundedReceiver<Vec<String>>, cx: &mut App) {
+    let keys = keys(cx);
+    cx.bind_keys(keys);
+    cx.on_app_quit(|cx| {
+        shelf::save_all(cx);
+        renew::close(cx);
+        async {}
+    })
+    .detach();
+    let comes_after = after.is_some();
+    renew::begin(turn, cx);
+    shelf::begin(documents, after, cx);
+    if comes_after {
+        renew::take_turn(cx);
+    }
+    cx.background_spawn(async {
+        iceoff_settle::settle_in();
+    })
+    .detach();
+    cx.spawn(async move |cx| {
+        while let Some(urls) = later.next().await {
+            cx.update(|cx| urls.iter().filter_map(|u| path_of(u)).for_each(|p| shelf::open(&p, cx)));
+        }
+    })
+    .detach();
+}
+
+/// The file that `file:///Users/…/%E5%A0%B1%E5%91%8A.docx` is about.
+fn path_of(url: &str) -> Option<PathBuf> {
+    let rest = url.strip_prefix("file://")?;
+    let path = &rest[rest.find('/')?..];
+    let mut bytes = vec![];
+    let mut left = path.as_bytes();
+    while let [first, more @ ..] = left {
+        let code = more.get(..2).filter(|_| *first == b'%').and_then(|c| u8::from_str_radix(std::str::from_utf8(c).ok()?, 16).ok());
+        bytes.push(code.unwrap_or(*first));
+        left = if code.is_some() { &more[2..] } else { more };
+    }
+    Some(String::from_utf8(bytes).ok()?.into())
 }
 
 fn keys(cx: &App) -> Vec<KeyBinding> {
@@ -168,4 +290,13 @@ fn keys(cx: &App) -> Vec<KeyBinding> {
         act("ctrl-y", Do::Redo);
     }
     made
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn addresses_of_files_are_read() {
+        assert_eq!(super::path_of("file:///a%20b/%E5%A0%B1%E5%91%8A.docx"), Some("/a b/報告.docx".into()));
+        assert_eq!(super::path_of("https://a.b/c"), None);
+    }
 }

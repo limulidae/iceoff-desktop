@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use gpui::{
-    AnyWindowHandle, App, Bounds, Global, KeyBinding, Menu, MenuItem, OsAction, PathPromptOptions, TitlebarOptions, WeakEntity, WindowBounds,
-    WindowDecorations, WindowOptions, actions, point, prelude::*, px, size,
+    AnyWindowHandle, App, Bounds, Entity, Global, KeyBinding, Menu, MenuItem, OsAction, PathPromptOptions, Pixels, TitlebarOptions, WeakEntity,
+    WindowBounds, WindowDecorations, WindowOptions, actions, point, prelude::*, px, size,
 };
 use iceoff_doc::{Block, Role, Trait};
 use serde::{Deserialize, Serialize};
@@ -21,8 +21,14 @@ actions!(iceoff, [New, Open, ShowFile, MakePdf, MakeWord, Print, CloseWindow, Qu
 const LISTED: usize = 7;
 
 #[derive(Default)]
-struct Shelf {
+pub struct Shelf {
     open: Vec<(AnyWindowHandle, WeakEntity<Desk>)>,
+    /// How many windows are about to open.
+    coming: usize,
+    /// The iceoff whose place this one takes waits there until the windows are open.
+    after: Option<String>,
+    /// Another iceoff takes over what is open here.
+    leaving: bool,
 }
 
 impl Global for Shelf {}
@@ -34,6 +40,20 @@ struct Remembered {
     open: Vec<PathBuf>,
     /// Those that are not in the folder of documents.
     elsewhere: Vec<PathBuf>,
+    left: Vec<Left>,
+}
+
+/// How a document was left.
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Left {
+    pub path: PathBuf,
+    /// Its window: left, top, width, height.
+    pub window: [f32; 4],
+    /// What was on top of it, and how far above.
+    pub row: (usize, f32),
+    /// Block, words within it, and bytes.
+    pub caret: (usize, usize, usize),
 }
 
 fn memory() -> PathBuf {
@@ -46,13 +66,20 @@ fn remembered() -> Remembered {
 
 /// Notes which documents are open, for the next time.
 pub fn remember(cx: &App) {
+    if cx.global::<Shelf>().leaving {
+        return;
+    }
     let open: Vec<PathBuf> = cx.global::<Shelf>().open.iter().filter_map(|(_, d)| d.upgrade()?.read(cx).store.path().map(Path::to_owned)).collect();
     let folder = store::folder();
+    let was = remembered();
     let mut elsewhere: Vec<PathBuf> = open.iter().filter(|p| p.parent() != Some(&folder)).cloned().collect();
-    elsewhere.extend(remembered().elsewhere.into_iter().filter(|p| !open.contains(p)));
+    elsewhere.extend(was.elsewhere.into_iter().filter(|p| !open.contains(p)));
     elsewhere.truncate(20);
+    let mut left: Vec<Left> = cx.global::<Shelf>().open.iter().filter_map(|(_, d)| d.upgrade()?.read(cx).left(cx)).collect();
+    left.extend(was.left.into_iter().filter(|l| !open.contains(&l.path)));
+    left.truncate(200);
     let file = memory();
-    let written = serde_json::to_vec(&Remembered { elsewhere, open }).unwrap_or_default();
+    let written = serde_json::to_vec(&Remembered { elsewhere, left, open }).unwrap_or_default();
     if let Some(folder) = file.parent() {
         let _ = std::fs::create_dir_all(folder).and_then(|()| std::fs::write(&file, written));
     }
@@ -68,8 +95,8 @@ pub fn lately(but: Option<&Path>) -> Vec<(PathBuf, String, SystemTime)> {
 }
 
 /// Opens what the person asked for, or what was open last, or an empty page.
-pub fn begin(asked: Vec<PathBuf>, cx: &mut App) {
-    cx.set_global(Shelf::default());
+pub fn begin(asked: Vec<PathBuf>, after: Option<String>, cx: &mut App) {
+    cx.set_global(Shelf { after, ..Shelf::default() });
     cx.on_window_closed(|cx, id| {
         let shelf = cx.global_mut::<Shelf>();
         shelf.open.retain(|(w, _)| w.window_id() != id);
@@ -83,7 +110,13 @@ pub fn begin(asked: Vec<PathBuf>, cx: &mut App) {
     .detach();
     cx.on_action(|_: &New, cx| new(cx));
     cx.on_action(|_: &Open, cx| ask(cx));
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &Quit, cx| {
+        let desks = desks(cx);
+        // One that cannot be written keeps iceoff open, and says why.
+        if desks.iter().filter(|d| !d.update(cx, |d, cx| d.may_close(cx))).count() == 0 {
+            cx.quit();
+        }
+    });
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.bind_keys(
         [
@@ -154,9 +187,13 @@ fn ask(cx: &mut App) {
 
 fn put(store: Store, blocks: Vec<Block>, sorry: Option<&'static str>, cx: &mut App) {
     let already = cx.global::<Shelf>().open.len();
-    let mut bounds = Bounds::centered(None, size(px(1240.), px(860.)), cx);
-    // Each a little lower than the one before, so that all of them can be seen.
-    bounds.origin += point(px(28.), px(28.)) * (already % 6) as f32;
+    let left = remembered().left.into_iter().find(|l| Some(l.path.as_path()) == store.path());
+    let bounds = left.as_ref().and_then(|l| placed(l, cx)).unwrap_or_else(|| {
+        let mut b = Bounds::centered(None, size(px(1240.), px(860.)), cx);
+        // Each a little lower than the one before, so that all of them can be seen.
+        b.origin += point(px(28.), px(28.)) * (already % 6) as f32;
+        b
+    });
     let options = WindowOptions {
         app_id: Some("ai.iceoff.iceoff".into()),
         titlebar: Some(TitlebarOptions {
@@ -170,18 +207,32 @@ fn put(store: Store, blocks: Vec<Block>, sorry: Option<&'static str>, cx: &mut A
         ..WindowOptions::default()
     };
     let opened = cx.open_window(options, move |window, cx| {
-        let desk = cx.new(|cx| Desk::new(store, blocks, sorry, window, cx));
+        let desk = cx.new(|cx| Desk::new(store, blocks, left, sorry, window, cx));
         let last = desk.downgrade();
         cx.global_mut::<Shelf>().open.push((window.window_handle(), last.clone()));
         // What was typed a moment ago is written before the window goes.
         window.on_window_should_close(cx, move |_, cx| {
-            let _ = last.update(cx, |d, cx| d.save(cx));
-            true
+            let goes = last.update(cx, |d, cx| d.may_close(cx)).unwrap_or(true);
+            remember(cx);
+            goes
         });
         desk
     });
+    cx.global_mut::<Shelf>().coming += 1;
     cx.spawn(async move |cx| match opened.await {
-        Ok(_) => cx.update(|cx| remember(cx)),
+        Ok(_) => cx.update(|cx| {
+            remember(cx);
+            let shelf = cx.global_mut::<Shelf>();
+            shelf.coming -= 1;
+            if shelf.coming == 0
+                && let Some(before) = shelf.after.take()
+            {
+                crate::renew::arrived(before, cx);
+                if let Some(d) = desks(cx).first() {
+                    d.update(cx, |d, cx| d.say(words::is_new(), cx));
+                }
+            }
+        }),
         Err(e) => {
             eprintln!("iceoff: no window could be opened: {e}");
             cx.update(|cx| cx.quit());
@@ -190,10 +241,46 @@ fn put(store: Store, blocks: Vec<Block>, sorry: Option<&'static str>, cx: &mut A
     .detach();
 }
 
-/// Before the program ends, whatever is not written yet is.
+fn desks(cx: &App) -> Vec<Entity<Desk>> {
+    cx.global::<Shelf>().open.iter().filter_map(|(_, d)| d.upgrade()).collect()
+}
+
+/// Before the program ends, whatever is not written yet is, if need be under another name.
 pub fn save_all(cx: &mut App) {
-    let desks: Vec<_> = cx.global::<Shelf>().open.iter().filter_map(|(_, d)| d.upgrade()).collect();
-    desks.iter().for_each(|d| d.update(cx, |d, cx| d.save(cx)));
+    if !cx.has_global::<Shelf>() {
+        return;
+    }
+    desks(cx).iter().for_each(|d| {
+        d.update(cx, |d, cx| d.may_close(cx));
+    });
+    remember(cx);
+}
+
+/// Writes everything, so that iceoff could leave. If something would be lost, this says what.
+pub fn settle(cx: &mut App) -> Result<(), String> {
+    desks(cx).iter().try_for_each(|d| d.update(cx, |d, cx| d.settle(cx)))?;
+    remember(cx);
+    Ok(())
+}
+
+/// The documents that are open. Whatever is opened with them has them in the same order.
+pub fn open_paths(cx: &App) -> Vec<PathBuf> {
+    desks(cx).iter().filter_map(|d| d.read(cx).store.path().map(Path::to_owned)).collect()
+}
+
+/// Goes for good. What is open is remembered by whoever comes after.
+pub fn leave(cx: &mut App) {
+    cx.global_mut::<Shelf>().leaving = true;
+    cx.quit();
+}
+
+/// Where a document's window was the last time, if that is still on a screen.
+fn placed(left: &Left, cx: &App) -> Option<Bounds<Pixels>> {
+    let [x, y, w, h] = left.window;
+    let b = Bounds { origin: point(px(x), px(y)), size: size(px(w.max(640.)), px(h.max(420.))) };
+    // Its bar has to be in reach.
+    let bar = Bounds { origin: b.origin + point(px(60.), px(0.)), size: size(b.size.width - px(120.), px(40.)) };
+    cx.displays().iter().any(|d| d.bounds().intersects(&bar)).then_some(b)
 }
 
 /// The menus at the top of a Mac's screen. Other computers show none; everything in them is in the window too.

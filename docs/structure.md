@@ -1,6 +1,6 @@
 # How iceoff is put together
 
-Eight crates, each knowing nothing of the ones below it in this list:
+Nine crates, each knowing nothing of the ones below it in this list:
 
 | Crate | What it knows |
 | --- | --- |
@@ -11,6 +11,7 @@ Eight crates, each knowing nothing of the ones below it in this list:
 | `crates/pdf` | Pages made into a PDF that is also a document: chapters, links, and words that can be read out. |
 | `crates/press` | How to hand a PDF to a printer: by CUPS on Mac and Linux, by drawing its pages on Windows. The one crate that may be unsafe, in one file, because Windows' printers can only be spoken to that way. |
 | `crates/word` | Word files. What nobody touched goes back letter by letter; what iceoff cannot change is shown and stays in its place; tracked changes are wet ink. `cargo run -p iceoff-word --example round FILE…` opens files, changes every paragraph in five ways, and says what does not come back. |
+| `crates/settle` | How iceoff comes onto a computer, is kept new there, and leaves it again. What people download is iceoff itself, and there is one place for it. |
 | `crates/app` | The window. It measures letters, paints the sheet, and hears the keyboard and the mouse. |
 
 Beside them, `crates/ximtext` reads what Chinese, Japanese and Korean input methods send on Linux, in place of a crate of GPUI's that does not know Big5.
@@ -24,6 +25,10 @@ In `crates/app`:
 - `ask.rs` is the AI at work in the document: what was asked where, and its answer taking the passage's place while it comes. `note.rs` draws the notes beside the paper.
 - `desk.rs` is the top of the window, the buttons above a selection, and the menus. `look.rs` holds every colour, size and gap. `words.rs` holds everything iceoff says, in each language.
 - `shelf.rs` knows all documents and gives each a window. `store.rs` keeps one on disk, in the person's own documents folder, under its title. `clip.rs` is the clipboard.
+
+- `arrive.rs` is the small window that installs and removes, `renew.rs` hears of a new iceoff and lets it take over.
+
+A new iceoff takes over in this order: everything is written, the new one is put beside the old one and into its place, it opens the same documents, and only when its windows are there does the old one go. If they do not come, the old one is put back and says why. Every step is in `install.log`, in iceoff's own folder. The workflow “Try installing” does all of it on a real Windows, a real Mac and Linux, with the mouse (`pack/try`).
 
 What the AI writes is wet ink (`crates/doc/src/wet.rs`): each piece it changed knows what stood there before, so a person can turn any of them back, or let all of it dry. What it took out stands there struck through until the person is content, so nothing disappears unseen. A file keeps both, so closing the window decides nothing.
 

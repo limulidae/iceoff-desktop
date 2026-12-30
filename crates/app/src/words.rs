@@ -159,6 +159,43 @@ words! {
     not_ours: "iceoff can’t open that file. Nothing in it was changed.", "這個檔案 iceoff 打不開，裡面什麼都沒有動到。";
     old_word: "That is a Word file of the old kind. Save it in Word as .docx, and it opens here.", "這是舊式的 Word 檔。在 Word 另存成 .docx，這裡就打得開。";
     not_a_picture: "That file isn’t a picture iceoff can show.", "這個檔案不是 iceoff 看得懂的圖片。";
+    close_unsaved: "Your latest changes aren’t saved. Close it again to leave without them.", "剛才的修改沒有存到。再關一次，就不管它了。";
+    there_is_new: "New version", "有新版";
+    new_iceoff: "There’s a new iceoff", "有新版的 iceoff";
+    renew_it: "Update", "更新";
+    renew_says: "iceoff closes and opens again by itself. Everything you wrote is saved first.", "iceoff 會自己關掉再打開，你寫的都會先存好。";
+    fetching: "Downloading the new iceoff", "正在下載新版";
+    go_on_writing: "You can go on writing.", "你可以繼續寫。";
+    swapping: "Changing to the new iceoff…", "正在換成新版…";
+    is_new: "This is the new iceoff.", "已經換成新版了。";
+    not_renewed: "Not updated", "沒有更新成";
+    not_renewed_title: "The update didn’t work", "這次沒有更新成";
+    still_the_old: "Nothing was lost. You still have the iceoff you had.", "什麼都沒有少，還是原來的 iceoff。";
+    not_fetched: "The new version couldn’t be downloaded.", "新版沒有下載下來。";
+    new_one_fails: "The new version doesn’t start on this computer.", "新版在這台電腦上打不開。";
+    see_log: "See what happened", "看記錄";
+    install_title: "Put iceoff on this computer", "把 iceoff 裝到這台電腦";
+    install_it: "Install", "安裝";
+    without: "Use it without installing", "先不裝，直接用";
+    update_title: "Update iceoff", "更新 iceoff";
+    update_says: "An older iceoff is on this computer.\nYour documents stay as they are.", "這台電腦上有比較舊的 iceoff。\n你的文件都不會動到。";
+    update_it: "Update", "更新";
+    there_title: "iceoff is on this computer already", "這台電腦上已經有 iceoff 了";
+    there_says: "This download isn’t needed any more.", "這個下載的檔案用不到了，可以刪掉。";
+    open_iceoff: "Open iceoff", "打開 iceoff";
+    installed_title: "iceoff is ready", "裝好了";
+    not_installed_title: "iceoff wasn’t installed", "沒有裝成";
+    nothing_lost: "Your documents are as they were.", "你的文件都沒有動到。";
+    remove_title: "Remove iceoff?", "要移除 iceoff 嗎？";
+    remove_says: "Your documents stay where they are.", "你的文件都會留在原本的地方。";
+    remove_it: "Remove", "移除";
+    remove_not: "Keep it", "先不要";
+    removed_title: "iceoff is removed", "iceoff 移除了";
+    removed_says: "Your documents are where they were.", "你的文件都還在原本的地方。";
+    not_removed_title: "iceoff wasn’t removed", "沒有移除成";
+    step_closed: "Saved and closed the iceoff that was open", "開著的 iceoff 存好、關掉了";
+    step_placed: "iceoff is in its place", "iceoff 放好了";
+    step_files: "Opens iceoff and Word files", "iceoff 文件和 Word 檔都能用它打開";
     not_saved: "Your latest changes aren’t saved: this computer won’t let iceoff write its file.", "剛才的修改沒有存到：這台電腦不讓 iceoff 寫入檔案。";
 }
 
@@ -377,4 +414,77 @@ pub fn length(text: &str) -> usize {
         }
     }
     n
+}
+
+/// Where iceoff will be found, in the words this computer uses for it.
+pub fn install_says() -> &'static str {
+    match (std::env::consts::OS, is_chinese()) {
+        ("windows", true) => "不用系統管理員密碼。\n裝好以後，在「開始」裡就找得到。",
+        ("windows", false) => "No administrator password is needed.\nYou’ll find it in the Start menu.",
+        ("macos", true) => "會放進「應用程式」，之後從那裡打開。",
+        ("macos", false) => "It goes into Applications, and opens from there.",
+        (_, true) => "不用密碼。\n裝好以後，在應用程式清單裡就找得到。",
+        (_, false) => "No password is needed.\nYou’ll find it among your applications.",
+    }
+}
+
+pub fn installed_says() -> &'static str {
+    match (std::env::consts::OS, is_chinese()) {
+        ("windows", true) => "以後在「開始」裡找 iceoff。\n下載的檔案可以刪掉。",
+        ("windows", false) => "From now on it’s in the Start menu.\nYou can delete what you downloaded.",
+        ("macos", true) => "以後在「應用程式」裡找 iceoff。\n下載的檔案可以刪掉。",
+        ("macos", false) => "From now on it’s in Applications.\nYou can delete what you downloaded.",
+        (_, true) => "以後在應用程式清單裡找 iceoff。\n下載的檔案可以刪掉。",
+        (_, false) => "From now on it’s among your applications.\nYou can delete what you downloaded.",
+    }
+}
+
+pub fn step_listed() -> &'static str {
+    match (std::env::consts::OS, is_chinese()) {
+        ("windows", true) => "「開始」裡找得到了",
+        ("windows", false) => "It’s in the Start menu",
+        ("macos", true) => "「應用程式」裡找得到了",
+        ("macos", false) => "It’s in Applications",
+        (_, true) => "應用程式清單裡找得到了",
+        (_, false) => "It’s among your applications",
+    }
+}
+
+/// How much of the new iceoff is here.
+pub fn coming(part: f32) -> String {
+    let n = (part * 100.).floor();
+    if is_chinese() { format!("更新 {n}%") } else { format!("Updating {n}%") }
+}
+
+/// Word would not let go of a file, so what was changed in it is in another one.
+pub fn kept_aside(name: &str) -> String {
+    if is_chinese() {
+        format!("原本的檔案寫不進去，你改的另外存成「{name}」了")
+    } else {
+        format!("The file couldn’t be written, so your changes are in “{name}” now")
+    }
+}
+
+pub fn cannot_leave(name: &str) -> String {
+    if is_chinese() {
+        format!("「{name}」還沒有存到。如果 Word 正開著它，先在那邊關掉，再試一次。")
+    } else {
+        format!("“{name}” isn’t saved yet. If Word has it open, close it there and try again.")
+    }
+}
+
+pub fn first_decide(name: &str) -> String {
+    if is_chinese() {
+        format!("「{name}」裡還有 AI 改過、你還沒決定的地方。先決定要不要，再試一次。")
+    } else {
+        format!("“{name}” has changes by the AI that you haven’t decided on. Decide on them and try again.")
+    }
+}
+
+pub fn still_writing(name: &str) -> String {
+    if is_chinese() {
+        format!("AI 還在寫「{name}」。等它寫完，再試一次。")
+    } else {
+        format!("The AI is still writing in “{name}”. Try again once it’s done.")
+    }
 }

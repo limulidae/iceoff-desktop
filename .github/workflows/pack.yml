@@ -1,0 +1,72 @@
+# Packs iceoff for Windows, the Mac and Linux, twice, and tries on each of them what a person does with it: installing, bringing a new one
+# while the old one runs, one that fails, and removing it. Only when somebody asks for it. Nothing is given out.
+name: Try installing
+
+on:
+  workflow_dispatch:
+    inputs:
+      where:
+        description: Where to try it
+        default: '["ubuntu-22.04", "macos-15", "windows-2025"]'
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  pack:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.where) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Windows on a new computer lacks the library that programs share; iceoff brings its own.
+      RUSTFLAGS: ${{ startsWith(matrix.os, 'windows') && '-C target-feature=+crt-static' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang cmake pkg-config libfontconfig-dev libssl-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: pack-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: pack-${{ matrix.os }}-
+      - name: Build it twice
+        run: |
+          now=$(($(date +%s) / 60))
+          echo '{"zh-TW": ["表格的合計對不上時會提醒", "Word 檔裡的「一、二、三」會自己排好"], "en": ["Totals in tables are watched"]}' > notes.json
+          for n in 1 2; do
+            build=$((now + n)) out=out/$n
+            ICEOFF_BUILD=$build cargo build --release --locked -p iceoff
+            mkdir -p $out
+            case $RUNNER_OS in
+              Linux) pack/linux.sh target/release/iceoff $build $out ;;
+              macOS) pack/mac.sh $build $out target/release/iceoff ;;
+              Windows) cp target/release/iceoff.exe $out/iceoff-windows-x64.exe ;;
+            esac
+            python pack/latest.py $build $out notes.json || python3 pack/latest.py $build $out notes.json
+          done
+      - if: runner.os == 'Linux'
+        name: Try it
+        run: |
+          sudo apt-get install -y xvfb xfwm4 dbus-x11 xdotool imagemagick mesa-vulkan-drivers libegl1 desktop-file-utils xdg-utils shared-mime-info libgtk-3-bin policykit-1
+          echo 'polkit.addRule(function() { return "yes"; });' | sudo tee /etc/polkit-1/rules.d/00-try.rules
+          printf '[Try]\nIdentity=unix-user:*\nAction=*\nResultAny=yes\nResultInactive=yes\nResultActive=yes\n' | sudo tee /etc/polkit-1/localauthority/50-local.d/try.pkla || true
+          pack/try/linux.sh out/1 out/2
+      - if: runner.os == 'macOS'
+        name: Try it
+        run: pack/try/mac.sh out/1 out/2
+      - if: runner.os == 'Windows'
+        name: Try it
+        shell: pwsh
+        run: pack\try\windows.ps1 out\1 out\2
