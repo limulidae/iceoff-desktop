@@ -95,6 +95,10 @@ pub fn selected(letters: usize) -> String {
     if is_chinese() { format!("選了 {}", count(letters)) } else { format!("{} selected", count(letters)) }
 }
 
+pub fn cells(cells: usize) -> String {
+    if is_chinese() { format!("選了 {cells} 格") } else { format!("{cells} cells selected") }
+}
+
 pub fn of(now: usize, all: usize) -> String {
     if is_chinese() { format!("第 {now} 個，共 {all} 個") } else { format!("{now} of {all}") }
 }

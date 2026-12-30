@@ -88,6 +88,7 @@ impl Light {
 
 /// Inter comes with iceoff, and so does the Chinese that is set beside it, but for Macs, where the system's own is as good.
 pub const FAMILY: &str = "Inter";
+const HAN: &str = "Iceoff Han";
 
 pub fn face(weight: FontWeight, italic: bool, figures: bool) -> Font {
     // No arrows made of signs a person typed on purpose. Figures in tables are all of one width.
@@ -101,6 +102,22 @@ pub fn face(weight: FontWeight, italic: bool, figures: bool) -> Font {
         features: FontFeatures(Arc::new(features)),
         style: if italic { FontStyle::Italic } else { FontStyle::Normal },
         weight,
+    }
+}
+
+/// Whether a character belongs to Chinese, Japanese or Korean, marks included.
+pub fn is_wide(c: char) -> bool {
+    matches!(c, '\u{2e80}'..='\u{d7ff}' | '\u{f900}'..='\u{faff}' | '\u{fe30}'..='\u{fe6f}' | '\u{ff00}'..='\u{ffef}' | '\u{20000}'..='\u{3ffff}')
+}
+
+/// What those are written in. Asked for by its own name where it is iceoff's: on Windows, only the computer's typefaces can stand behind another.
+pub fn wide_face(weight: FontWeight, italic: bool, figures: bool) -> Font {
+    let font = face(weight, italic, figures);
+    match chinese().split_first() {
+        Some((first, rest)) if first == HAN => {
+            Font { fallbacks: Some(FontFallbacks::from_fonts(rest.to_vec())), family: HAN.into(), style: FontStyle::Normal, ..font }
+        }
+        _ => font,
     }
 }
 
@@ -124,11 +141,11 @@ fn chinese() -> Vec<String> {
                 ("macos", "SC") => &["PingFang SC"],
                 ("macos", "JP") => &["Hiragino Sans"],
                 ("macos", _) => &["Apple SD Gothic Neo"],
-                ("windows", "TC") => &["Iceoff Han", "Microsoft JhengHei UI"],
+                ("windows", "TC") => &[HAN, "Microsoft JhengHei UI"],
                 ("windows", "SC") => &["Microsoft YaHei UI"],
                 ("windows", "JP") => &["Yu Gothic UI"],
                 ("windows", _) => &["Malgun Gothic"],
-                (_, "TC") => &["Iceoff Han"],
+                (_, "TC") => &[HAN],
                 (_, "SC") => &["Noto Sans CJK SC", "Noto Sans SC", "WenQuanYi Zen Hei"],
                 (_, "JP") => &["Noto Sans CJK JP", "Noto Sans JP"],
                 _ => &["Noto Sans CJK KR", "Noto Sans KR"],

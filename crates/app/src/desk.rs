@@ -6,7 +6,7 @@ use gpui::{
     AnyElement, BoxShadow, Context, CursorStyle, Decorations, Entity, Focusable, FontWeight, IntoElement, MouseButton, ParentElement, Pixels, Point,
     Render, ResizeEdge, SharedString, Styled, Subscription, Task, Window, WindowControlArea, anchored, deferred, div, point, prelude::*, px, svg,
 };
-use iceoff_doc::{Block, Marker, Role, Trait};
+use iceoff_doc::{Block, Extent, Marker, Role, Trait};
 
 use crate::bar::{button, hint, pressable};
 use crate::field::{Field, Said};
@@ -420,7 +420,10 @@ impl Desk {
     fn told(&self, cx: &Context<Self>) -> SharedString {
         let w = self.writer.read(cx);
         if !w.editor.selection().is_caret() {
-            return words::selected(w.selected()).into();
+            return match w.editor.extent() {
+                Extent::Cells { rows, columns, .. } => words::cells(rows.len() * columns.len()).into(),
+                _ => words::selected(w.selected()).into(),
+            };
         }
         let (page, pages) = w.page();
         let count = words::count(w.sheet.length());

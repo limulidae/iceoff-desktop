@@ -6,7 +6,7 @@ use gpui::{Bounds, FontId, FontWeight, GlyphId, Hsla, Pixels, Point, TextRun, Wi
 use iceoff_doc::Rich;
 use iceoff_typeset::{Kind, Letter, Lines, Rules};
 
-use crate::look::{Light, Setting, face};
+use crate::look::{Light, Setting, face, is_wide, wide_face};
 
 /// A rectangle in the sheet's own measure.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -96,20 +96,23 @@ pub struct Way {
 impl Words {
     pub fn new(rich: &Rich, setting: Setting, way: &Way, window: &Window) -> Self {
         let text = window.text_system();
-        let of = |bold: bool, italic: bool| face(if bold { setting.bold } else { setting.weight }, italic, way.figures);
         let em = px(setting.size);
-        let plain = text.resolve_font(&of(false, false));
+        let plain = text.resolve_font(&face(setting.weight, false, way.figures));
         let (up, down) = (f32::from(text.ascent(plain, em)), f32::from(text.descent(plain, em)).abs());
         let base = (setting.line - up - down) / 2. + up;
         let (mut letters, mut glyphs) = (vec![], vec![]);
         if !rich.is_empty() {
             // Letters of the same look are shaped together; what only colours them is painted later.
             let mut runs: Vec<TextRun> = vec![];
-            for r in rich.runs() {
-                let font = of(r.look.bold, r.look.italic);
-                match runs.last_mut() {
-                    Some(last) if last.font == font => last.len += r.len,
-                    _ => runs.push(TextRun { background_color: None, color: gpui::black(), font, len: r.len, strikethrough: None, underline: None }),
+            for (range, look) in rich.runs_in(0..rich.len()) {
+                for piece in by_width(&rich.text()[range]) {
+                    let weight = if look.bold { setting.bold } else { setting.weight };
+                    let font = (if piece.starts_with(is_wide) { wide_face } else { face })(weight, look.italic, way.figures);
+                    let len = piece.len();
+                    match runs.last_mut() {
+                        Some(last) if last.font == font => last.len += len,
+                        _ => runs.push(TextRun { background_color: None, color: gpui::black(), font, len, strikethrough: None, underline: None }),
+                    }
                 }
             }
             let line = text.layout_line(rich.text(), em, &runs, None);
@@ -287,6 +290,16 @@ impl Words {
             window.paint_quad(fill(at.area(Area { h: 1.5, y, ..a }), light.accent));
         }
     }
+}
+
+/// Words cut where Chinese and other letters meet.
+fn by_width(mut text: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        let wide = is_wide(text.chars().next()?);
+        let (piece, rest) = text.split_at(text.find(|c| is_wide(c) != wide).unwrap_or(text.len()));
+        text = rest;
+        Some(piece)
+    })
 }
 
 /// One line of small words that is not part of the document: a number, a name in the margin.
