@@ -29,6 +29,13 @@ use iceoff_office::package::{Package, Relations};
 use looks::Looks;
 use tags::{Is, Tags, letters};
 
+/// A chart out of another kind of file, with the colours of that file's theme.
+pub fn chart(xml: &str, theme: Option<&str>) -> Option<iceoff_calc::Graph> {
+    let mut colours = looks::Colours::read(theme, None);
+    colours.kept = true;
+    charts::chart(xml, &colours)
+}
+
 /// Kinds of workbooks, as the file tells them.
 const KINDS: [&str; 2] = ["spreadsheetml.sheet.main", "ms-excel"];
 

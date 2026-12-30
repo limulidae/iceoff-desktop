@@ -2603,6 +2603,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "iceoff-power"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "iceoff-calc",
+ "iceoff-chart",
+ "iceoff-excel",
+ "iceoff-office",
+ "iceoff-slides",
+ "roxmltree",
+]
+
+[[package]]
 name = "iceoff-press"
 version = "0.0.0"
 dependencies = [
@@ -2624,6 +2637,15 @@ dependencies = [
  "ureq",
  "windows 0.61.3",
  "windows-registry 0.5.3",
+]
+
+[[package]]
+name = "iceoff-slides"
+version = "0.0.0"
+dependencies = [
+ "iceoff-calc",
+ "iceoff-chart",
+ "unicode-segmentation",
 ]
 
 [[package]]

@@ -164,14 +164,14 @@ fn colour(n: Node, colours: &Colours) -> Option<Colour> {
             };
             let ink = colours.theme(i)?;
             // The colours every file has that nobody has thought about are ours, which can be told apart by more people.
-            if i > 3 && more.is_none() && off.is_none() && OFFICE_ACCENTS.contains(&(i - 4, ink)) {
+            if i > 3 && more.is_none() && off.is_none() && (colours.kept || OFFICE_ACCENTS.contains(&(i - 4, ink))) {
                 return Some(Colour::Nth(i - 4));
             }
             ink
         }
         _ => return None,
     };
-    if let Some(i) = iceoff_chart::DAY.iter().position(|d| *d == base) {
+    if let Some(i) = iceoff_chart::DAY.iter().position(|d| *d == base).filter(|_| !colours.kept) {
         return Some(Colour::Nth(if more.is_some() { i + 8 } else { i }));
     }
     Some(Colour::Own(lighter(base, more.unwrap_or(1.), off.unwrap_or(0.))))
@@ -187,7 +187,7 @@ fn lighter(c: Ink, more: f64, off: f64) -> Ink {
     if to < was { tinted(c, if was > 0. { to / was - 1. } else { 0. }) } else { tinted(c, if was < 1. { (to - was) / (1. - was) } else { 0. }) }
 }
 
-fn chart(xml: &str, colours: &Colours) -> Option<Graph> {
+pub fn chart(xml: &str, colours: &Colours) -> Option<Graph> {
     let d = Document::parse(xml).ok()?;
     let root = child(d.root_element(), "chart")?;
     let plot = child(root, "plotArea")?;

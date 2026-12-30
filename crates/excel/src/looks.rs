@@ -15,6 +15,8 @@ pub const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/mai
 pub struct Colours {
     theme: Vec<Ink>,
     numbered: Vec<Ink>,
+    /// Charts keep the colours they have, also those that nobody has thought about.
+    pub kept: bool,
 }
 
 const OFFICE: [u32; 12] =
@@ -103,7 +105,11 @@ impl Colours {
         }
         let own = styles.and_then(|s| child(s, "colors")).and_then(|c| child(c, "indexedColors"));
         let own: Vec<Ink> = own.map(|o| o.children().filter_map(|n| said(n, "rgb").and_then(hex)).collect()).unwrap_or_default();
-        Self { numbered: if own.is_empty() { NUMBERED[..8].iter().chain(&NUMBERED).copied().map(ink).collect() } else { own }, theme: made }
+        Self {
+            numbered: if own.is_empty() { NUMBERED[..8].iter().chain(&NUMBERED).copied().map(ink).collect() } else { own },
+            kept: false,
+            theme: made,
+        }
     }
 
     pub fn hex(text: &str) -> Option<Ink> {
