@@ -31,13 +31,15 @@ pub fn all(writer: &Entity<Writer>, cx: &App) -> Vec<Placed> {
     // Where the last note ended, so that none lies on another.
     let mut free = f32::MIN;
     let roomy = is_roomy(w);
+    // Room for what leads to ink out of sight, above and below.
+    let kept = std::cell::Cell::new((0., 0.));
     let mut place = |top: f32, bottom: f32, high: f32| {
         let at = w.at();
         let y = if roomy { f32::from(at.point(0., top).y) - 6. } else { f32::from(at.point(0., bottom).y) + 10. };
         let view = w.frame.view;
         // A note stays in sight as long as what it is about is.
-        let least = f32::from(view.top()) + BAR + 12.;
-        let most = f32::from(view.bottom()) - high - 16.;
+        let least = f32::from(view.top()) + BAR + 12. + kept.get().0;
+        let most = f32::from(view.bottom()) - high - 16. - kept.get().1;
         let y = if roomy && f32::from(at.point(0., bottom).y) > least { y.max(least) } else { y };
         let y = y.min(most.max(least)).max(free);
         free = y + high + 10.;
@@ -116,6 +118,7 @@ pub fn all(writer: &Entity<Writer>, cx: &App) -> Vec<Placed> {
     above.sort_by(f32::total_cmp);
     below.sort_by(f32::total_cmp);
     notes.sort_by(|a, b| a.0.total_cmp(&b.0));
+    kept.set((if above.is_empty() { 0. } else { 44. }, if below.is_empty() { 0. } else { 50. }));
     for (top, bottom, high, one) in notes {
         made.push((one, place(top, bottom, high)));
     }
