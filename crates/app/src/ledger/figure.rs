@@ -287,6 +287,41 @@ impl Cells {
         kept.pictures.entry(Arc::as_ptr(file) as usize).or_insert_with(|| crate::sheet::drawn(file)).clone()
     }
 
+    /// A chart or a picture in its place, as large as it is on the sheet before it is made larger or smaller.
+    #[expect(clippy::too_many_arguments, reason = "each of them is another thing")]
+    pub fn paint_figure(
+        &self,
+        d: &Drawing,
+        b: Bounds<Pixels>,
+        (w, h): (f32, f32),
+        zoom: f32,
+        light: &Light,
+        clip: Bounds<Pixels>,
+        canvas: &mut dyn Canvas,
+    ) {
+        match &d.what {
+            Sketch::Chart(g) => {
+                let laid = self.laid(d, g, (w, h), canvas.window());
+                let edge = if light.night { light.line } else { light.line.opacity(0.9) };
+                canvas.shows(Some(laid.seen.chart.title.as_deref().unwrap_or_default()));
+                canvas.within(clip, &mut |canvas| {
+                    canvas.quad(fill(b, light.sheet).corner_radii(px(6. * zoom)).border_widths(px(1.)).border_color(edge));
+                });
+                let out = b.intersect(&clip);
+                canvas.within(out, &mut |canvas| paint(&laid, Place { origin: b.origin, zoom }, light, canvas));
+                canvas.shows(None);
+            }
+            Sketch::Picture(file) => {
+                if let Some(drawn) = self.picture(file) {
+                    canvas.shows(Some(""));
+                    canvas.within(clip, &mut |canvas| canvas.picture(b, px(0.), &Picture { drawn: &drawn, file }));
+                    canvas.shows(None);
+                }
+            }
+            Sketch::Other(_) => {}
+        }
+    }
+
     /// What lies over the cells of a part of the view that scrolls on its own.
     pub fn paint_figures(&self, area: Area, clip: Bounds<Pixels>, window: &mut Window) {
         let (rows, columns) = self.s().frozen;
@@ -302,22 +337,7 @@ impl Cells {
             if !b.intersects(&clip) || w < 2. || h < 2. {
                 continue;
             }
-            match &d.what {
-                Sketch::Chart(g) => {
-                    let edge = if self.light.night { self.light.line } else { self.light.line.opacity(0.9) };
-                    window.paint_quad(fill(b, self.light.sheet).corner_radii(px(6.)).border_widths(px(1.)).border_color(edge));
-                    let laid = self.laid(d, g, (w as f32, h as f32), window);
-                    window.with_content_mask(Some(gpui::ContentMask { bounds: b }), |window| {
-                        paint(&laid, Place { origin: at, zoom: self.zoom }, &self.light, window);
-                    });
-                }
-                Sketch::Picture(file) => {
-                    if let Some(drawn) = self.picture(file) {
-                        Canvas::picture(window, b, px(0.), &Picture { drawn: &drawn, file });
-                    }
-                }
-                Sketch::Other(_) => {}
-            }
+            self.paint_figure(d, b, (w as f32, h as f32), self.zoom, &self.light, clip, window);
         }
     }
 

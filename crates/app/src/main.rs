@@ -16,6 +16,7 @@ mod look;
 mod note;
 mod outline;
 mod paper;
+mod press;
 mod rail;
 mod renew;
 mod set;
@@ -61,7 +62,7 @@ macro_rules! icons {
     };
 }
 
-icons!("plus" "down" "bold" "italic" "underline" "strike" "marker" "bullet" "number" "task" "undo" "redo" "moon" "sun" "table" "picture" "quote" "row-add" "column-add" "row-remove" "column-remove" "head" "trash" "close" "minimize" "maximize" "check" "find" "up" "out" "link" "page" "folder" "drop" "print" "ink" "fill" "edges" "left" "middle" "right" "top" "centre" "bottom" "wrap" "merge" "sum" "grow" "shrink" "sheet" "more" "digit-more" "digit-less" "sieve" "chart" "chart-bars" "chart-lying" "chart-stack" "chart-whole" "chart-line" "chart-area" "chart-pie" "chart-ring" "digits" "title");
+icons!("plus" "down" "before" "after" "bold" "italic" "underline" "strike" "marker" "bullet" "number" "task" "undo" "redo" "moon" "sun" "table" "picture" "quote" "row-add" "column-add" "row-remove" "column-remove" "head" "trash" "close" "minimize" "maximize" "check" "find" "up" "out" "link" "page" "folder" "drop" "print" "ink" "fill" "edges" "left" "middle" "right" "top" "centre" "bottom" "wrap" "merge" "sum" "grow" "shrink" "sheet" "more" "digit-more" "digit-less" "sieve" "chart" "chart-bars" "chart-lying" "chart-stack" "chart-whole" "chart-line" "chart-area" "chart-pie" "chart-ring" "digits" "title");
 
 /// What this start is about.
 #[derive(Default)]

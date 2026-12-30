@@ -93,6 +93,8 @@ pub enum Mark {
         round: f32,
         picture: usize,
     },
+    /// What comes next is seen only within some bounds, until that is over.
+    Within(Option<Area>),
 }
 
 /// What a mark belongs to. What belongs to nothing is there only to be looked at.
@@ -112,6 +114,8 @@ pub struct Page {
     pub marks: Vec<(Option<Part>, Mark)>,
     /// Those that say which page it is.
     pub number: Vec<Mark>,
+    /// It lies on its long side.
+    pub lies: bool,
 }
 
 /// A typeface's file, and which one in it.
@@ -121,6 +125,7 @@ pub struct Face {
     pub index: u32,
 }
 
+#[derive(Clone)]
 pub enum Picture {
     Jpeg(Arc<Vec<u8>>),
     Png(Arc<Vec<u8>>),
@@ -133,6 +138,7 @@ pub enum Picture {
 }
 
 /// A chapter's name, how deep it is, and where it begins.
+#[derive(Clone)]
 pub struct Chapter {
     pub depth: u8,
     pub name: String,
@@ -140,7 +146,7 @@ pub struct Chapter {
     pub y: f32,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Pages {
     pub title: String,
     pub language: String,
@@ -232,6 +238,14 @@ fn draw(mark: &Mark, faces: &[Font], pictures: &[Option<Image>], s: &mut Surface
                 s.draw_path(&path);
             }
         }
+        Mark::Within(Some(area)) => {
+            // Something has to be taken away again afterwards.
+            let clip = outline(*area, 0.).or_else(|| outline(Area { h: 0.01, w: 0.01, ..*area }, 0.));
+            if let Some(clip) = clip {
+                s.push_clip_path(&clip, &krilla::paint::FillRule::NonZero);
+            }
+        }
+        Mark::Within(None) => s.pop(),
         Mark::Shape { steps, wide, ink } => {
             let mut p = PathBuilder::new();
             for s in steps {
@@ -332,13 +346,20 @@ pub fn write(all: &Pages, seconds: u64) -> anyhow::Result<Vec<u8>> {
         .collect();
     let mut leaves = tree::Leaves::new();
     for page in &all.pages {
-        let settings = PageSettings::from_wh(all.size.0, all.size.1).ok_or_else(|| anyhow::anyhow!("a page has no size"))?;
+        let (wide, high) = if page.lies { (all.size.1, all.size.0) } else { all.size };
+        let settings = PageSettings::from_wh(wide, high).ok_or_else(|| anyhow::anyhow!("a page has no size"))?;
         let mut paper = file.start_page_with(settings);
         // What each link covers here.
         let mut links: BTreeMap<(usize, usize, usize), Vec<Quadrilateral>> = BTreeMap::new();
         let mut surface = paper.surface();
         surface.push_transform(&Transform::from_scale(all.step, all.step));
-        for same in page.marks.chunk_by(|a, b| a.0 == b.0) {
+        let is_edge = |m: &(Option<Part>, Mark)| matches!(m.1, Mark::Within(_));
+        for same in page.marks.chunk_by(|a, b| a.0 == b.0 && !is_edge(a) && !is_edge(b)) {
+            // Those stand around what has a meaning, and have none.
+            if is_edge(&same[0]) {
+                draw(&same[0].1, &faces, &pictures, &mut surface);
+                continue;
+            }
             let part = same[0].0;
             let tag = match part {
                 Some(_) if same.iter().any(|m| matches!(m.1, Mark::Picture { .. })) => ContentTag::Other,
@@ -417,6 +438,7 @@ mod tests {
                 (part(4, 1, false, None), words("Cell", 300.)),
             ],
             number: vec![words("1", 1100.)],
+            ..Page::default()
         };
         let all = Pages {
             blocks: vec![

@@ -6,8 +6,9 @@ use anyhow::{bail, ensure};
 use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
 use windows::Storage::Streams::{DataReader, DataWriter, InMemoryRandomAccessStream};
 use windows::Win32::Graphics::Gdi::{
-    BITMAPINFO, CreateDCW, DEVMODEW, DIB_RGB_COLORS, DM_COPIES, DM_DUPLEX, DMDUP_SIMPLEX, DMDUP_VERTICAL, DeleteDC, GetDeviceCaps, HALFTONE, HDC,
-    LOGPIXELSX, LOGPIXELSY, PHYSICALHEIGHT, PHYSICALOFFSETX, PHYSICALOFFSETY, PHYSICALWIDTH, SRCCOPY, SetStretchBltMode, StretchDIBits,
+    BITMAPINFO, CreateDCW, DEVMODEW, DIB_RGB_COLORS, DM_COPIES, DM_DUPLEX, DM_ORIENTATION, DMDUP_SIMPLEX, DMDUP_VERTICAL, DMORIENT_LANDSCAPE,
+    DMORIENT_PORTRAIT, DeleteDC, GetDeviceCaps, HALFTONE, HDC, LOGPIXELSX, LOGPIXELSY, PHYSICALHEIGHT, PHYSICALOFFSETX, PHYSICALOFFSETY,
+    PHYSICALWIDTH, ResetDCW, SRCCOPY, SetStretchBltMode, StretchDIBits,
 };
 use windows::Win32::Graphics::Printing::{
     ClosePrinter, DocumentPropertiesW, EnumPrintersW, GetDefaultPrinterW, OpenPrinterW, PRINTER_ENUM_CONNECTIONS, PRINTER_ENUM_LOCAL, PRINTER_HANDLE,
@@ -133,13 +134,12 @@ pub fn print(pdf: &[u8], job: &Job) -> anyhow::Result<()> {
 fn out(pdf: &[u8], job: &Job, to: Option<&HSTRING>) -> anyhow::Result<()> {
     let document = opened(pdf)?;
     let name = HSTRING::from(&job.printer);
-    let mode = set(&name, job)?;
+    let mut mode = set(&name, job)?;
     // SAFETY: the settings are those the driver has just written, and live as long as the paper.
     let paper = Paper(unsafe { CreateDCW(None, &name, None, Some(mode.as_ptr().cast())) });
     ensure!(!paper.0.is_invalid(), "the printer does not answer");
     // SAFETY: only asks for numbers.
     let is = |what| unsafe { GetDeviceCaps(Some(paper.0), what) };
-    let (across, down) = (is(LOGPIXELSX).max(1), is(LOGPIXELSY).max(1));
     let title = HSTRING::from(&job.title);
     let about = DOCINFOW {
         cbSize: size_of::<DOCINFOW>() as i32,
@@ -149,9 +149,24 @@ fn out(pdf: &[u8], job: &Job, to: Option<&HSTRING>) -> anyhow::Result<()> {
     };
     // SAFETY: both strings live until the document is ended.
     ensure!(unsafe { StartDocW(paper.0, &raw const about) } > 0, "the printer takes no document");
+    // How the paper lies is what the printer is set to, until a page says otherwise.
+    let mut lay = is(PHYSICALWIDTH) > is(PHYSICALHEIGHT);
     let all = (0..document.PageCount()?).try_for_each(|i| {
-        let picture = page(&document, i, (across as u32).min(FINEST))?;
         let pages = document.GetPage(i)?.Size()?;
+        // A page on its long side wants the paper turned. A printer that cannot is given the page as it is, and it is made to fit.
+        let lies = pages.Width > pages.Height;
+        if lies != lay {
+            let mode = mode.as_mut_ptr().cast::<DEVMODEW>();
+            // SAFETY: the settings are the driver's own, with only the side changed, and nothing is being printed between two pages.
+            unsafe {
+                (*mode).Anonymous1.Anonymous1.dmOrientation = if lies { DMORIENT_LANDSCAPE } else { DMORIENT_PORTRAIT } as i16;
+                (*mode).dmFields |= DM_ORIENTATION;
+                let _ = ResetDCW(paper.0, mode);
+            }
+            lay = lies;
+        }
+        let (across, down) = (is(LOGPIXELSX).max(1), is(LOGPIXELSY).max(1));
+        let picture = page(&document, i, (across as u32).min(FINEST))?;
         // The whole of the page is laid on the whole of the paper, smaller if the paper is, and in its middle.
         let (wide, high) = (pages.Width / 96. * across as f32, pages.Height / 96. * down as f32);
         let (paper_wide, paper_high) = (is(PHYSICALWIDTH) as f32, is(PHYSICALHEIGHT) as f32);
@@ -217,10 +232,14 @@ mod tests {
         });
         let made = made.expect("nothing came out");
         assert!(made.starts_with(b"%PDF-"));
+        // The second page lies on its long side, and so does its paper.
+        let sizes = [0, 1].map(|i| opened(&made).unwrap().GetPage(i).unwrap().Size().unwrap());
+        println!("{sizes:?}");
+        assert!(sizes[0].Width < sizes[0].Height && sizes[1].Width > sizes[1].Height);
         if let Ok(keep) = std::env::var("ICEOFF_PRINTED") {
             let keep = std::path::PathBuf::from(keep);
             std::fs::create_dir_all(keep.parent().unwrap()).unwrap();
-            std::fs::write(keep, page(&opened(&made).unwrap(), 0, 72).unwrap()).unwrap();
+            std::fs::write(keep, page(&opened(&made).unwrap(), 1, 72).unwrap()).unwrap();
         }
     }
 }

@@ -6,10 +6,12 @@ mod draw;
 mod drawer;
 mod figure;
 mod keep;
+mod leaf;
 mod mark;
 mod names;
 mod paint;
 mod plan;
+mod print;
 mod sieve;
 mod typing;
 
@@ -101,6 +103,10 @@ pub struct Board {
     marker: Option<Marker>,
     drawer: Option<drawer::Drawer>,
     title: Option<drawer::Titled>,
+    /// What is to be printed, while it is looked at, and the pages while they are made.
+    sheaf: Option<print::Sheaf>,
+    printing: Option<Task<()>>,
+    made: Option<PathBuf>,
     found: (Vec<Id>, usize),
     sorry: Option<SharedString>,
     saving: Option<Task<()>>,
@@ -202,6 +208,9 @@ impl Board {
             marker: None,
             drawer: None,
             title: None,
+            sheaf: None,
+            printing: None,
+            made: None,
             found: (vec![], 0),
             going: None,
             keep: Arc::new(Mutex::new(keep)),
@@ -346,10 +355,14 @@ impl Board {
         {
             f.update(cx, |f, _| f.light = light);
         }
+        if let Some(s) = &self.sheaf {
+            s.lit(light, cx);
+        }
         cx.notify();
     }
 
     pub fn say(&mut self, what: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.made = None;
         self.sorry = Some(what.into());
         self.leaving = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(6)).await;
@@ -1266,9 +1279,10 @@ impl Board {
                 d.open = None;
                 window.dispatch_action(Box::new(shelf::Open), cx);
             })));
-        if self.path.is_some() {
-            list = list.child(line());
-        }
+        list = list.child(line()).child(
+            one("print", "print", words::print_or_pdf(), keys("⌘P", "Ctrl+P"))
+                .on_click(cx.listener(|d, _, window, cx| d.print(&shelf::Print, window, cx))),
+        );
         if let Some(before) = self.before.clone() {
             list = list.child(one("before", "undo", words::see_before(), String::new()).on_click(cx.listener(move |d, _, _, cx| {
                 d.open = None;
@@ -1986,6 +2000,8 @@ impl Render for Board {
         let worry = self.worry(light, cx);
         let figure = self.figure_bar(light, cx);
         let title = self.title_field(light, cx);
+        let made = self.made(light, cx);
+        let sheaf = self.sheaf(light, window, cx);
         let still = renew::the(cx).read(cx).is_still();
         window.set_window_edited(self.unsaved);
         let inner = div()
@@ -2015,10 +2031,14 @@ impl Render for Board {
             .child(foot)
             .on_action(cx.listener(Self::asked))
             .on_action(cx.listener(Self::show_file))
+            .on_action(cx.listener(Self::print))
+            .on_action(cx.listener(|d, _: &shelf::MakePdf, window, cx| d.print(&shelf::Print, window, cx)))
             .on_action(cx.listener(Self::close_window))
             .children(offers)
             .children(worry)
             .children(menu)
+            .children(made)
+            .children(sheaf)
             .children(self.sorry.clone().map(|s| frame::toast(s, light).bottom(px(FOOT + 16.))))
             .children(still.then(|| frame::resting(&self.rest, light)));
         framed(inner, true, light, window)

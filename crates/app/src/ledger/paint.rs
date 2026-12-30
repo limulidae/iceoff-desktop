@@ -9,10 +9,12 @@ use gpui::{
     px, relative, rgb, size,
 };
 use iceoff_calc::{Across, Area, At, COLUMNS, Color, Down, Dressed, Edge, Format, Ink, ROWS, Signs, Stroke, Style, Value, What, letters};
+use iceoff_chart::Step;
 use iceoff_doc::Rich;
 
 use super::cells::{Cells, Hold, Told};
 use super::typing::{EM, words};
+use crate::canvas::Canvas;
 use crate::look::{Light, Setting};
 use crate::set::{At as Spot, Way, Words};
 
@@ -33,7 +35,7 @@ pub struct Drawn {
     pub words: Words,
     /// How much smaller they are than they were to be, so that a number is whole.
     small: f32,
-    ink: Option<Hsla>,
+    ink: Option<Color>,
     /// What rules had made of it.
     by: Option<Arc<Dressed>>,
     pub long: f32,
@@ -69,7 +71,7 @@ fn named(c: Color, light: &Light) -> Hsla {
 
 impl Cells {
     /// The words of a cell as they fit into it.
-    fn lay(&self, at: At, window: &Window) -> Option<Rc<Drawn>> {
+    pub fn lay(&self, at: At, window: &Window) -> Option<Rc<Drawn>> {
         let cell = self.s().cell(at)?;
         if cell.value.is_empty() {
             return None;
@@ -147,16 +149,7 @@ impl Cells {
             small = (room / long(&made)).max(0.4);
             made = set(&text, em * small, 9999.);
         }
-        let d = Rc::new(Drawn {
-            by,
-            ink: shown.color.map(|c| named(c, &self.light)),
-            long: long(&made),
-            small,
-            style: cell.style,
-            value: cell.value.clone(),
-            wide,
-            words: made,
-        });
+        let d = Rc::new(Drawn { by, ink: shown.color, long: long(&made), small, style: cell.style, value: cell.value.clone(), wide, words: made });
         let mut kept = self.drawn.borrow_mut();
         if kept.len() > 20_000 {
             kept.clear();
@@ -207,8 +200,17 @@ fn clipped(b: Bounds<Pixels>, window: &mut Window, what: impl FnOnce(&mut Window
 }
 
 /// A line one point wide, on the points of the screen.
-fn line(x: Pixels, y: Pixels, w: Pixels, h: Pixels, c: Hsla, window: &mut Window) {
-    window.paint_quad(fill(Bounds::new(point(x.round(), y.round()), size(w, h)), c));
+fn line(x: Pixels, y: Pixels, w: Pixels, h: Pixels, c: Hsla, window: &mut dyn Canvas) {
+    window.quad(fill(Bounds::new(point(x.round(), y.round()), size(w, h)), c));
+}
+
+fn lines(points: &[Point<Pixels>], closed: bool) -> Vec<Step> {
+    let mut made: Vec<Step> =
+        points.iter().enumerate().map(|(i, p)| if i == 0 { Step::Go(p.x.into(), p.y.into()) } else { Step::Line(p.x.into(), p.y.into()) }).collect();
+    if closed {
+        made.push(Step::Close);
+    }
+    made
 }
 
 fn frame(b: Bounds<Pixels>, wide: f32, c: Hsla, window: &mut Window) {
@@ -223,27 +225,19 @@ fn mood(which: u8, most: u8) -> Hsla {
 }
 
 /// A little picture that says how a number stands among the others.
-fn sign(kind: Signs, which: u8, most: u8, b: Bounds<Pixels>, light: &Light, window: &mut Window) {
+fn sign(kind: Signs, which: u8, most: u8, b: Bounds<Pixels>, light: &Light, window: &mut dyn Canvas) {
     let (o, w) = (b.origin, f32::from(b.size.width));
     let p = |x: f32, y: f32| o + point(px(x * w), px(y * w));
     let part = f32::from(which) / f32::from(most.max(1));
     let ink = mood(which, most);
-    let shape = |points: &[(f32, f32)], ink: Hsla, window: &mut Window| {
-        let mut path = gpui::PathBuilder::fill();
-        path.add_polygon(&points.iter().map(|q| p(q.0, q.1)).collect::<Vec<_>>(), true);
-        if let Ok(path) = path.build() {
-            window.paint_path(path, ink);
-        }
+    let shape = |points: &[(f32, f32)], ink: Hsla, window: &mut dyn Canvas| {
+        window.path(&lines(&points.iter().map(|q| p(q.0, q.1)).collect::<Vec<_>>(), true), None, ink);
     };
-    let stroke = |points: &[(f32, f32)], ink: Hsla, window: &mut Window| {
-        let mut path = gpui::PathBuilder::stroke(px(w * 0.15));
-        path.add_polygon(&points.iter().map(|q| p(q.0, q.1)).collect::<Vec<_>>(), false);
-        if let Ok(path) = path.build() {
-            window.paint_path(path, ink);
-        }
+    let stroke = |points: &[(f32, f32)], ink: Hsla, window: &mut dyn Canvas| {
+        window.path(&lines(&points.iter().map(|q| p(q.0, q.1)).collect::<Vec<_>>(), false), Some(px(w * 0.15)), ink);
     };
-    let dot = |ink: Hsla, window: &mut Window| {
-        window.paint_quad(fill(Bounds::new(p(0.04, 0.04), size(px(w * 0.92), px(w * 0.92))), ink).corner_radii(px(w * 0.46)))
+    let dot = |ink: Hsla, window: &mut dyn Canvas| {
+        window.quad(fill(Bounds::new(p(0.04, 0.04), size(px(w * 0.92), px(w * 0.92))), ink).corner_radii(px(w * 0.46)))
     };
     match kind {
         Signs::Arrows | Signs::GreyArrows => {
@@ -290,7 +284,7 @@ fn sign(kind: Signs, which: u8, most: u8, b: Bounds<Pixels>, light: &Light, wind
             for i in 0..n {
                 let (x, high) = (f32::from(i) / f32::from(n), 0.3 + 0.7 * f32::from(i + 1) / f32::from(n));
                 let ink = if i < which { light.accent } else { light.line };
-                window.paint_quad(fill(Bounds::from_corners(p(x + 0.02, 1. - high), p(x + 1. / f32::from(n) - 0.05, 1.)), ink));
+                window.quad(fill(Bounds::from_corners(p(x + 0.02, 1. - high), p(x + 1. / f32::from(n) - 0.05, 1.)), ink));
             }
         }
         Signs::Quarters => {
@@ -310,14 +304,35 @@ fn sign(kind: Signs, which: u8, most: u8, b: Bounds<Pixels>, light: &Light, wind
     }
 }
 
-fn paint_pane(c: &Cells, area: Area, clip: Bounds<Pixels>, window: &mut Window) {
-    let (p, s, light, z) = (c.plan(), c.s(), c.light, c.zoom);
-    let spot = |a: Area| c.spot(a);
-    window.paint_quad(fill(clip, light.sheet));
+/// Where cells are painted: how large, in which light, and where each of them is.
+pub struct Site<'a> {
+    pub light: Light,
+    pub zoom: f32,
+    pub spot: &'a dyn Fn(Area) -> Bounds<Pixels>,
+    /// On paper, only tables have lines, and nothing is being worked on.
+    pub lined: Option<&'a [Area]>,
+    /// Which words of the sheet those of a cell are.
+    pub slot: &'a dyn Fn(At) -> usize,
+}
+
+pub fn paint_pane(c: &Cells, area: Area, clip: Bounds<Pixels>, site: &Site, window: &mut dyn Canvas) {
+    let (p, s, light, z) = (c.plan(), c.s(), site.light, site.zoom);
+    let (spot, paper) = (site.spot, site.lined.is_some());
+    if !paper {
+        window.quad(fill(clip, light.sheet));
+    }
     let rows: Vec<u32> = (area.from.row..=area.to.row).filter(|r| p.high(*r) > 0.).collect();
     let columns: Vec<u32> = (area.from.column..=area.to.column).filter(|c| p.wide(*c) > 0.).collect();
     let fine = light.line.opacity(if light.night { 0.75 } else { 0.85 });
-    if !s.no_lines {
+    for t in site.lined.unwrap_or_default() {
+        let Some(t) = t.within(&area) else { continue };
+        let b = spot(t);
+        for r in rows.iter().filter(|r| **r >= t.from.row && **r <= t.to.row) {
+            let y = spot(At::new(*r, t.from.column).into()).bottom();
+            line(b.left(), y - px(1.), b.size.width, px(1.), fine, window);
+        }
+    }
+    if !s.no_lines && !paper {
         for r in &rows {
             let b = spot(At::new(*r, area.from.column).into());
             line(clip.left(), b.bottom() - px(1.), clip.size.width, px(1.), fine, window);
@@ -332,9 +347,9 @@ fn paint_pane(c: &Cells, area: Area, clip: Bounds<Pixels>, window: &mut Window) 
     // What is behind the words
     let look = |at: At| c.book.style_of(s.style_at(at));
     let one = px(1.);
-    let back = |b: Bounds<Pixels>, ink: Hsla, window: &mut Window| {
+    let back = |b: Bounds<Pixels>, ink: Hsla, window: &mut dyn Canvas| {
         let b = Bounds::from_corners(point((b.left() - one).round(), (b.top() - one).round()), point(b.right().round(), b.bottom().round()));
-        window.paint_quad(fill(b, ink));
+        window.quad(fill(b, ink));
     };
     // Whole columns first, where they have something of their own, then what the rows and cells say.
     for k in &columns {
@@ -365,7 +380,7 @@ fn paint_pane(c: &Cells, area: Area, clip: Bounds<Pixels>, window: &mut Window) 
     for m in &merged {
         let b = spot(*m);
         back(b, look(m.from).fill.map_or(light.sheet, |i| seen(i, &light)), window);
-        if !s.no_lines && look(m.from).fill.is_none() {
+        if !s.no_lines && !paper && look(m.from).fill.is_none() {
             line(b.right() - one, b.top(), one, b.size.height, fine, window);
             line(b.left(), b.bottom() - one, b.size.width, one, fine, window);
         }
@@ -383,7 +398,7 @@ fn paint_pane(c: &Cells, area: Area, clip: Bounds<Pixels>, window: &mut Window) 
                 let room = f32::from(b.size.width) - 5.;
                 let long = (room * (to - from)).max(1.);
                 let at = b.origin + point(px(2. + room * from), px(2.));
-                window.paint_quad(
+                window.quad(
                     fill(Bounds::new(at, size(px(long), b.size.height - px(5.))), seen(ink, &light).opacity(if light.night { 0.5 } else { 0.42 }))
                         .corner_radii(px(2.)),
                 );
@@ -415,7 +430,7 @@ fn paint_pane(c: &Cells, area: Area, clip: Bounds<Pixels>, window: &mut Window) 
             2 => (point(l, t - over / 2. + shift), size(r - l, w)),
             _ => (point(l, o - one - over / 2. + shift), size(r - l, w)),
         };
-        let paint = |(from, long): (Point<Pixels>, gpui::Size<Pixels>), window: &mut Window| {
+        let paint = |(from, long): (Point<Pixels>, gpui::Size<Pixels>), window: &mut dyn Canvas| {
             let step = match e.stroke {
                 Stroke::Dashed => 5.,
                 Stroke::Dotted => 2.,
@@ -464,7 +479,7 @@ fn paint_pane(c: &Cells, area: Area, clip: Bounds<Pixels>, window: &mut Window) 
         }
     }
     // The words
-    let typing = c.typing.as_ref().filter(|t| t.id.0 == c.sheet).map(|t| t.id.1);
+    let typing = c.typing.as_ref().filter(|t| t.id.0 == c.sheet && !paper).map(|t| t.id.1);
     for r in &rows {
         let Some(row) = s.rows.get(r) else { continue };
         let full: Vec<u32> = row.cells.iter().filter(|x| !x.1.value.is_empty()).map(|x| x.0).collect();
@@ -477,7 +492,7 @@ fn paint_pane(c: &Cells, area: Area, clip: Bounds<Pixels>, window: &mut Window) 
             if typing == Some(at) || m.is_some_and(|m| m.from != at) || p.wide(at.column) == 0. && m.is_none() {
                 continue;
             }
-            let Some(d) = c.lay(at, window).filter(|d| !d.by.as_ref().is_some_and(|b| b.bare)) else { continue };
+            let Some(d) = c.lay(at, window.window()).filter(|d| !d.by.as_ref().is_some_and(|b| b.bare)) else { continue };
             let b = spot(m.unwrap_or(at.into()));
             let look = c.book.style_of(row.cells.iter().find(|x| x.0 == column).map_or(0, |x| x.1.style));
             let is_text = matches!(d.value, Value::Text(_));
@@ -517,9 +532,9 @@ fn paint_pane(c: &Cells, area: Area, clip: Bounds<Pixels>, window: &mut Window) 
                 _ => pad,
             };
             // Something about it wants a look. A result that is none says so by itself.
-            if !matches!(d.value, Value::Fault(_)) && c.worry((c.sheet, at)).is_some() {
+            if !paper && !matches!(d.value, Value::Fault(_)) && c.worry((c.sheet, at)).is_some() {
                 let dot = Bounds::new(b.origin + point(px(2.), px(2.)), size(px(5.), px(5.)));
-                clipped(clip, window, |window| window.paint_quad(fill(dot, light.care).corner_radii(px(2.5))));
+                window.within(clip, &mut |window| window.quad(fill(dot, light.care).corner_radii(px(2.5))));
             }
             // A single line stands in the middle of a cell as high as one line, and otherwise where the cell says.
             let high = d.words.height();
@@ -533,7 +548,11 @@ fn paint_pane(c: &Cells, area: Area, clip: Bounds<Pixels>, window: &mut Window) 
             };
             let ink = match &d.value {
                 Value::Fault(_) => light.care,
-                _ => d.ink.or_else(|| d.by.as_ref().and_then(|b| b.look.ink).or(look.ink).map(|i| seen(i, &light))).unwrap_or(light.ink),
+                _ => d
+                    .ink
+                    .map(|c| named(c, &light))
+                    .or_else(|| d.by.as_ref().and_then(|b| b.look.ink).or(look.ink).map(|i| seen(i, &light)))
+                    .unwrap_or(light.ink),
             };
             let _ = d.small;
             let within = Bounds::from_corners(point(left, b.top()), point(right, b.bottom())).intersect(&clip);
@@ -541,7 +560,25 @@ fn paint_pane(c: &Cells, area: Area, clip: Bounds<Pixels>, window: &mut Window) 
                 continue;
             }
             let at_ = Spot { origin: b.origin, zoom: z }.to(x, y);
-            clipped(within, window, |window| {
+            // A line between two cells does not go through words that lie over both.
+            if over && !paper && !s.no_lines {
+                let end = b.left() + px((x + d.long) * z);
+                let mut k = p.column_at(p.left(at.column) + f64::from(x.min(0.)));
+                let plain = |k: u32| c.book.style_of(s.style_at(At::new(*r, k))).fill.is_none();
+                while k < area.to.column && spot(At::new(*r, k).into()).right() < end.min(right) {
+                    let c_ = spot(At::new(*r, k).into());
+                    if c_.right() > left && plain(k) && plain(k + 1) {
+                        window.within(clip, &mut |window| line(c_.right() - one, c_.top(), one, c_.size.height - one, light.sheet, window));
+                    }
+                    k += 1;
+                }
+            }
+            window.slot((site.slot)(at));
+            // Most words need no edge.
+            let long = px((x + d.long) * z);
+            let fits = b.left() + px(x * z) >= within.left() && b.left() + long <= within.right();
+            let fits = fits && b.top() + px(y * z) >= within.top() && b.top() + px((y + high) * z) <= within.bottom();
+            let mut write = |window: &mut dyn Canvas| {
                 if d.words.lines.lines.len() > 1 && !matches!(across, Across::Left) {
                     // Each line on its own side.
                     for l in 0..d.words.lines.lines.len() {
@@ -549,12 +586,13 @@ fn paint_pane(c: &Cells, area: Area, clip: Bounds<Pixels>, window: &mut Window) 
                         let dx = if across == Across::Right { d.long - own } else { (d.long - own) / 2. };
                         let lh = d.words.line_height();
                         let strip = Bounds::new(point(within.left(), at_.point(0., l as f32 * lh).y), size(within.size.width, at_.len(lh)));
-                        clipped(strip.intersect(&within), window, |window| d.words.paint(at_.to(dx, 0.), ink, &light, window));
+                        window.within(strip.intersect(&within), &mut |window| d.words.paint(at_.to(dx, 0.), ink, &light, window));
                     }
                 } else {
                     d.words.paint(at_, ink, &light, window);
                 }
-            });
+            };
+            if fits { write(window) } else { window.within(within, &mut write) }
         }
     }
 }
@@ -1025,10 +1063,11 @@ impl Element for Grid {
         let focused = focus.is_focused(window);
         clipped(bounds, window, |window| {
             let c = self.cells.read(cx);
+            let site = Site { light: c.light, lined: None, slot: &|_| 0, spot: &|a| c.spot(a), zoom: c.zoom };
             for (area, clip) in panes(c) {
                 if clip.size.width > px(0.) && clip.size.height > px(0.) {
                     clipped(clip, window, |window| {
-                        paint_pane(c, area, clip, window);
+                        paint_pane(c, area, clip, &site, window);
                         c.paint_figures(area, clip, window);
                     });
                 }

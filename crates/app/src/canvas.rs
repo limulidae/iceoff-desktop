@@ -37,8 +37,14 @@ pub trait Canvas {
     /// Any shape, in places of the window: filled, or a line so wide.
     fn path(&mut self, steps: &[Step], wide: Option<Pixels>, ink: Hsla);
     fn picture(&mut self, bounds: Bounds<Pixels>, round: Pixels, picture: &Picture);
+    /// What is painted while this goes on is seen only within some bounds.
+    fn within(&mut self, bounds: Bounds<Pixels>, paint: &mut dyn FnMut(&mut dyn Canvas));
     /// What comes next belongs to these words of the block: a table has some for each cell.
     fn slot(&mut self, _: usize) {}
+    /// What comes next belongs to a picture that shows this, or no longer does.
+    fn shows(&mut self, _: Option<&str>) {}
+    /// What comes next was there before, and is not read out again.
+    fn apart(&mut self, _: bool) {}
 }
 
 impl Canvas for Window {
@@ -78,6 +84,10 @@ impl Canvas for Window {
         if let Ok(path) = path.build() {
             self.paint_path(path, ink);
         }
+    }
+
+    fn within(&mut self, bounds: Bounds<Pixels>, paint: &mut dyn FnMut(&mut dyn Canvas)) {
+        self.with_content_mask(Some(gpui::ContentMask { bounds }), |window| paint(window));
     }
 
     fn picture(&mut self, bounds: Bounds<Pixels>, round: Pixels, picture: &Picture) {

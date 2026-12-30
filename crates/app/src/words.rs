@@ -186,6 +186,8 @@ words! {
     nothing_yet: "There’s nothing in it yet.", "裡面還沒有東西。";
     print: "Print…", "列印…";
     print_it: "Print", "列印";
+    print_or_pdf: "Print or PDF…", "列印或做成 PDF…";
+    print_what: "What", "印哪些";
     copies: "Copies", "份數";
     both_sides: "Both sides of the paper", "紙的兩面都印";
     looking: "Looking for printers…", "正在找印表機…";
@@ -426,6 +428,23 @@ pub fn pages(n: usize) -> String {
         (true, n) => format!("{n} 頁"),
         (false, 1) => "1 page".into(),
         (false, n) => format!("{n} pages"),
+    }
+}
+
+pub fn all_sheets() -> String {
+    if is_chinese() { "所有工作表".into() } else { "All sheets".into() }
+}
+
+pub fn chosen_cells(which: &str) -> String {
+    if is_chinese() { format!("只有選的 {which}") } else { format!("Only {which}") }
+}
+
+pub fn making_pages(done: usize, all: usize) -> String {
+    match (is_chinese(), done) {
+        (true, 0) => "正在排版…".into(),
+        (false, 0) => "Making the pages…".into(),
+        (true, n) => format!("正在排版…第 {n} 頁，共 {all} 頁"),
+        (false, n) => format!("Making the pages… {n} of {all}"),
     }
 }
 

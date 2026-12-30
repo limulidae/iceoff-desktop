@@ -24,20 +24,42 @@ struct Used {
     known_by: Vec<(char, u32)>,
 }
 
-struct Leaves<'a> {
+/// Pages while they are painted.
+#[derive(Default)]
+pub struct Making {
+    pub made: pdf::Pages,
+    used: Vec<Used>,
+    pictures: HashMap<usize, usize>,
+}
+
+impl Making {
+    pub fn done(self) -> Draft {
+        Draft { made: self.made, used: self.used }
+    }
+}
+
+pub struct Leaves<'a> {
     window: &'a Window,
     turns: &'a [Turn],
     /// From the paper's edge to the words.
     margins: (f32, f32),
-    made: pdf::Pages,
-    used: Vec<Used>,
-    pictures: HashMap<usize, usize>,
-    block: usize,
+    all: &'a mut Making,
+    pub block: usize,
+    /// The block that goes on after a picture.
+    back: usize,
     slot: usize,
     /// For what belongs to no height of the sheet: which page it is on, and how far below the sheet's own top.
-    fixed: Option<(usize, f32)>,
+    pub fixed: Option<(usize, f32)>,
+    /// What is painted belongs to nothing that is read out: it was there before, or is only to be looked at.
+    apart: bool,
     /// What is painted says which page it is.
-    is_number: bool,
+    pub is_number: bool,
+}
+
+impl<'a> Leaves<'a> {
+    pub fn new(all: &'a mut Making, window: &'a Window) -> Self {
+        Self { all, apart: false, back: 0, block: 0, fixed: None, is_number: false, margins: (0., 0.), slot: 0, turns: &[], window }
+    }
 }
 
 fn ink(color: Hsla) -> Ink {
@@ -58,12 +80,12 @@ impl Leaves<'_> {
     }
 
     fn put(&mut self, page: usize, part: Option<Part>, mark: Mark) {
-        let Some(page) = self.made.pages.get_mut(page) else { return };
+        let Some(page) = self.all.made.pages.get_mut(page) else { return };
         if self.is_number { page.number.push(mark) } else { page.marks.push((part, mark)) }
     }
 
     fn part(&self, link: Option<usize>) -> Option<Part> {
-        if self.is_number || self.fixed.is_some() {
+        if self.is_number || self.apart {
             return None;
         }
         let label = self.slot == LABEL;
@@ -82,16 +104,16 @@ impl Leaves<'_> {
             }
         });
         let same = |u: &Used| u.font == sign.font || (ours.is_some() && u.ours.map(<[u8]>::as_ptr) == ours.map(<[u8]>::as_ptr));
-        let k = self.used.iter().position(same).unwrap_or_else(|| {
-            self.used.push(Used { emoji: sign.emoji, font: sign.font, heavy: sign.heavy, known_by: vec![], ours });
-            self.used.len() - 1
+        let k = self.all.used.iter().position(same).unwrap_or_else(|| {
+            self.all.used.push(Used { emoji: sign.emoji, font: sign.font, heavy: sign.heavy, known_by: vec![], ours });
+            self.all.used.len() - 1
         });
         let mut letters = sign.says.chars();
         if let (Some(c), None, None) = (letters.next(), letters.next(), ours)
             && !c.is_whitespace()
-            && !self.used[k].known_by.iter().any(|b| b.0 == c)
+            && !self.all.used[k].known_by.iter().any(|b| b.0 == c)
         {
-            self.used[k].known_by.push((c, sign.id.0));
+            self.all.used[k].known_by.push((c, sign.id.0));
         }
         k
     }
@@ -129,9 +151,9 @@ impl Canvas for Leaves<'_> {
     fn sign(&mut self, foot: Point<Pixels>, em: Pixels, color: Hsla, sign: &Sign) {
         let face = self.face(sign);
         let link = sign.link.map(|to| {
-            self.made.links.iter().position(|l| **l == **to).unwrap_or_else(|| {
-                self.made.links.push(to.to_string());
-                self.made.links.len() - 1
+            self.all.made.links.iter().position(|l| **l == **to).unwrap_or_else(|| {
+                self.all.made.links.push(to.to_string());
+                self.all.made.links.len() - 1
             })
         });
         let (x, y, size, ink) = (f32::from(foot.x), f32::from(foot.y), f32::from(em), ink(color));
@@ -139,6 +161,7 @@ impl Canvas for Leaves<'_> {
         let (part, y, after) = (self.part(link), y + down, x + f32::from(sign.advance));
         // It goes on with the signs before it, where it is one of them.
         let last = self
+            .all
             .made
             .pages
             .get_mut(page)
@@ -184,9 +207,17 @@ impl Canvas for Leaves<'_> {
         self.put(page, self.part(None), mark);
     }
 
+    fn within(&mut self, b: Bounds<Pixels>, paint: &mut dyn FnMut(&mut dyn Canvas)) {
+        let (page, down) = self.spot(b.top().into());
+        let area = pdf::Area { h: b.size.height.into(), w: b.size.width.into(), x: b.left().into(), y: f32::from(b.top()) + down };
+        self.put(page, None, Mark::Within(Some(area)));
+        paint(self);
+        self.put(page, None, Mark::Within(None));
+    }
+
     fn picture(&mut self, b: Bounds<Pixels>, round: Pixels, picture: &Picture) {
-        let made = &mut self.made.pictures;
-        let k = *self.pictures.entry(Arc::as_ptr(picture.file) as usize).or_insert_with(|| {
+        let made = &mut self.all.made.pictures;
+        let k = *self.all.pictures.entry(Arc::as_ptr(picture.file) as usize).or_insert_with(|| {
             made.push(as_it_came(picture.file));
             made.len() - 1
         });
@@ -197,6 +228,21 @@ impl Canvas for Leaves<'_> {
 
     fn slot(&mut self, slot: usize) {
         self.slot = slot;
+    }
+
+    fn shows(&mut self, what: Option<&str>) {
+        match what {
+            Some(says) => {
+                self.back = self.block;
+                (self.block, self.slot) = (self.all.made.blocks.len(), 0);
+                self.all.made.blocks.push(Kind::Picture(Some(says.to_owned()).filter(|s| !s.is_empty())));
+            }
+            None => self.block = self.back,
+        }
+    }
+
+    fn apart(&mut self, is: bool) {
+        self.apart = is;
     }
 }
 
@@ -214,9 +260,9 @@ fn as_it_came(file: &Arc<Vec<u8>>) -> pdf::Picture {
 }
 
 /// The language most of a document is in, as far as its letters tell.
-fn language(blocks: &[Block]) -> String {
+pub fn language<'a>(words: impl Iterator<Item = &'a str>) -> String {
     let (mut kana, mut hangul, mut han, mut other) = (0, 0, 0, 0);
-    for c in blocks.iter().flat_map(|b| (0..b.slots()).map(|s| b.words(s))).flat_map(|w| w.text().chars()).take(20_000) {
+    for c in words.flat_map(str::chars).take(20_000) {
         match c {
             '\u{3040}'..='\u{30ff}' => kana += 1,
             '\u{ac00}'..='\u{d7af}' => hangul += 1,
@@ -246,7 +292,7 @@ impl Draft {
     /// `id` tells the document from others.
     pub fn of(blocks: Vec<Block>, id: String, window: &Window) -> Self {
         let leaf = Leaf::here();
-        let language = language(&blocks);
+        let language = language(blocks.iter().flat_map(|b| (0..b.slots()).map(|s| b.words(s).text())));
         let title = crate::store::title(blocks.iter());
         let editor = Editor::new(blocks);
         let mut sheet = Sheet::default();
@@ -269,18 +315,8 @@ impl Draft {
             title,
             ..pdf::Pages::default()
         };
-        let mut to = Leaves {
-            block: 0,
-            fixed: None,
-            is_number: false,
-            made,
-            margins,
-            pictures: HashMap::new(),
-            slot: 0,
-            turns: &sheet.pages,
-            used: vec![],
-            window,
-        };
+        let mut all = Making { made, ..Making::default() };
+        let mut to = Leaves { margins, turns: &sheet.pages, ..Leaves::new(&mut all, window) };
         let origin = At::plain(point(px(margins.0), px(0.)));
         for (i, r) in sheet.rows.iter().enumerate() {
             let Some(shown) = &r.shown else { continue };
@@ -294,9 +330,15 @@ impl Draft {
             paint_block((&sheet.rows, i), shown, COLUMN, at, &light, None, &mut to);
             if let (Some(Role::Heading(n)), false) = (r.block.as_para().map(|p| p.role), r.block.is_empty()) {
                 let (page, down) = to.spot(r.top);
-                to.made.chapters.push(pdf::Chapter { depth: n - 1, name: r.block.words(0).text().replace('\t', "  "), page, y: r.top + down - 12. });
+                to.all.made.chapters.push(pdf::Chapter {
+                    depth: n - 1,
+                    name: r.block.words(0).text().replace('\t', "  "),
+                    page,
+                    y: r.top + down - 12.,
+                });
             }
         }
+        to.apart = true;
         for (k, turn) in sheet.pages.iter().enumerate() {
             if let Some(shown) = turn.head.and_then(|(i, _)| sheet.rows[i].shown.as_ref()) {
                 to.fixed = Some((k + 1, margins.1));
@@ -310,8 +352,7 @@ impl Draft {
             let (x, y) = ((leaf.size.0 / step - words.end_of(0)) / 2., leaf.size.1 / step - margins.1 / 2. - 10.);
             words.paint(At::plain(point(px(x), px(y))), light.soft, &light, &mut to);
         }
-        let Leaves { made, used, .. } = to;
-        Self { made, used }
+        all.done()
     }
 
     pub fn pages(&self) -> usize {
