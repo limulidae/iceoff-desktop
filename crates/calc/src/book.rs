@@ -81,7 +81,10 @@ impl Cell {
 pub struct Row {
     /// By column, in order.
     pub cells: Vec<(u32, Cell)>,
+    /// As somebody has set it.
     pub height: Option<f32>,
+    /// As it comes out by what is in it.
+    pub tall: Option<f32>,
     pub hidden: bool,
     /// A filter hides it.
     pub filtered: bool,
@@ -97,7 +100,14 @@ impl Row {
     }
 
     pub(crate) fn is_nothing(&self) -> bool {
-        self.cells.is_empty() && self.height.is_none() && !self.hidden && !self.filtered && self.style == 0 && self.deep == 0 && !self.folded
+        self.cells.is_empty()
+            && self.height.is_none()
+            && self.tall.is_none()
+            && !self.hidden
+            && !self.filtered
+            && self.style == 0
+            && self.deep == 0
+            && !self.folded
     }
 }
 

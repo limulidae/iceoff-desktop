@@ -9,7 +9,9 @@ mod clip;
 mod desk;
 mod field;
 mod find;
+mod frame;
 mod leaves;
+mod ledger;
 mod look;
 mod note;
 mod outline;
@@ -59,7 +61,7 @@ macro_rules! icons {
     };
 }
 
-icons!("plus" "down" "bold" "italic" "underline" "strike" "marker" "bullet" "number" "task" "undo" "redo" "moon" "sun" "table" "picture" "quote" "row-add" "column-add" "row-remove" "column-remove" "head" "trash" "close" "minimize" "maximize" "check" "find" "up" "out" "link" "page" "folder" "drop" "print");
+icons!("plus" "down" "bold" "italic" "underline" "strike" "marker" "bullet" "number" "task" "undo" "redo" "moon" "sun" "table" "picture" "quote" "row-add" "column-add" "row-remove" "column-remove" "head" "trash" "close" "minimize" "maximize" "check" "find" "up" "out" "link" "page" "folder" "drop" "print" "ink" "fill" "edges" "left" "middle" "right" "top" "centre" "bottom" "wrap" "merge" "sum" "grow" "shrink" "sheet" "more" "digit-more" "digit-less");
 
 /// What this start is about.
 #[derive(Default)]
@@ -196,7 +198,7 @@ fn path_of(url: &str) -> Option<PathBuf> {
 }
 
 fn keys(cx: &App) -> Vec<KeyBinding> {
-    let here = KeyBindingContextPredicate::parse("Writer || Field").ok().map(Rc::new);
+    let here = KeyBindingContextPredicate::parse("Writer || Field || Cells").ok().map(Rc::new);
     let one = |key: &str, action: Box<dyn Action>| KeyBinding::load(key, action, here.clone(), false, None, cx).ok();
     let mut made = vec![];
     let mut go = |key: &str, way: Way| {
@@ -289,7 +291,47 @@ fn keys(cx: &App) -> Vec<KeyBinding> {
     } else {
         act("ctrl-y", Do::Redo);
     }
+    made.extend(cell_keys(cx));
     made
+}
+
+/// The keys that only cells know, where people are used to them.
+fn cell_keys(cx: &App) -> Vec<KeyBinding> {
+    use ledger::Cell;
+    let cells = KeyBindingContextPredicate::parse("Cells").ok().map(Rc::new);
+    let mac = cfg!(target_os = "macos");
+    [
+        ("f2", Cell::Edit),
+        ("ctrl-u", Cell::Edit),
+        ("alt-enter", Cell::NewLine),
+        ("ctrl-enter", Cell::NewLine),
+        ("ctrl-space", Cell::Whole { rows: false }),
+        ("shift-space", Cell::Whole { rows: true }),
+        ("secondary-d", Cell::Again { down: true }),
+        ("secondary-r", Cell::Again { down: false }),
+        ("ctrl-;", Cell::Today),
+        ("ctrl-shift-;", Cell::Now),
+        ("ctrl-:", Cell::Now),
+        (if mac { "shift-cmd-t" } else { "alt-=" }, Cell::Sum),
+        ("alt-shift-=", Cell::Sum),
+        ("ctrl-pageup", Cell::NextSheet(-1)),
+        ("ctrl-pagedown", Cell::NextSheet(1)),
+        ("ctrl-shift-=", Cell::PutIn { rows: true }),
+        // What the same keys do elsewhere, make everything larger, is a turn of the wheel here.
+        ("ctrl-+", Cell::PutIn { rows: true }),
+        ("ctrl-shift-+", Cell::PutIn { rows: true }),
+        ("secondary-shift-1", Cell::Format(Some("#,##0.00"))),
+        ("secondary-shift-!", Cell::Format(Some("#,##0.00"))),
+        ("secondary-shift-5", Cell::Format(Some("0%"))),
+        ("secondary-shift-%", Cell::Format(Some("0%"))),
+        ("secondary-shift->", Cell::Size(1)),
+        ("secondary-shift-<", Cell::Size(-1)),
+    ]
+    .into_iter()
+    // On other computers this one is for letters.
+    .filter(|(key, _)| mac || *key != "ctrl-u")
+    .filter_map(|(key, what)| KeyBinding::load(key, Box::new(what), cells.clone(), false, None, cx).ok())
+    .collect()
 }
 
 #[cfg(test)]

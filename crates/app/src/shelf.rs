@@ -4,25 +4,71 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use gpui::{
-    AnyWindowHandle, App, Bounds, Entity, Global, KeyBinding, Menu, MenuItem, OsAction, PathPromptOptions, Pixels, TitlebarOptions, WeakEntity,
-    WindowBounds, WindowDecorations, WindowOptions, actions, point, prelude::*, px, size,
+    AnyView, AnyWindowHandle, App, Bounds, Context, Global, KeyBinding, Menu, MenuItem, OsAction, PathPromptOptions, Pixels, Render, TitlebarOptions,
+    WeakEntity, Window, WindowBounds, WindowDecorations, WindowOptions, actions, point, prelude::*, px, size,
 };
 use iceoff_doc::{Block, Role, Trait};
 use serde::{Deserialize, Serialize};
 
 use crate::desk::Desk;
+use crate::ledger::{self, Board};
 use crate::store::{self, Store};
 use crate::words;
 use crate::writer::Do;
 
-actions!(iceoff, [New, Open, ShowFile, MakePdf, MakeWord, Print, CloseWindow, Quit, Hide]);
+actions!(iceoff, [New, NewBook, Open, ShowFile, MakePdf, MakeWord, Print, CloseWindow, Quit, Hide]);
 
 /// How many are listed.
 const LISTED: usize = 7;
 
+/// What is in a window.
+#[derive(Clone)]
+enum One {
+    Document(WeakEntity<Desk>),
+    Workbook(WeakEntity<Board>),
+}
+
+/// The same for both, as long as it is there.
+macro_rules! both {
+    ($one:expr, $cx:ident, |$d:ident, $c:ident| $does:expr) => {
+        match $one {
+            One::Document(d) => d.upgrade().map(|d| d.update($cx, |$d, $c| $does)),
+            One::Workbook(d) => d.upgrade().map(|d| d.update($cx, |$d, $c| $does)),
+        }
+    };
+}
+
+impl One {
+    fn path(&self, cx: &App) -> Option<PathBuf> {
+        match self {
+            One::Document(d) => d.upgrade()?.read(cx).store.path().map(Path::to_owned),
+            One::Workbook(d) => d.upgrade()?.read(cx).path().map(Path::to_owned),
+        }
+    }
+
+    fn left(&self, cx: &App) -> Option<Left> {
+        match self {
+            One::Document(d) => d.upgrade()?.read(cx).left(cx),
+            One::Workbook(d) => d.upgrade()?.read(cx).left(),
+        }
+    }
+
+    fn may_close(&self, cx: &mut App) -> bool {
+        both!(self, cx, |d, c| d.may_close(c)).unwrap_or(true)
+    }
+
+    fn say(&self, what: &'static str, cx: &mut App) {
+        both!(self, cx, |d, c| d.say(what, c));
+    }
+
+    fn settle(&self, cx: &mut App) -> Result<(), String> {
+        both!(self, cx, |d, c| d.settle(c)).unwrap_or(Ok(()))
+    }
+}
+
 #[derive(Default)]
 pub struct Shelf {
-    open: Vec<(AnyWindowHandle, WeakEntity<Desk>)>,
+    open: Vec<(AnyWindowHandle, One)>,
     /// How many windows are about to open.
     coming: usize,
     /// The iceoff whose place this one takes waits there until the windows are open.
@@ -69,13 +115,13 @@ pub fn remember(cx: &App) {
     if cx.global::<Shelf>().leaving {
         return;
     }
-    let open: Vec<PathBuf> = cx.global::<Shelf>().open.iter().filter_map(|(_, d)| d.upgrade()?.read(cx).store.path().map(Path::to_owned)).collect();
+    let open: Vec<PathBuf> = all(cx).iter().filter_map(|d| d.path(cx)).collect();
     let folder = store::folder();
     let was = remembered();
     let mut elsewhere: Vec<PathBuf> = open.iter().filter(|p| p.parent() != Some(&folder)).cloned().collect();
     elsewhere.extend(was.elsewhere.into_iter().filter(|p| !open.contains(p)));
     elsewhere.truncate(20);
-    let mut left: Vec<Left> = cx.global::<Shelf>().open.iter().filter_map(|(_, d)| d.upgrade()?.read(cx).left(cx)).collect();
+    let mut left: Vec<Left> = all(cx).iter().filter_map(|d| d.left(cx)).collect();
     left.extend(was.left.into_iter().filter(|l| !open.contains(&l.path)));
     left.truncate(200);
     let file = memory();
@@ -109,11 +155,11 @@ pub fn begin(asked: Vec<PathBuf>, after: Option<String>, cx: &mut App) {
     })
     .detach();
     cx.on_action(|_: &New, cx| new(cx));
+    cx.on_action(|_: &NewBook, cx| new_book(cx));
     cx.on_action(|_: &Open, cx| ask(cx));
     cx.on_action(|_: &Quit, cx| {
-        let desks = desks(cx);
         // One that cannot be written keeps iceoff open, and says why.
-        if desks.iter().filter(|d| !d.update(cx, |d, cx| d.may_close(cx))).count() == 0 {
+        if all(cx).iter().filter(|d| !d.may_close(cx)).count() == 0 {
             cx.quit();
         }
     });
@@ -121,6 +167,7 @@ pub fn begin(asked: Vec<PathBuf>, after: Option<String>, cx: &mut App) {
     cx.bind_keys(
         [
             KeyBinding::load("secondary-n", Box::new(New), None, false, None, cx),
+            KeyBinding::load("secondary-shift-n", Box::new(NewBook), None, false, None, cx),
             KeyBinding::load("secondary-o", Box::new(Open), None, false, None, cx),
             KeyBinding::load("secondary-p", Box::new(Print), None, false, None, cx),
             KeyBinding::load("secondary-w", Box::new(CloseWindow), None, false, None, cx),
@@ -156,12 +203,30 @@ pub fn new(cx: &mut App) {
     put(Store::new(), vec![Block::para(Role::Title, "")], None, cx);
 }
 
+/// An empty workbook.
+pub fn new_book(cx: &mut App) {
+    match ledger::fresh() {
+        Ok((keep, book)) => put_book(keep, book, cx),
+        Err(e) => eprintln!("iceoff: no new workbook: {e:#}"),
+    }
+}
+
 /// Shows a document: in the window it has, or else in a new one.
 pub fn open(path: &Path, cx: &mut App) {
-    let there = cx.global::<Shelf>().open.iter().find(|(_, d)| d.upgrade().is_some_and(|d| d.read(cx).store.path() == Some(path))).map(|o| o.0);
+    let there = cx.global::<Shelf>().open.iter().find(|(_, d)| d.path(cx).as_deref() == Some(path)).map(|o| o.0);
     if let Some(window) = there {
         let _ = window.update(cx, |_, window, _| window.activate_window());
         return;
+    }
+    if ledger::is_book(path) {
+        return match ledger::open(path.to_owned()) {
+            Ok((keep, book)) => put_book(keep, book, cx),
+            // Told on a sheet that is open already, or else on an empty page.
+            Err(why) => match all(cx).last() {
+                Some(d) => d.say(why, cx),
+                None => put(Store::new(), vec![], Some(why), cx),
+            },
+        };
     }
     let (store, blocks) = Store::open(path.to_owned());
     match blocks {
@@ -186,8 +251,34 @@ fn ask(cx: &mut App) {
 }
 
 fn put(store: Store, blocks: Vec<Block>, sorry: Option<&'static str>, cx: &mut App) {
+    let path = store.path().map(Path::to_owned);
+    show(path, cx, move |left, window, cx| {
+        let desk = cx.new(|cx| Desk::new(store, blocks, left, sorry, window, cx));
+        (desk.clone().into(), One::Document(desk.downgrade()))
+    });
+}
+
+fn put_book(keep: ledger::Keep, book: iceoff_calc::Book, cx: &mut App) {
+    let path = keep.path().map(Path::to_owned);
+    show(path, cx, move |_, window, cx| {
+        let board = cx.new(|cx| Board::new(keep, book, window, cx));
+        (board.clone().into(), One::Workbook(board.downgrade()))
+    });
+}
+
+/// What is shown in every window.
+struct Shown(AnyView);
+
+impl Render for Shown {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.0.clone()
+    }
+}
+
+/// Opens a window for something, where that had one the last time.
+fn show(path: Option<PathBuf>, cx: &mut App, make: impl FnOnce(Option<Left>, &mut Window, &mut App) -> (AnyView, One) + 'static) {
     let already = cx.global::<Shelf>().open.len();
-    let left = remembered().left.into_iter().find(|l| Some(l.path.as_path()) == store.path());
+    let left = remembered().left.into_iter().find(|l| Some(&l.path) == path.as_ref());
     let bounds = left.as_ref().and_then(|l| placed(l, cx)).unwrap_or_else(|| {
         let mut b = Bounds::centered(None, size(px(1240.), px(860.)), cx);
         // Each a little lower than the one before, so that all of them can be seen.
@@ -207,16 +298,15 @@ fn put(store: Store, blocks: Vec<Block>, sorry: Option<&'static str>, cx: &mut A
         ..WindowOptions::default()
     };
     let opened = cx.open_window(options, move |window, cx| {
-        let desk = cx.new(|cx| Desk::new(store, blocks, left, sorry, window, cx));
-        let last = desk.downgrade();
+        let (view, last) = make(left, window, cx);
         cx.global_mut::<Shelf>().open.push((window.window_handle(), last.clone()));
         // What was typed a moment ago is written before the window goes.
         window.on_window_should_close(cx, move |_, cx| {
-            let goes = last.update(cx, |d, cx| d.may_close(cx)).unwrap_or(true);
+            let goes = last.may_close(cx);
             remember(cx);
             goes
         });
-        desk
+        cx.new(|_| Shown(view))
     });
     cx.global_mut::<Shelf>().coming += 1;
     cx.spawn(async move |cx| match opened.await {
@@ -228,8 +318,8 @@ fn put(store: Store, blocks: Vec<Block>, sorry: Option<&'static str>, cx: &mut A
                 && let Some(before) = shelf.after.take()
             {
                 crate::renew::arrived(before, cx);
-                if let Some(d) = desks(cx).first() {
-                    d.update(cx, |d, cx| d.say(words::is_new(), cx));
+                if let Some(d) = all(cx).first() {
+                    d.say(words::is_new(), cx);
                 }
             }
         }),
@@ -241,8 +331,8 @@ fn put(store: Store, blocks: Vec<Block>, sorry: Option<&'static str>, cx: &mut A
     .detach();
 }
 
-fn desks(cx: &App) -> Vec<Entity<Desk>> {
-    cx.global::<Shelf>().open.iter().filter_map(|(_, d)| d.upgrade()).collect()
+fn all(cx: &App) -> Vec<One> {
+    cx.global::<Shelf>().open.iter().map(|o| o.1.clone()).collect()
 }
 
 /// Before the program ends, whatever is not written yet is, if need be under another name.
@@ -250,22 +340,22 @@ pub fn save_all(cx: &mut App) {
     if !cx.has_global::<Shelf>() {
         return;
     }
-    desks(cx).iter().for_each(|d| {
-        d.update(cx, |d, cx| d.may_close(cx));
+    all(cx).iter().for_each(|d| {
+        d.may_close(cx);
     });
     remember(cx);
 }
 
 /// Writes everything, so that iceoff could leave. If something would be lost, this says what.
 pub fn settle(cx: &mut App) -> Result<(), String> {
-    desks(cx).iter().try_for_each(|d| d.update(cx, |d, cx| d.settle(cx)))?;
+    all(cx).iter().try_for_each(|d| d.settle(cx))?;
     remember(cx);
     Ok(())
 }
 
 /// The documents that are open. Whatever is opened with them has them in the same order.
 pub fn open_paths(cx: &App) -> Vec<PathBuf> {
-    desks(cx).iter().filter_map(|d| d.read(cx).store.path().map(Path::to_owned)).collect()
+    all(cx).iter().filter_map(|d| d.path(cx)).collect()
 }
 
 /// Goes for good. What is open is remembered by whoever comes after.
@@ -294,6 +384,7 @@ fn menus() -> Vec<Menu> {
             words::file(),
             vec![
                 MenuItem::action(words::new_one(), New),
+                MenuItem::action(words::new_book(), NewBook),
                 MenuItem::action(words::open_one(), Open),
                 MenuItem::separator(),
                 MenuItem::action(words::make_pdf(), MakePdf),

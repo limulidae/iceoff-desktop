@@ -65,6 +65,73 @@ words! {
     remove_picture: "Delete picture", "刪除圖片";
     caption: "Add a caption", "寫一句說明";
     untitled: "Untitled", "未命名文件";
+    untitled_book: "Untitled sheet", "未命名試算表";
+    new_book: "New spreadsheet", "新的試算表";
+    has_password: "This workbook has a password. iceoff can’t open it yet", "這個檔案有密碼，iceoff 還打不開";
+    old_excel: "This is an Excel file from before 2007 (.xls). iceoff can’t open it yet", "這是 2007 年以前的 Excel 檔（.xls），iceoff 還打不開";
+    excel_kept: "Saved into the Excel file. How it was before is kept too", "存回 Excel 檔了，打開前的樣子也留著";
+    excel_is_open: "Another program has this file open. It is saved here as soon as you close it there", "別的程式正開著這個檔案，在那邊關掉以後，這裡會自己存";
+    ink: "Letter colour", "字的顏色";
+    fill: "Background", "底色";
+    usual_ink: "Usual", "一般";
+    edges: "Lines", "框線";
+    edges_all: "All lines", "每一格都框";
+    edges_around: "Around", "外框";
+    edges_under: "Below", "下面一條";
+    edges_over: "Above", "上面一條";
+    edges_none: "No lines", "不要框線";
+    aligned: "Alignment", "對齊";
+    left: "Left", "靠左";
+    middle: "Centre", "置中";
+    right: "Right", "靠右";
+    top: "Top", "靠上";
+    centre: "Middle", "上下置中";
+    bottom: "Bottom", "靠下";
+    wraps: "Several lines in a cell", "字太長就換行";
+    merge: "Make one cell of these", "合併成一格";
+    unmerge: "Split into cells again", "拆回原本的格子";
+    total: "Sum", "合計";
+    more_places: "More digits behind the point", "多一位小數";
+    fewer_places: "Fewer digits behind the point", "少一位小數";
+    more: "More", "更多";
+    sort_up: "Sort, smallest first", "由小到大排";
+    sort_down: "Sort, largest first", "由大到小排";
+    freeze: "Keep what is above and left in sight", "捲動時，上面和左邊留著";
+    freeze_head: "Keep the headings in sight", "捲動時，標題列留著";
+    unfreeze: "Let everything scroll", "全部一起捲動";
+    paste_values: "Paste only the values", "只貼上數值";
+    clear_looks: "Remove colours and lines", "拿掉顏色和格式";
+    hide_rows: "Hide these rows", "藏起這幾列";
+    hide_columns: "Hide these columns", "藏起這幾欄";
+    show_rows: "Show hidden rows", "把藏起的列叫出來";
+    show_columns: "Show hidden columns", "把藏起的欄叫出來";
+    add_sheet: "New sheet", "加一張工作表";
+    rename: "Rename", "改名字";
+    copy_sheet: "Make a copy", "複製一張";
+    remove_sheet: "Delete this sheet", "刪除這張";
+    hide_sheet: "Hide this sheet", "藏起這張";
+    show_sheet: "Show", "叫出來";
+    move_left: "Move left", "往左移";
+    move_right: "Move right", "往右移";
+    last_sheet: "A workbook needs at least one sheet.", "至少要留一張工作表。";
+    bad_name: "A sheet’s name can’t be empty, be used twice, or have : / ? * [ ] in it.", "名字不能空白、不能跟別張一樣，也不能有 : / ? * [ ]。";
+    where_to: "A cell to go to, such as B12", "要去哪一格，例如 B12";
+    average: "Average", "平均";
+    how_many: "Count", "個數";
+    put_sum: "Press to write it below", "按一下，寫在下面";
+    as_it_is: "As it is", "一般";
+    a_number: "Number", "數字";
+    a_decimal: "Two decimals", "兩位小數";
+    money: "Money", "金額";
+    percent: "Percent", "百分比";
+    a_day: "Date", "日期";
+    own_year: "Date, Taiwanese year", "民國日期";
+    a_time: "Time", "時間";
+    only_words: "Words, not a number", "當文字，不當數字";
+    not_here: "This sheet can only be opened in Excel. It stays in the file as it is", "這張只有 Excel 打得開，會原樣留在檔案裡";
+    dress: "Make it a neat table", "排成好看的表格";
+    no_table: "Choose a cell in the table first.", "先點表格裡的一格。";
+    leave_it: "Leave it", "就這樣";
     start: "Write something", "從這裡開始寫";
     name_tip: "Press to change, drag to move", "按一下可以換，拖著可以搬";
     make_pdf: "Make a PDF", "做成 PDF";
@@ -486,5 +553,168 @@ pub fn still_writing(name: &str) -> String {
         format!("AI 還在寫「{name}」。等它寫完，再試一次。")
     } else {
         format!("The AI is still writing in “{name}”. Try again once it’s done.")
+    }
+}
+
+pub fn sheet_name(n: usize) -> String {
+    if is_chinese() { format!("工作表{n}") } else { format!("Sheet{n}") }
+}
+
+/// Where a cell's value comes from, if it is not its own.
+pub fn filled_from(from: &str) -> String {
+    if is_chinese() {
+        format!("這一格是 {from} 的公式算出來的，要改請改 {from}")
+    } else {
+        format!("The formula in {from} fills this cell. Change it there")
+    }
+}
+
+pub fn a_column(letters: &str) -> String {
+    if is_chinese() { format!("{letters} 欄") } else { format!("Column {letters}") }
+}
+
+pub fn sorted(rows: usize) -> String {
+    if is_chinese() { format!("{rows} 列排好了") } else { format!("{rows} rows sorted") }
+}
+
+pub fn wrong_formula(why: iceoff_calc::Why) -> String {
+    use iceoff_calc::Why;
+    match (why, is_chinese()) {
+        (Why::Ends, true) => "公式還沒寫完",
+        (Why::Ends, false) => "The formula isn’t finished",
+        (Why::Bracket, true) => "少了一個括號",
+        (Why::Bracket, false) => "A bracket is missing",
+        (Why::Quote, true) => "文字後面少了一個引號 \"",
+        (Why::Quote, false) => "A quotation mark \" is missing after the words",
+        (Why::Odd, true) => "公式在這裡看不懂，看看有沒有多打或少打",
+        (Why::Odd, false) => "The formula can’t be read here. Is something missing, or too much?",
+    }
+    .to_owned()
+}
+
+/// Rows or columns that are put in or taken out, in a menu.
+pub fn put_rows(n: u32) -> String {
+    if is_chinese() {
+        format!("上面加 {n} 列")
+    } else if n == 1 {
+        "Add a row above".into()
+    } else {
+        format!("Add {n} rows above")
+    }
+}
+
+pub fn put_columns(n: u32) -> String {
+    if is_chinese() {
+        format!("左邊加 {n} 欄")
+    } else if n == 1 {
+        "Add a column to the left".into()
+    } else {
+        format!("Add {n} columns to the left")
+    }
+}
+
+pub fn take_rows(n: u32) -> String {
+    if is_chinese() {
+        format!("刪除 {n} 列")
+    } else if n == 1 {
+        "Delete the row".into()
+    } else {
+        format!("Delete {n} rows")
+    }
+}
+
+pub fn take_columns(n: u32) -> String {
+    if is_chinese() {
+        format!("刪除 {n} 欄")
+    } else if n == 1 {
+        "Delete the column".into()
+    } else {
+        format!("Delete {n} columns")
+    }
+}
+
+/// What is likely wrong with a cell, in a sentence, and what a button would do about it.
+pub fn worry(w: &iceoff_calc::Worry, name: impl Fn(iceoff_calc::Id) -> String, shown: impl Fn(iceoff_calc::Id) -> String) -> (String, String) {
+    use iceoff_calc::{Fault, Worry};
+    let zh = is_chinese();
+    let s = |z: &str, e: &str| if zh { z.to_owned() } else { e.to_owned() };
+    match w {
+        Worry::Words(n) => (
+            s("這看起來是數字，可是被當成文字，合計不會算到它。", "This looks like a number but is kept as words, so sums leave it out."),
+            if zh {
+                if *n > 1 { format!("這一欄 {n} 格都改成數字") } else { "改成數字".into() }
+            } else if *n > 1 {
+                format!("Make all {n} numbers")
+            } else {
+                "Make it a number".into()
+            },
+        ),
+        Worry::Unlike(f) => (
+            if zh {
+                format!("旁邊的都是 ={}，只有這一格不一樣。", f.text)
+            } else {
+                format!("Those around it are ={}, and only this one is not.", f.text)
+            },
+            s("改成跟旁邊一樣", "Make it like the others"),
+        ),
+        Worry::Typed(f) => (
+            if zh {
+                format!("旁邊都是算出來的，這一格是直接打的數字，前面的改了它不會跟著變。照旁邊的算法是 ={}。", f.text)
+            } else {
+                format!("Those around it are formulas, but this is a typed number that won’t follow. Like the others it would be ={}.", f.text)
+            },
+            s("換成公式", "Use the formula"),
+        ),
+        Worry::Short(a, _) => (if zh { format!("{a} 沒有加進去。") } else { format!("{a} isn’t included.") }, s("一起加", "Include it")),
+        Worry::Fault { fault, from, odd, words } => {
+            let why = match fault {
+                Fault::Div0 => s("除以 0 或空白的格子，算不出來", "It divides by zero or by an empty cell"),
+                Fault::Na => s("要找的東西找不到", "What it looks for isn’t there"),
+                Fault::Name => match odd {
+                    Some((o, _)) => {
+                        if zh {
+                            format!("不認得「{o}」")
+                        } else {
+                            format!("“{o}” isn’t known")
+                        }
+                    }
+                    None => s("有一個名字不認得", "It has a name in it that isn’t known"),
+                },
+                Fault::Value => match words {
+                    Some(id) => {
+                        if zh {
+                            format!("{} 裡是文字「{}」，不能拿來算", name(*id), shown(*id))
+                        } else {
+                            format!("{} has words in it, “{}”, which can’t be reckoned with", name(*id), shown(*id))
+                        }
+                    }
+                    None => s("這樣的東西不能拿來算", "It can’t be reckoned with what it is given"),
+                },
+                Fault::Ref => s("它看的格子已經刪掉了", "The cells it looked at were deleted"),
+                Fault::Num => s("數字太大，或是這樣算沒有答案", "The number is too large, or there is no answer"),
+                Fault::Spill => s("結果有好幾格，旁邊的格子有東西，放不下", "The result needs several cells, and something is in the way"),
+                Fault::Round => s("它要用到自己的結果，會一直繞圈", "It needs its own result, so it goes in circles"),
+                Fault::Null => s("兩個範圍沒有重疊", "The two areas don’t meet"),
+                Fault::Calc => s("沒有東西可以列出來", "There is nothing to list"),
+            };
+            let why = match from {
+                Some(id) if zh => format!("問題出在 {}：{why}。", name(*id)),
+                Some(id) => format!("It comes from {}: {why}.", name(*id)),
+                None if zh => format!("{why}。"),
+                None => format!("{why}."),
+            };
+            let does = match (fault, odd) {
+                (Fault::Name, Some((_, Some(like)))) => {
+                    if zh {
+                        format!("改成 {like}")
+                    } else {
+                        format!("Use {like}")
+                    }
+                }
+                (Fault::Na, _) => s("找不到時留空白", "Leave it empty then"),
+                _ => s("算不出來時留空白", "Leave it empty then"),
+            };
+            (why, does)
+        }
     }
 }

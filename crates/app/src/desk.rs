@@ -4,14 +4,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, BoxShadow, Context, Decorations, Entity, FocusHandle, Focusable, FontWeight, IntoElement, MouseButton,
-    ParentElement, Pixels, Point, Render, SharedString, Styled, Subscription, Task, Window, WindowBounds, WindowControlArea, anchored, deferred, div,
-    point, prelude::*, px, svg,
+    Animation, AnimationExt, AnyElement, BoxShadow, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, ParentElement, Pixels, Point,
+    Render, SharedString, Styled, Subscription, Task, Window, WindowBounds, anchored, deferred, div, point, prelude::*, px, svg,
 };
 use iceoff_doc::{Block, Extent, Marker, Place, Role, Trait};
 
 use crate::bar::{button, framed, hint, is_night, pressable};
 use crate::field::{Field, Said};
+use crate::frame::{self, below};
 use crate::look::{BAR, Light, face, setting_of};
 use crate::paper::name_of;
 use crate::renew::{self, Stage};
@@ -49,10 +49,6 @@ struct Printing {
 
 /// How many of the buttons above a selection change its letters. The others change what the paragraph is.
 const LETTERS: usize = 6;
-
-fn has_controls(window: &Window) -> bool {
-    !cfg!(target_os = "macos") && (cfg!(target_os = "windows") || matches!(window.window_decorations(), Decorations::Client { .. }))
-}
 
 pub struct Desk {
     writer: Entity<Writer>,
@@ -431,29 +427,11 @@ impl Desk {
         let room = w.frame.left * w.frame.zoom - if mac { 78. } else { 8. } - 70.;
         let named = room > 60. && past;
         let told = self.told(cx).pop().filter(|_| !named && room > 110.);
-        let mine = has_controls(window);
+        let mine = frame::has_controls(window);
         // Where the AI changed something in several places, all of it can be kept at once.
         let (wet, careful) = w.wet_places();
         let inserting = self.open.is_some_and(|o| o.0 == Open::Insert);
-        div()
-            .id("bar")
-            .h(px(BAR))
-            .flex_none()
-            .w_full()
-            .flex()
-            .items_center()
-            .text_color(light.ink)
-            .pl(px(if mac { 78. } else { 8. }))
-            .pr(px(if mine { 0. } else { 10. }))
-            .window_control_area(WindowControlArea::Drag)
-            .on_mouse_down(MouseButton::Left, |e, window, _| {
-                window.prevent_default();
-                if e.click_count == 2 {
-                    window.zoom_window();
-                } else if !cfg!(target_os = "windows") {
-                    window.start_window_move();
-                }
-            })
+        frame::bar(window, light)
             .child(
                 pressable("document", self.open.is_some_and(|o| o.0 == Open::Document), light)
                     .h(px(32.))
@@ -515,7 +493,7 @@ impl Desk {
                             });
                         })),
                     )
-                    .when(mine, |d| d.child(controls(light))),
+                    .when(mine, |d| d.child(frame::controls(light))),
             )
     }
 
@@ -723,9 +701,13 @@ impl Desk {
         let mut list = div()
             .p(px(5.))
             .w(px(304.))
-            .child(one("new", "plus", words::new_one(), keys("⌘N", "Ctrl+N")).on_click(cx.listener(|d, _, _, cx| {
+            .child(one("new", "page", words::new_one(), keys("⌘N", "Ctrl+N")).on_click(cx.listener(|d, _, _, cx| {
                 d.open = None;
                 shelf::new(cx);
+            })))
+            .child(one("new-book", "sheet", words::new_book(), keys("⇧⌘N", "Ctrl+Shift+N")).on_click(cx.listener(|d, _, _, cx| {
+                d.open = None;
+                shelf::new_book(cx);
             })))
             .child(one("open", "folder", words::open_one(), keys("⌘O", "Ctrl+O")).on_click(cx.listener(|d, _, window, cx| {
                 d.open = None;
@@ -758,25 +740,14 @@ impl Desk {
                 .child(line())
                 .child(div().px(px(10.)).pt(px(3.)).pb(px(4.)).text_size(px(12.)).text_color(light.faint).child(words::documents()));
         }
-        for (i, (path, name, when)) in others.into_iter().enumerate() {
-            list = list.child(
-                pressable("kept", false, light)
-                    .id(("kept", i))
-                    .w_full()
-                    .h(px(31.))
-                    .px(px(10.))
-                    .gap(px(12.))
-                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(name))
-                    .child(div().flex_none().text_size(px(12.)).text_color(light.faint).child(words::ago(when)))
-                    .on_click(cx.listener(move |d, _, _, cx| {
-                        d.open = None;
-                        let path = path.clone();
-                        cx.defer(move |cx| shelf::open(&path, cx));
-                        cx.notify();
-                    })),
-            );
-        }
-        list
+        others.into_iter().enumerate().fold(list, |list, (i, (path, name, when))| {
+            list.child(frame::kept(i, name, when, light).on_click(cx.listener(move |d, _, _, cx| {
+                d.open = None;
+                let path = path.clone();
+                cx.defer(move |cx| shelf::open(&path, cx));
+                cx.notify();
+            })))
+        })
     }
 
     /// Makes a PDF of the document as it is now, beside the document itself.
@@ -1051,109 +1022,9 @@ impl Desk {
         }
     }
 
-    /// On the bar, that there is a newer iceoff, and how far it is.
     fn newer(&self, light: Light, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let renew = renew::the(cx);
-        let r = renew.read(cx);
-        let (name, color) = match &r.stage {
-            Stage::Quiet => return None,
-            Stage::There => (words::there_is_new().to_owned(), light.accent),
-            Stage::Coming(part) => (words::coming(*part), light.accent),
-            Stage::Swapping => (words::coming(1.), light.accent),
-            Stage::Failed(_) => (words::not_renewed().to_owned(), light.care),
-        };
-        let pill = pressable("renew", self.open.is_some_and(|o| o.0 == Open::Renew), light)
-            .h(px(27.))
-            .px(px(11.))
-            .mr(px(8.))
-            .rounded(px(14.))
-            .border_1()
-            .border_color(color.opacity(0.3))
-            .text_size(px(13.))
-            .text_color(color)
-            .child(name)
-            .on_click(cx.listener(|d, e: &gpui::ClickEvent, _, cx| d.opens(Open::Renew, below(e.position()), cx)));
-        Some(pill.into_any_element())
-    }
-
-    /// What is new, and the one button that brings it here.
-    fn renewal(&self, light: Light, cx: &mut Context<Self>) -> gpui::Div {
-        let renew = renew::the(cx);
-        let r = renew.read(cx);
-        let title = |t: &'static str| div().text_size(px(15.5)).font_weight(FontWeight::SEMIBOLD).child(t);
-        let small = |t: String| div().text_size(px(12.5)).line_height(px(19.)).text_color(light.soft).child(t);
-        let go = |name: &'static str| {
-            pressable("go", true, light)
-                .h(px(36.))
-                .justify_center()
-                .rounded(px(18.))
-                .bg(light.accent)
-                .text_color(if light.night { light.sheet } else { gpui::white() })
-                .font_weight(FontWeight::MEDIUM)
-                .hover(move |s| s.bg(light.accent.opacity(0.88)))
-                .child(name)
-                .on_click(cx.listener(|d, _, _, cx| {
-                    d.pressed = d.open.take().map(|o| o.1);
-                    renew::the(cx).update(cx, |r, cx| r.go(cx));
-                }))
-        };
-        let card = div().p(px(16.)).w(px(300.)).flex().flex_col().gap(px(10.));
-        match &r.stage {
-            Stage::Quiet => card,
-            Stage::There => card
-                .child(title(words::new_iceoff()))
-                .children((!r.told().is_empty()).then(|| {
-                    div().flex().flex_col().gap(px(5.)).children(r.told().iter().map(|t| {
-                        div()
-                            .flex()
-                            .gap(px(8.))
-                            .text_size(px(13.5))
-                            .line_height(px(20.))
-                            .child(div().flex_none().text_color(light.accent).child("•"))
-                            .child(div().flex_1().min_w_0().child(SharedString::from(t.clone())))
-                    }))
-                }))
-                .child(small(words::renew_says().to_owned()))
-                .child(go(words::renew_it())),
-            Stage::Coming(_) | Stage::Swapping => {
-                let part = if let Stage::Coming(p) = r.stage { p } else { 1. };
-                card.child(title(words::fetching()))
-                    .child(
-                        div()
-                            .h(px(5.))
-                            .rounded(px(3.))
-                            .bg(light.line)
-                            .child(div().h_full().rounded(px(3.)).bg(light.accent).w(gpui::relative(part.clamp(0.02, 1.)))),
-                    )
-                    .child(small(words::go_on_writing().to_owned()))
-            }
-            Stage::Failed(why) => card
-                .child(title(words::not_renewed_title()))
-                .child(small(words::still_the_old().to_owned()))
-                .child(
-                    div()
-                        .id("reason")
-                        .max_h(px(120.))
-                        .overflow_y_scroll()
-                        .px(px(10.))
-                        .py(px(8.))
-                        .rounded(px(8.))
-                        .bg(light.hover)
-                        .text_size(px(12.5))
-                        .line_height(px(19.))
-                        .child(SharedString::from(why.clone())),
-                )
-                .child(go(words::again()))
-                .child(
-                    pressable("log", false, light)
-                        .h(px(28.))
-                        .justify_center()
-                        .text_size(px(13.))
-                        .text_color(light.soft)
-                        .child(words::see_log())
-                        .on_click(|_, _, cx| cx.open_with_system(&iceoff_settle::log_file())),
-                ),
-        }
+        let pill = frame::newer(self.open.is_some_and(|o| o.0 == Open::Renew), light, cx)?;
+        Some(pill.on_click(cx.listener(|d, e: &gpui::ClickEvent, _, cx| d.opens(Open::Renew, below(e.position()), cx))).into_any_element())
     }
 
     fn menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1164,7 +1035,14 @@ impl Desk {
             Open::Chapters => self.chapters(light, cx),
             Open::Document => self.documents(light, cx),
             Open::Print => self.press(light, cx),
-            Open::Renew => self.renewal(light, cx),
+            Open::Renew => frame::renewal(
+                light,
+                cx.listener(|d, _, _, cx| {
+                    d.pressed = d.open.take().map(|o| o.1);
+                    renew::the(cx).update(cx, |r, cx| r.go(cx));
+                }),
+                cx,
+            ),
             Open::Edit => {
                 let none = self.writer.read(cx).editor.selection().is_caret();
                 [
@@ -1296,25 +1174,13 @@ impl Desk {
                     )
             }
         };
-        let card = inner
-            .occlude()
-            .rounded(px(11.))
-            .bg(light.raised)
-            .border_1()
-            .border_color(light.line)
-            .shadow(vec![BoxShadow { blur_radius: px(30.), color: light.shadow, inset: false, offset: point(px(0.), px(8.)), spread_radius: px(0.) }])
-            .on_mouse_down_out(cx.listener(|d, _, _, cx| {
-                d.open = None;
-                d.linking = None;
-                cx.notify();
-            }));
+        let card = frame::card(inner, light).on_mouse_down_out(cx.listener(|d, _, _, cx| {
+            d.open = None;
+            d.linking = None;
+            cx.notify();
+        }));
         Some(deferred(anchored().position(at).snap_to_window_with_margin(px(8.)).child(card)).with_priority(1).into_any_element())
     }
-}
-
-/// Under the bar, wherever on the button the mouse was.
-fn below(p: Point<Pixels>) -> Point<Pixels> {
-    point(p.x - px(22.), p.y.max(px(BAR)) + px(4.))
 }
 
 fn w_light(writer: &Entity<Writer>, cx: &gpui::App) -> Light {
@@ -1329,26 +1195,6 @@ impl Dim for AnyElement {
     fn dim(self, on: bool) -> impl IntoElement {
         div().when(on, |d| d.opacity(0.35)).child(self)
     }
-}
-
-/// The three buttons of a window, where the computer leaves them to it.
-fn controls(light: Light) -> impl IntoElement {
-    let one = |id: &'static str, tip: &str, area: WindowControlArea| {
-        pressable(id, false, light)
-            .rounded(px(0.))
-            .w(px(44.))
-            .h(px(BAR))
-            .justify_center()
-            .tooltip(hint(tip.to_owned(), light))
-            .window_control_area(area)
-            .child(svg().path(SharedString::new_static(id)).size(px(20.)).text_color(light.ink.opacity(0.82)))
-    };
-    div()
-        .flex()
-        .ml(px(8.))
-        .child(one("minimize", words::minimize(), WindowControlArea::Min).on_click(|_, window, _| window.minimize_window()))
-        .child(one("maximize", words::maximize(), WindowControlArea::Max).on_click(|_, window, _| window.zoom_window()))
-        .child(one("close", words::close(), WindowControlArea::Close).on_click(|_, window, cx| window.dispatch_action(Box::new(CloseWindow), cx)))
 }
 
 impl Render for Desk {
@@ -1383,39 +1229,8 @@ impl Render for Desk {
             .children(above)
             .children(menu)
             .children(made.map(|m| div().absolute().bottom(px(26.)).left_0().right_0().flex().justify_center().child(m)))
-            .children(self.sorry.clone().map(|s| {
-                div()
-                    .absolute()
-                    .bottom(px(28.))
-                    .left_0()
-                    .right_0()
-                    .flex()
-                    .justify_center()
-                    .child(div().px(px(16.)).py(px(10.)).rounded(px(10.)).bg(light.ink).text_color(light.sheet).child(s))
-            }))
-            .children(still.then(|| {
-                div()
-                    .id("rest")
-                    .track_focus(&self.rest)
-                    .occlude()
-                    .absolute()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(light.desk.opacity(0.72))
-                    .child(
-                        div()
-                            .px(px(22.))
-                            .py(px(14.))
-                            .rounded(px(12.))
-                            .bg(light.raised)
-                            .border_1()
-                            .border_color(light.line)
-                            .text_size(px(15.))
-                            .child(words::swapping()),
-                    )
-            }));
+            .children(self.sorry.clone().map(|s| frame::toast(s, light)))
+            .children(still.then(|| frame::resting(&self.rest, light)));
         framed(inner, true, light, window)
     }
 }

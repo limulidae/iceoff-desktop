@@ -217,6 +217,8 @@ Check "the program is gone" (-not (Test-Path (Split-Path $place)))
 Check "it is not in the Start menu" (-not (Test-Path $menu))
 Check "Windows does not list it" (-not (Build))
 Check "nothing opens with it any more" (-not (Test-Path HKCU:\Software\Classes\iceoff.document))
+# Windows looks through a program it has just seen for a while, and holds on to it as long.
+foreach ($i in 1..30) { if (Get-ChildItem $env:TEMP -Filter "iceoff-removed*") { Start-Sleep 2 } }
 Check "nothing of it is left in the folder for what is thrown away" (-not (Get-ChildItem $env:TEMP -Filter "iceoff-removed*"))
 Check "the documents are there" ((Test-Path "$papers\contract.iceoff") -and (Test-Path "$papers\word 2.docx"))
 

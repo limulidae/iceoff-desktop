@@ -48,7 +48,10 @@ pub fn kept() -> Vec<(PathBuf, SystemTime)> {
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x == ENDING) || (is_word(&e.path()) && !e.file_name().to_string_lossy().starts_with("~$")))
+        .filter(|e| {
+            e.path().extension().is_some_and(|x| x == ENDING)
+                || ((is_word(&e.path()) || crate::ledger::is_excel(&e.path())) && !e.file_name().to_string_lossy().starts_with("~$"))
+        })
         .filter_map(|e| Some((e.path(), e.metadata().ok()?.modified().ok()?)))
         .collect();
     found.sort_by_key(|f| std::cmp::Reverse(f.1));
@@ -206,7 +209,7 @@ impl Store {
 }
 
 /// Written beside the old file and only then put in its place, so that a computer that stops halfway loses nothing.
-fn put(path: &Path, new: &[u8]) -> std::io::Result<()> {
+pub fn put(path: &Path, new: &[u8]) -> std::io::Result<()> {
     let mut ending = path.extension().unwrap_or_default().to_owned();
     ending.push(".new");
     let beside = path.with_extension(ending);
@@ -245,7 +248,7 @@ pub fn file_name(title: &str) -> String {
 }
 
 /// A name without the number that told it from another.
-fn numbered(name: &str) -> &str {
+pub fn numbered(name: &str) -> &str {
     name.rsplit_once(' ').filter(|(_, n)| n.parse::<u32>().is_ok()).map_or(name, |(n, _)| n)
 }
 
@@ -280,7 +283,7 @@ pub fn put_word(document: Option<&Path>, name: &str, id: &str, blocks: &[Arc<Blo
     put_beside(document, name, WORD, id, &[file, &(id.len() as u16).to_le_bytes(), id.as_bytes()].concat())
 }
 
-fn sum(bytes: &[u8]) -> u64 {
+pub fn sum(bytes: &[u8]) -> u64 {
     // FNV-1a: the same tomorrow as today.
     bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
 }

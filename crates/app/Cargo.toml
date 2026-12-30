@@ -19,7 +19,9 @@ futures = "0.3"
 gpui = "0.3"
 gpui_platform = { version = "0.3", features = ["font-kit", "wayland", "x11"] }
 iceoff-ai = { path = "../ai" }
+iceoff-calc = { path = "../calc" }
 iceoff-doc = { path = "../doc" }
+iceoff-excel = { path = "../excel" }
 iceoff-pdf = { path = "../pdf" }
 iceoff-press = { path = "../press" }
 iceoff-settle = { path = "../settle" }

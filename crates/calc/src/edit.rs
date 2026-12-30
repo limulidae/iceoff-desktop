@@ -267,6 +267,57 @@ impl Book {
         self.now.sheets[i] = s.into();
     }
 
+    /// Puts rows in order by the values in some columns: which, and whether from the largest down. What is alike stays in the order it was.
+    pub fn sort(&mut self, sheet: u32, area: Area, by: &[(u32, bool)]) -> Vec<Id> {
+        let Some(s) = self.sheet(sheet) else { return vec![] };
+        // What a filter hides stays where it is.
+        let rows: Vec<u32> = (area.from.row..=area.to.row).filter(|r| s.rows.get(r).is_none_or(|x| !x.filtered && !x.hidden)).collect();
+        let mut order = rows.clone();
+        order.sort_by(|a, b| {
+            for (c, down) in by {
+                let (x, y) = (self.see((sheet, At::new(*a, *c))), self.see((sheet, At::new(*b, *c))));
+                // Nothing always comes last.
+                let made = match (x.is_empty(), y.is_empty()) {
+                    (true, true) => std::cmp::Ordering::Equal,
+                    (true, false) => std::cmp::Ordering::Greater,
+                    (false, true) => std::cmp::Ordering::Less,
+                    _ if *down => y.order(x),
+                    _ => x.order(y),
+                };
+                if made.is_ne() {
+                    return made;
+                }
+            }
+            std::cmp::Ordering::Equal
+        });
+        if order == rows {
+            return vec![];
+        }
+        let mut new: Vec<(At, Cell)> = vec![];
+        for (to, from) in rows.iter().zip(&order) {
+            let by_rows = i64::from(*to) - i64::from(*from);
+            for c in area.from.column..=area.to.column {
+                let mut cell = self.cell((sheet, At::new(*from, c))).cloned().unwrap_or_default();
+                if by_rows != 0 {
+                    cell.what = match cell.what {
+                        // A formula goes on looking at its own row, wherever that is.
+                        What::Formula(w) => {
+                            let formula = w.formula.moved(by_rows, 0);
+                            What::Formula(crate::book::Worked { fills: (1, 1), formula, ..(*w).clone() }.into())
+                        }
+                        What::Filled(_) => What::Plain,
+                        other => other,
+                    };
+                }
+                new.push((At::new(*to, c), cell));
+            }
+        }
+        for (at, cell) in &new {
+            self.set((sheet, *at), cell.clone());
+        }
+        new.into_iter().map(|(at, _)| (sheet, at)).collect()
+    }
+
     // Rows and columns
 
     /// Puts rows or columns in, or takes them out. All formulas go on looking at what they looked at.

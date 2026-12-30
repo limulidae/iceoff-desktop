@@ -1,5 +1,6 @@
 //! What a workbook is.
 
+mod around;
 mod book;
 mod date;
 mod edit;
@@ -20,12 +21,16 @@ mod ties;
 mod times;
 mod typed;
 mod value;
+mod worry;
 
+pub use around::{Said, Sum};
 pub use book::{Book, Cell, Columns, Id, Kept, Name, Row, Sheet, Table, What, Worked, is_known, set_zone};
 pub use edit::{Clip, Move, Way};
 pub use format::{Color, Format, Shown, general};
 pub use formula::{Expr, Formula, Named, Sign, Why, Wrong, read, sheet_name};
 pub use place::{Area, At, COLUMNS, ROWS, area, at, column_of, letters};
+pub use reckon::all_functions;
 pub use style::{Across, Down, Edge, Ink, Stroke, Style};
 pub use typed::{Typed, narrow, read as typed};
 pub use value::{Fault, Grid, Value};
+pub use worry::Worry;

@@ -181,6 +181,7 @@ fn rows(tags: &mut Tags, with: &Shared, got: &mut Got, arrays: &mut Vec<(At, Are
             hidden: t.is_on("hidden"),
             style: if t.is_on("customFormat") { t.number::<usize>("s").and_then(|s| with.looks.get(s)).copied().unwrap_or(0) } else { 0 },
             height: t.number("ht").filter(|_| t.is_on("customHeight")),
+            tall: t.number("ht").filter(|_| !t.is_on("customHeight")),
             cells: vec![],
             ..Row::default()
         };
@@ -373,7 +374,12 @@ pub fn note_foreign(book: &mut Book) {
         if !is && let Some(s) = book.sheet_mut(id.0) {
             let row = s.row_mut(id.1.row);
             if let Ok(i) = row.cells.binary_search_by_key(&id.1.column, |c| c.0) {
-                row.cells[i].1.what = What::Formula(Worked { foreign: true, ..(*w).clone() }.into());
+                let cell = &mut row.cells[i].1;
+                // One without a result has never been reckoned by anybody.
+                if cell.value.is_empty() && w.more.is_none() {
+                    cell.value = Value::Fault(Fault::Name);
+                }
+                cell.what = What::Formula(Worked { foreign: true, ..(*w).clone() }.into());
             }
         }
     }

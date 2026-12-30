@@ -135,7 +135,7 @@ pub fn empty() -> anyhow::Result<Vec<u8>> {
 
 fn bare_sheet() -> String {
     format!(
-        "{HEAD}<worksheet xmlns=\"{MAIN}\" xmlns:r=\"{TIES}\"><sheetViews><sheetView workbookViewId=\"0\"/></sheetViews><sheetFormatPr defaultRowHeight=\"16.5\"/><sheetData/></worksheet>"
+        "{HEAD}<worksheet xmlns=\"{MAIN}\" xmlns:r=\"{TIES}\"><sheetViews><sheetView workbookViewId=\"0\"/></sheetViews><sheetFormatPr defaultRowHeight=\"21\" customHeight=\"1\" defaultColWidth=\"12.625\"/><sheetData/></worksheet>"
     )
 }
 
@@ -756,12 +756,14 @@ fn row(made: &mut String, r: u32, row: &Row, raw: Option<&str>, sheet: u32, pen:
     let old = raw.and_then(|x| Tags::new(x).next());
     // What it says besides, and how high it is without anybody having said so.
     for (name, _, all) in old.iter().flat_map(crate::tags::Tag::each) {
-        if name == "ht" && row.height.is_none() || matches!(name, "thickTop" | "thickBot" | "ph" | "dyDescent") {
+        if matches!(name, "thickTop" | "thickBot" | "ph" | "dyDescent") {
             let _ = write!(made, " {all}");
         }
     }
     if let Some(h) = row.height {
         let _ = write!(made, " ht=\"{h}\" customHeight=\"1\"");
+    } else if let Some(h) = row.tall {
+        let _ = write!(made, " ht=\"{h}\"");
     }
     if row.hidden || row.filtered {
         made.push_str(" hidden=\"1\"");

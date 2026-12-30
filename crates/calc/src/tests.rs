@@ -310,3 +310,68 @@ fn looks_of_rows_and_columns() {
     shift(&mut b, false, 1, 1);
     assert_eq!((is(&b, "C1"), is(&b, "B1")), ((true, false), (false, false)));
 }
+
+#[test]
+fn what_is_around_a_cell_is_known() {
+    let area = |t| crate::area(t).unwrap();
+    let mut b = book(&[
+        &["2026 年進貨"],
+        &["品名", "數量", "單價", "金額"],
+        &["紙", "3", "10", "=B3*C3"],
+        &["筆", "4", "5", "=B4*C4"],
+        &["膠", "2", "8", "=B5*C5"],
+        &["", "", "", "=SUM(D3:D5)"],
+    ]);
+    let s = b.sheet(0).unwrap();
+    assert_eq!((s.block(at("B4").unwrap()), s.heading_row(area("A1:D6"))), (area("A1:D6"), Some(1)));
+    assert_eq!(s.heading_of(at("C4").unwrap()).as_deref(), Some("單價"));
+    let jump = |p: &str, r, c| s.jump(at(p).unwrap(), r, c).to_string();
+    assert_eq!((jump("B3", 1, 0), jump("B5", 1, 0), jump("A3", 0, 1), jump("F4", 0, -1)), ("B5".into(), "B1048576".into(), "D3".into(), "D4".into()));
+    let words: Vec<_> = b.in_words(id("D4")).unwrap().into_iter().map(|s| s.heading.map_or(s.text, |h| h.to_string())).collect();
+    assert_eq!(words, ["數量", "*", "單價"]);
+    let sum: Vec<_> = b.in_words(id("D6")).unwrap().into_iter().map(|s| s.heading.map_or(s.text, |h| h.to_string())).collect();
+    assert_eq!(sum, ["SUM(", "金額", ")"]);
+    // Named by their headings.
+    assert_eq!(b.from_words("數量*單價*1.05", id("E4")).as_deref(), Some("B4*C4*1.05"));
+    // What adds the column up already is not added again.
+    assert_eq!(b.from_words("SUM(金額)", id("G9")).as_deref(), Some("SUM(D3:D5)"));
+    assert_eq!(b.from_words("單價/SUM(單價)", id("E3")).as_deref(), Some("C3/SUM(C$3:C$5)"));
+    // Rows have names as well.
+    b.type_in(id("A6"), "合計");
+    b.type_in(id("A7"), "稅");
+    b.type_in(id("D7"), "=D6*5%");
+    assert_eq!(b.from_words("金額/合計", id("E3")).as_deref(), Some("D3/$D$6"));
+    assert_eq!(b.from_words("合計+稅", id("D9")).as_deref(), Some("$D$6+$D$7"));
+    let tax: Vec<_> = b.in_words(id("D7")).unwrap().into_iter().map(|s| s.heading.map_or(s.text, |h| h.to_string())).collect();
+    assert_eq!(tax, ["合計", "*5%"]);
+    assert!(b.headings(id("E3")).iter().any(|h| &*h.1 == "合計"));
+    b.step(|b| b.empty(0, area("A6:A7")).into_iter().chain(b.empty(0, area("D7"))).collect());
+    assert_eq!(b.from_words("IF(A3=\"品名\",1,2)", id("E3")), None);
+    // A new row under the others.
+    b.step(|b| b.shift(crate::Move { at: 5, by: 1, rows: true, sheet: 0 }));
+    b.type_in(id("A6"), "尺");
+    let more: Vec<_> = b.follow(id("A6")).into_iter().map(|(at, f)| format!("{at}={}", f.text)).collect();
+    assert_eq!(more, ["D6=B6*C6"]);
+    assert_eq!(b.sum_of(0, &[area("B3:B5")]).sum, 9.);
+    // The sum at the foot is not counted once more.
+    assert_eq!(b.sum_of(0, &[area("D:D")]).sum, 66.);
+}
+
+#[test]
+fn cells_go_on_as_they_began() {
+    let area = |t: &str| crate::area(t).unwrap();
+    let goes = |rows: &[&[&str]], from: &str, to: &str| -> Vec<String> {
+        let mut b = book(rows);
+        b.step(|b| b.go_on(0, area(from), area(to)));
+        area(to).cells().map(|c| b.see((0, c)).to_string()).collect()
+    };
+    assert_eq!(goes(&[&["1"], &["3"]], "A1:A2", "A1:A4"), ["1", "3", "5", "7"]);
+    assert_eq!(goes(&[&["5"]], "A1", "A1:C1"), ["5", "5", "5"]);
+    assert_eq!(goes(&[&["一月"]], "A1", "A1:C1"), ["一月", "二月", "三月"]);
+    assert_eq!(goes(&[&["第9項"]], "A1", "A1:A3"), ["第9項", "第10項", "第11項"]);
+    assert_eq!(goes(&[&["2026/1/31"], &["2026/2/28"]], "A1:A2", "A1:A3").len(), 3);
+    assert_eq!(goes(&[&["2", "=A1*2"]], "B1", "B1:B1"), ["4"]);
+    let mut b = book(&[&["2026/1/31"], &["2026/3/31"]]);
+    b.step(|b| b.go_on(0, area("A1:A2"), area("A1:A4")));
+    assert_eq!(crate::Format::read("m/d").show(b.see(id("A3")), 9).text, "5/31");
+}

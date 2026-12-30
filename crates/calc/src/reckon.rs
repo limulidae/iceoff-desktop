@@ -55,6 +55,17 @@ pub fn functions() -> &'static HashMap<&'static str, (usize, usize, Fun)> {
     })
 }
 
+/// The names of all functions, in order.
+pub fn all_functions() -> &'static [&'static str] {
+    static ALL: OnceLock<Vec<&'static str>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        let mut all: Vec<&str> = functions().keys().copied().chain(["LET", "LAMBDA"]).collect();
+        all.sort_unstable();
+        all.dedup();
+        all
+    })
+}
+
 /// Those whose result may be another one although nothing they look at has changed.
 pub fn is_restless(name: &str) -> bool {
     matches!(name, "NOW" | "TODAY" | "RAND" | "RANDBETWEEN" | "RANDARRAY" | "OFFSET" | "INDIRECT")

@@ -27,6 +27,7 @@ In `crates/app`:
 - `outline.rs` is the list of chapters in the margin.
 - `ask.rs` is the AI at work in the document: what was asked where, and its answer taking the passage's place while it comes. `note.rs` draws the notes beside the paper.
 - `desk.rs` is the top of the window, the buttons above a selection, and the menus. `look.rs` holds every colour, size and gap. `words.rs` holds everything iceoff says, in each language.
+- `ledger/` is the window of a workbook. `cells.rs` is what a person works on: what is chosen, what is typed, what each key and the mouse do. `plan.rs` knows where rows and columns are, `paint.rs` paints them, `names.rs` offers functions by what they are called, `keep.rs` keeps the workbook as an Excel file. `frame.rs` holds what both kinds of window have around them.
 - `shelf.rs` knows all documents and gives each a window. `store.rs` keeps one on disk, in the person's own documents folder, under its title. `clip.rs` is the clipboard.
 
 - `arrive.rs` is the small window that installs and removes, `renew.rs` hears of a new iceoff and lets it take over.
