@@ -60,8 +60,9 @@ jobs:
         name: Try it
         run: |
           sudo apt-get install -y xvfb xfwm4 dbus-x11 xdotool imagemagick mesa-vulkan-drivers libegl1 desktop-file-utils xdg-utils shared-mime-info libgtk-3-bin policykit-1
+          sudo mkdir -p /etc/polkit-1/rules.d /etc/polkit-1/localauthority/50-local.d
           echo 'polkit.addRule(function() { return "yes"; });' | sudo tee /etc/polkit-1/rules.d/00-try.rules
-          printf '[Try]\nIdentity=unix-user:*\nAction=*\nResultAny=yes\nResultInactive=yes\nResultActive=yes\n' | sudo tee /etc/polkit-1/localauthority/50-local.d/try.pkla || true
+          printf '[Try]\nIdentity=unix-user:*\nAction=*\nResultAny=yes\nResultInactive=yes\nResultActive=yes\n' | sudo tee /etc/polkit-1/localauthority/50-local.d/try.pkla
           pack/try/linux.sh out/1 out/2
       - if: runner.os == 'macOS'
         name: Try it
