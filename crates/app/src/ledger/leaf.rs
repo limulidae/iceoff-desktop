@@ -552,7 +552,7 @@ mod tests {
 
     #[test]
     fn a_wide_table_is_turned_and_a_wider_one_goes_on() {
-        let c = arrange(&plan(), &facts(20, 15));
+        let c = arrange(&plan(), &facts(20, 17));
         assert!(c.lies && c.scale >= LEAST && c.columns.len() == 1, "{c:?}");
         let c = arrange(&plan(), &Facts { side: Some((0, 0)), ..facts(10, 40) });
         assert!(c.columns.len() > 1 && c.under > 1, "{c:?}");

@@ -426,7 +426,8 @@ pub fn chart(book: &Book, sheet: u32, g: &Graph) -> String {
                 }
                 // Excel knows days with three or four prices only.
                 Kind::Range if !matches!(count, 3 | 4) => format!(
-                    "<c:lineChart><c:grouping val=\"standard\"/><c:varyColors val=\"0\"/>{all}<c:hiLowLines/><c:marker val=\"1\"/>{axes}</c:lineChart>"
+                    "<c:lineChart><c:grouping val=\"{}\"/><c:varyColors val=\"0\"/>{all}<c:hiLowLines/><c:marker val=\"1\"/>{axes}</c:lineChart>",
+                    grouping(false)
                 ),
                 Kind::Range => format!("<c:stockChart>{all}<c:hiLowLines/>{axes}</c:stockChart>"),
                 Kind::Dots => format!("<c:scatterChart><c:scatterStyle val=\"lineMarker\"/><c:varyColors val=\"0\"/>{all}{axes}</c:scatterChart>"),

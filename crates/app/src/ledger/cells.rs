@@ -67,6 +67,10 @@ pub enum Cell {
     Freeze,
     /// Asks which rows are to be seen.
     Sieve,
+    /// Asks what some cells are chosen from.
+    Pick,
+    /// Opens the list of a cell.
+    Choose,
     /// Asks what is to be marked.
     Mark,
     /// Offers charts.
@@ -100,6 +104,8 @@ pub enum Told {
     Menu(Point<Pixels>),
     /// Which rows of a table are to be seen: its place, and the column.
     Sieve(Area, u32),
+    /// What these cells are chosen from is to be said.
+    Pick(Area),
     /// What in these cells is to be marked.
     Mark(Area),
     /// Which charts could be made of a table.
@@ -548,7 +554,7 @@ impl Cells {
         if let Some(t) = &self.typing {
             let picks = t.picked.is_some() || t.wants_place();
             let plain = matches!(way, Way::Left | Way::Right | Way::Up | Way::Down | Way::WordLeft | Way::WordRight | Way::ParaStart | Way::ParaEnd);
-            let n = self.offers(cx).len();
+            let n = self.choosing().map_or_else(|| self.offers(cx).len(), |c| c.len());
             if n > 0 && matches!(way, Way::Up | Way::Down) {
                 if let Some(t) = &mut self.typing {
                     t.offer = if way == Way::Down { (t.offer + 1) % n } else { (t.offer + n - 1) % n };
@@ -675,6 +681,7 @@ impl Cells {
             let mut all = vec![id];
             // The formulas of the rows above go on in a new row.
             if grows && !b.see(id).is_empty() {
+                b.stretch(id);
                 for (at, f) in b.follow(id) {
                     let style = b.sheet(id.0).and_then(|s| s.cell(At::new(at.row - 1, at.column))).map_or(0, |c| c.style);
                     if let Some(w) = Book::work(&f.text, false) {
@@ -983,7 +990,17 @@ impl Cells {
     }
 
     fn act_in_words(&mut self, what: &Do, _: &mut Window, cx: &mut Context<Self>) {
+        // What is typed out as it is in the list is what is meant.
+        if matches!(what, Do::Enter | Do::Tab)
+            && let (Some(some), Some(t)) = (self.choosing().filter(|c| !c.is_empty()), &self.typing)
+            && !t.text().trim().is_empty()
+            && let Some(word) = some.get(t.offer.min(some.len() - 1)).cloned()
+        {
+            self.take_choice(&word, cx);
+            return self.go_on(*what == Do::Enter, false, cx);
+        }
         let offers = self.offers(cx);
+        let choosing = self.choosing().is_some_and(|c| !c.is_empty());
         let Some(t) = &mut self.typing else { return };
         let erases = matches!(what, Do::Erase { .. } | Do::EraseLine | Do::Paste | Do::PasteWords | Do::Cut | Do::Undo | Do::Redo);
         if erases {
@@ -1000,7 +1017,7 @@ impl Cells {
                 }
             }
             Do::Leave => {
-                if !offers.is_empty() && !t.alone {
+                if (!offers.is_empty() || choosing) && !t.alone {
                     t.alone = true;
                     return cx.notify();
                 }
@@ -1231,6 +1248,12 @@ impl Cells {
                 Some(t) => cx.emit(Told::Sieve(t, self.anchor.column)),
                 None => cx.emit(Told::Say(say::no_table().to_owned())),
             },
+            Cell::Pick => match self.to_mark() {
+                Some(a) => cx.emit(Told::Pick(a)),
+                None => cx.emit(Told::Say(say::no_table().to_owned())),
+            },
+            Cell::Choose if self.book.choices(self.here()).is_none() => self.cell(&Cell::Sieve, window, cx),
+            Cell::Choose => self.open_list(cx),
             Cell::Mark => match self.to_mark() {
                 Some(a) => cx.emit(Told::Mark(a)),
                 None => cx.emit(Told::Say(say::no_table().to_owned())),

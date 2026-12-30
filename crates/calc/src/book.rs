@@ -135,6 +135,8 @@ pub struct Sheet {
     pub filters: Vec<crate::sieve::Filter>,
     /// How cells look by what is in them, those that come first at the front.
     pub rules: Vec<crate::rules::Rule>,
+    /// Cells that are chosen from a list.
+    pub picks: Vec<crate::picks::Pick>,
     /// Those at the end are on top.
     pub drawings: Vec<crate::chart::Drawing>,
     /// Rows and columns that stay in sight.

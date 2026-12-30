@@ -376,6 +376,10 @@ impl Book {
             r.areas = r.areas.iter().filter_map(|a| m.area(*a)).collect();
         }
         s.rules.retain(|r| !r.areas.is_empty());
+        for p in &mut s.picks {
+            p.areas = p.areas.iter().filter_map(|a| m.area(*a)).collect();
+        }
+        s.picks.retain(|p| !p.areas.is_empty());
         s.drawings.iter_mut().for_each(|d| m.drawing(d));
         let mut named: Vec<(At, Arc<str>)> = vec![];
         for t in self.now.tables.iter_mut().filter(|t| t.sheet == m.sheet) {
@@ -473,6 +477,10 @@ impl Book {
             if !s.rules.is_empty() {
                 let own = s.id;
                 Arc::make_mut(s).rules.iter_mut().for_each(|r| r.with(|f| new(f, own, None)));
+            }
+            if !s.picks.is_empty() {
+                let own = s.id;
+                Arc::make_mut(s).picks.iter_mut().for_each(|p| p.with(|f| new(f, own, None)));
             }
             let (own, graph) = (s.id, |d: &crate::chart::Drawing| if let crate::chart::Sketch::Chart(g) = &d.what { Some(g.clone()) } else { None });
             let other = |f: &Formula| new(f, own, None);

@@ -35,6 +35,8 @@ pub struct Got {
     pub shares: bool,
     /// Where it is told how cells look by what is in them.
     pub rules: Vec<Range<usize>>,
+    pub picks: Option<Range<usize>>,
+    pub end: Option<Range<usize>>,
 }
 
 /// The letters of an entry, without those that say how a word is read aloud.
@@ -140,8 +142,16 @@ pub fn sheet(xml: &str, with: &Shared) -> Got {
                 tags.over(&t);
                 got.rules.push(t.at.start..tags.at);
             }
+            "dataValidations" => {
+                tags.over(&t);
+                got.picks = Some(t.at.start..tags.at);
+            }
+            "extLst" => {
+                tags.over(&t);
+                got.end = Some(t.at.start..tags.at);
+            }
             // Told elsewhere how these differ from the sheet's own.
-            "customSheetViews" | "extLst" => {
+            "customSheetViews" => {
                 tags.over(&t);
             }
             _ => {}

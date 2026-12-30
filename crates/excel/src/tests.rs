@@ -221,6 +221,7 @@ fn files_of_others_come_back_as_they_were() {
                 let only = iceoff_calc::Only::Like { all: true, tests: vec!["<>".into()] };
                 b.step(|b| b.filter(s, a, a.from.column, Some(only)));
             }
+            b.set_pick(s, area("B2:B6").unwrap(), Some(["甲", "乙"].map(Into::into).to_vec()));
             draw_about(&mut b, s);
             let new = excel.save(&b).unwrap();
             if let Some(out) = &out {
@@ -251,6 +252,11 @@ fn files_of_others_come_back_as_they_were() {
                             bad += 1;
                         } else if let Some(other) = other_drawings(x, y) {
                             println!("{name} {}: {other}", x.name);
+                            bad += 1;
+                        } else if x.picks.iter().map(|p| &p.areas).ne(y.picks.iter().map(|p| &p.areas))
+                            && x.picks.iter().all(|p| p.from.is_none_or(|f| f < 100_000))
+                        {
+                            println!("{name} {}: {:?}\n   has become {:?}", x.name, x.picks, y.picks);
                             bad += 1;
                         } else if x.filters != y.filters {
                             println!("{name} {}: {:?} has become {:?}", x.name, x.filters, y.filters);
@@ -363,4 +369,49 @@ fn rules_are_kept_and_written() {
     let (_, d) = Excel::open(excel.save(&c).unwrap()).unwrap();
     same(&c, &d);
     assert!(d.sheets()[0].rules.iter().any(|r| matches!(&r.when, When::True(f) if &*f.text == "AND(B6<>\"\",B6<TODAY())")));
+}
+
+#[test]
+fn lists_are_kept_and_written() {
+    use iceoff_calc::{List, read};
+    let (excel, mut b) = Excel::fresh().unwrap();
+    b.type_in(id("A1"), "狀態");
+    let words = |all: &[&str]| all.iter().map(|w| std::sync::Arc::from(*w)).collect::<Vec<_>>();
+    b.set_pick(0, area("A2:A9").unwrap(), Some(words(&["已出貨", "待付款 & \"急\""])));
+    let file = excel.save(&b).unwrap();
+    let (excel, mut c) = Excel::open(file.clone()).unwrap();
+    let lists = |b: &Book| b.sheets()[0].picks.iter().map(|p| (p.areas.clone(), p.list.clone())).collect::<Vec<_>>();
+    assert_eq!(lists(&b), lists(&c));
+
+    // A file of Excel's own: a number between two, a list from cells, and one from another sheet.
+    let sheet = part(&file, "xl/worksheets/sheet1.xml");
+    let from = sheet.find("<dataValidations").unwrap();
+    let to = sheet.find("</dataValidations>").unwrap() + "</dataValidations>".len();
+    let new = "<dataValidations count=\"2\"><dataValidation type=\"whole\" allowBlank=\"1\" sqref=\"C1:C9\"><formula1>1</formula1><formula2>9</formula2></dataValidation><dataValidation type=\"list\" allowBlank=\"1\" prompt=\"選一個\" sqref=\"D2:D5 F1\"><formula1>$H$1:$H$3</formula1></dataValidation></dataValidations>";
+    let end = "<extLst><ext uri=\"{CCE6A557-97BC-4b89-ADB6-D9C93CAAB3DF}\" xmlns:x14=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/main\"><x14:dataValidations count=\"1\" xmlns:xm=\"http://schemas.microsoft.com/office/excel/2006/main\"><x14:dataValidation type=\"list\" allowBlank=\"1\"><x14:formula1><xm:f>Sheet1!$G$5:$G$7</xm:f></x14:formula1><xm:sqref>E3</xm:sqref></x14:dataValidation></x14:dataValidations></ext></extLst></worksheet>";
+    let made = format!("{}{new}{}", &sheet[..from], &sheet[to..]).replace("</worksheet>", end);
+    let own = Package::new(file).unwrap().with(&[("xl/worksheets/sheet1.xml".into(), made.into_bytes())].into()).unwrap();
+    let (excel2, mut d) = Excel::open(own).unwrap();
+    let kinds: Vec<bool> = d.sheets()[0].picks.iter().map(|p| p.list == List::Other).collect();
+    assert_eq!(kinds, [true, false, false]);
+    // Rows that come move all of them, and nothing else about them is another.
+    d.step(|b| b.shift(Move { at: 0, by: 1, rows: true, sheet: 0 }));
+    let xml = part(&excel2.save(&d).unwrap(), "xl/worksheets/sheet1.xml");
+    assert!(
+        xml.contains("prompt=\"選一個\"") && xml.contains("sqref=\"D3:D6 F2\"") && xml.contains("$H$2:$H$4") && xml.contains("<xm:sqref>E4<"),
+        "{xml}"
+    );
+    // One is changed, one goes.
+    d.sheet_mut(0).unwrap().picks[2].list = List::Cells(read("$G$1:$G$2").unwrap());
+    d.sheet_mut(0).unwrap().picks[2].areas = vec![area("E4:E9").unwrap()];
+    d.set_pick(0, area("D1:F3").unwrap(), None);
+    let file = excel2.save(&d).unwrap();
+    let xml = part(&file, "xl/worksheets/sheet1.xml");
+    assert!(!xml.contains("x14:dataValidation") && !xml.contains("<extLst>") && xml.contains("count=\"3\""), "{xml}");
+    let (_, e) = Excel::open(file).unwrap();
+    assert_eq!(lists(&d), lists(&e));
+
+    // Without any there is no list of them.
+    c.set_pick(0, area("A1:A20").unwrap(), None);
+    assert!(!part(&excel.save(&c).unwrap(), "xl/worksheets/sheet1.xml").contains("dataValidation"));
 }

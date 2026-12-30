@@ -18,6 +18,8 @@ pub enum Worry {
     Unlike(Formula),
     /// The same, but this one has just a number.
     Typed(Formula),
+    /// It is none of what the cell is chosen from, and this may be meant.
+    Unlisted(Option<Arc<str>>),
     /// It adds up cells, but not these that go on right after them.
     Short(Area, Formula),
 }
@@ -37,7 +39,7 @@ fn odd(book: &Book, sheet: u32, e: &Expr) -> Option<Arc<str>> {
 }
 
 /// How many letters are to be changed to get from one word to the other.
-fn far(a: &str, b: &str) -> usize {
+pub fn far(a: &str, b: &str) -> usize {
     let b: Vec<char> = b.chars().collect();
     let mut row: Vec<usize> = (0..=b.len()).collect();
     for (i, x) in a.chars().enumerate() {
@@ -77,6 +79,9 @@ impl Book {
     pub fn worry(&self, id: Id) -> Option<Worry> {
         let cell = self.cell(id)?;
         let (sheet, at) = id;
+        if let (What::Plain, Some(near)) = (&cell.what, self.unlisted(id)) {
+            return Some(Worry::Unlisted(near));
+        }
         match (&cell.value, &cell.what) {
             (Value::Fault(f), What::Formula(_) | What::Filled(_)) => Some(self.fault(id, *f)),
             (Value::Text(t), What::Plain) if is_number(t) => {
@@ -202,6 +207,13 @@ impl Book {
                 }
                 return all;
             }
+            Worry::Unlisted(near) => {
+                match near {
+                    Some(near) => self.put(id, &near),
+                    None => return vec![],
+                }
+                return vec![id];
+            }
             Worry::Unlike(f) | Worry::Typed(f) | Worry::Short(_, f) => (id, f.text.to_string()),
             Worry::Fault { fault, from, odd, .. } => {
                 let at = from.unwrap_or(id);
@@ -225,6 +237,7 @@ impl Book {
     pub fn is_mendable(&self, worry: &Worry) -> bool {
         match worry {
             Worry::Fault { fault, odd, .. } => matches!(fault, Fault::Div0 | Fault::Na) || matches!(odd, Some((_, Some(_)))),
+            Worry::Unlisted(near) => near.is_some(),
             _ => true,
         }
     }

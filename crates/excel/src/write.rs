@@ -687,6 +687,19 @@ fn sheet(old: &str, now: &Sheet, was: Option<Before>, book: &Book, pen: &mut Pen
             }
         }
     }
+    if crate::picks::is_other(now, before, shift) {
+        let all = tops(old);
+        let raw = |name: &str| all.iter().find(|p| p.0 == name).map(|p| p.1);
+        // Rules may have changed the end already.
+        let end = parts.values().find(|p| p.0 == "extLst").map(|p| p.1.clone());
+        let (group, end) = crate::picks::write(raw("dataValidations"), end.as_deref(), now, before, shift, &of);
+        for (name, new) in [("dataValidations", group), ("extLst", end)] {
+            parts.retain(|_, p| p.0 != name);
+            if let Some(new) = new {
+                parts.insert((rank(name), 0), (name.to_owned(), new));
+            }
+        }
+    }
     let own = |s: &Sheet| s.filters.iter().find(|f| f.table.is_none()).cloned();
     let asked = own(now);
     if asked != own(before) {

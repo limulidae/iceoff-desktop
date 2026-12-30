@@ -442,3 +442,44 @@ fn only_what_is_asked_for_is_seen() {
     assert_eq!(b.filter_seen(s), (0, 0));
     assert!(!b.is_filtered(s, 4));
 }
+
+#[test]
+fn cells_are_chosen_from_a_list() {
+    use crate::{At, List, Worry, area};
+    let mut b = Book::new("訂單");
+    for (i, t) in ["狀態", "已出貨", "待付款", "己出貨", "已出貨", "完全不一樣的話"].iter().enumerate() {
+        b.put((0, At::new(i as u32, 1)), t);
+    }
+    for r in 1..6 {
+        b.put((0, At::new(r, 0)), &format!("A{r}"));
+    }
+    let column = area("B2:B6").unwrap();
+    assert_eq!(b.words_in(0, column)[0], ("已出貨".into(), 2));
+    b.step(|b| {
+        b.set_pick(0, column, Some(["已出貨", "待付款"].map(Into::into).to_vec()));
+        vec![]
+    });
+    let id = |p: &str| (0, at(p).unwrap());
+    assert_eq!(b.choices(id("B3")).unwrap().len(), 2);
+    assert!(b.choices(id("A3")).is_none());
+    assert_eq!(b.worry(id("B2")), None);
+    // Mistyped, and something else altogether.
+    assert_eq!(b.worry(id("B4")), Some(Worry::Unlisted(Some("已出貨".into()))));
+    assert_eq!(b.worry(id("B6")), Some(Worry::Unlisted(None)));
+    b.step(|b| b.mend(id("B4")));
+    assert_eq!(b.see(id("B4")).to_string(), "已出貨");
+    // It goes on in a new row, and along when rows come.
+    b.put(id("A7"), "A6");
+    b.stretch(id("A7"));
+    assert!(b.choices(id("B7")).is_some() && b.choices(id("B8")).is_none());
+    b.shift(crate::Move { at: 0, by: 1, rows: true, sheet: 0 });
+    assert_eq!(b.sheet(0).unwrap().picks[0].areas, [area("B3:B8").unwrap()]);
+    // Taken from some of them, it stays with the others.
+    b.set_pick(0, area("B5").unwrap(), None);
+    assert!(b.choices(id("B5")).is_none() && b.choices(id("B6")).is_some());
+    // From other cells, as they are seen there.
+    b.put(id("D1"), "2026/3/5");
+    b.put(id("D2"), "台北");
+    b.sheet_mut(0).unwrap().picks[0].list = List::Cells(crate::read("$D$1:$D$4").unwrap());
+    assert_eq!(b.choices(id("B6")).unwrap().join("|"), "2026/3/5|台北");
+}

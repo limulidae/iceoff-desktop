@@ -638,6 +638,11 @@ fn editor_box(c: &Cells, w: &Words) -> Option<Bounds<Pixels>> {
     Some(Bounds::new(point(b.left(), y), size(wide, high)))
 }
 
+/// Where the cell is that is typed into.
+pub fn typed_box(c: &Cells, window: &Window) -> Option<Bounds<Pixels>> {
+    editor_box(c, &editor_words(c, window)?.0)
+}
+
 fn editor_words(c: &Cells, window: &Window) -> Option<(Words, f32)> {
     let t = c.typing.as_ref()?;
     let em = c.em(c.book.style_at(t.id));

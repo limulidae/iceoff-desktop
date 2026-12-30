@@ -10,6 +10,7 @@ mod leaf;
 mod mark;
 mod names;
 mod paint;
+mod pick;
 mod plan;
 mod print;
 mod sieve;
@@ -60,6 +61,8 @@ enum Open {
     Mark,
     More,
     Renew,
+    /// The list some cells are chosen from.
+    Pick,
     /// Which rows are to be seen.
     Sieve,
     /// What can be done with a sheet.
@@ -102,6 +105,9 @@ pub struct Board {
     sieve: Option<Sieve>,
     marker: Option<Marker>,
     drawer: Option<drawer::Drawer>,
+    picker: Option<pick::Picker>,
+    /// How far the list of a cell is scrolled.
+    choice_at: gpui::ScrollHandle,
     title: Option<drawer::Titled>,
     /// What is to be printed, while it is looked at, and the pages while they are made.
     sheaf: Option<print::Sheaf>,
@@ -182,6 +188,7 @@ impl Board {
                         d.sieves(*table, *column, window, cx);
                     }
                 }
+                Told::Pick(area) => d.picks(*area, window, cx),
                 Told::Mark(area) => d.marks(*area, window, cx),
                 Told::Draw(table) => d.draws(table, window, cx),
                 Told::Title(id) => d.titles(*id, window, cx),
@@ -207,6 +214,8 @@ impl Board {
             sieve: None,
             marker: None,
             drawer: None,
+            picker: None,
+            choice_at: gpui::ScrollHandle::new(),
             title: None,
             sheaf: None,
             printing: None,
@@ -245,7 +254,7 @@ impl Board {
 
     fn save_soon(&mut self, window: &Window, cx: &mut Context<Self>) {
         // One picks several things from that card.
-        self.open = self.open.filter(|o| matches!(o.0, Open::Sieve | Open::Mark));
+        self.open = self.open.filter(|o| matches!(o.0, Open::Sieve | Open::Mark | Open::Pick));
         self.unsaved = true;
         self.saving = Some(cx.spawn_in(window, async move |this, cx| {
             let mut wait = 700;
@@ -351,6 +360,7 @@ impl Board {
             .chain(self.naming.iter().map(|n| &n.1))
             .chain(self.sieve.iter().map(|s| &s.field))
             .chain(self.marker.iter().map(|m| &m.field))
+            .chain(self.picker.iter().map(|p| p.field()))
             .chain(self.title.iter().map(|t| &t.field))
         {
             f.update(cx, |f, _| f.light = light);
@@ -589,6 +599,7 @@ impl Board {
             (1, 32., self.tool("table", words::dress().to_owned(), Cell::Dress, false, light, cx)),
             (1, 32., self.tool("chart", words::charts().to_owned(), Cell::Draw, self.open.is_some_and(|o| o.0 == Open::Draw), light, cx)),
             (4, 32., self.tool("marker", words::mark_out().to_owned(), Cell::Mark, self.open.is_some_and(|o| o.0 == Open::Mark), light, cx)),
+            (5, 32., self.tool("pick", words::from_a_list().to_owned(), Cell::Pick, self.open.is_some_and(|o| o.0 == Open::Pick), light, cx)),
             (
                 4,
                 32.,
@@ -632,7 +643,7 @@ impl Board {
             - if newer.is_some() { 130. } else { 0. }
             - 60.
             - if cfg!(target_os = "macos") { 78. } else { 8. };
-        let named = (room - 722.).clamp(72., 230.);
+        let named = (room - 755.).clamp(72., 230.);
         let (tools, others) = self.sorted(room - named, light, cx);
         let does = |icon: &'static str, tip: &str, key: String, what: Do, can: bool| {
             let b = button(icon, format!("{tip}  {key}"), false, light).on_click(cx.listener(move |d, _, window, cx| d.act(&what, window, cx)));
@@ -1124,6 +1135,7 @@ impl Board {
             Open::Sheet(id) => self.sheet_menu(id, light, cx),
             Open::Sieve => self.sieve_card(light, cx)?,
             Open::Mark => self.mark_card(light, cx)?,
+            Open::Pick => self.pick_card(light, cx)?,
             Open::Draw => self.draw_card(light, cx)?,
             Open::Document => self.documents(light, cx),
             Open::Ink => self.colours(false, light, cx),
@@ -1236,7 +1248,7 @@ impl Board {
             ),
         };
         let card = frame::card(inner, light).on_mouse_down_out(cx.listener(|d, _, window, cx| {
-            if d.open.take().is_some_and(|o| matches!(o.0, Open::Sieve | Open::Mark)) {
+            if d.open.take().is_some_and(|o| matches!(o.0, Open::Sieve | Open::Mark | Open::Pick)) {
                 window.focus(&d.cells.focus_handle(cx), cx);
             }
             cx.notify();
@@ -1248,7 +1260,7 @@ impl Board {
     fn room_now(&self) -> f32 {
         let wide = self.place.map_or(1240., |p| f32::from(p.get_bounds().size.width));
         let room = wide - 5. * 33. - if cfg!(target_os = "macos") { 10. } else { 140. } - 60. - if cfg!(target_os = "macos") { 78. } else { 8. };
-        room - (room - 722.).clamp(72., 230.)
+        room - (room - 755.).clamp(72., 230.)
     }
 
     fn documents(&self, light: Light, cx: &mut Context<Self>) -> Div {
@@ -1956,6 +1968,11 @@ impl Board {
                     .flex()
                     .gap(px(4.))
                     .when(mendable, |d| d.child(one("mend", does, true).on_click(cx.listener(|d, _, _, cx| d.cells.update(cx, |c, cx| c.mend(cx))))))
+                    .when(matches!(*worry, iceoff_calc::Worry::Unlisted(_)), |d| {
+                        d.child(one("list-it", words::put_in_list().to_owned(), !mendable).on_click(cx.listener(|d, _, _, cx| {
+                            d.cells.update(cx, |c, cx| c.add_choice(cx));
+                        })))
+                    })
                     .child(one("fine", words::leave_it().to_owned(), false).on_click(cx.listener(move |d, _, _, cx| {
                         d.cells.update(cx, |c, cx| {
                             c.fine.insert(id);
@@ -1998,6 +2015,8 @@ impl Render for Board {
         let finder = self.finder(light, cx);
         let heads = self.heads(light, cx);
         let worry = self.worry(light, cx);
+        let is_typing = self.cells.read(cx).typing.is_some();
+        let choices = if worry.is_none() || is_typing { self.choices(light, window, cx) } else { None };
         let figure = self.figure_bar(light, cx);
         let title = self.title_field(light, cx);
         let made = self.made(light, cx);
@@ -2025,6 +2044,7 @@ impl Render for Board {
                     .child(self.cells.clone())
                     .children(heads)
                     .children(figure)
+                    .children(choices)
                     .children(title)
                     .children(finder),
             )

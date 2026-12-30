@@ -7,6 +7,7 @@ mod charts;
 mod drawn;
 mod looks;
 mod names;
+mod picks;
 mod read;
 mod rules;
 mod shift;
@@ -193,6 +194,7 @@ impl Excel {
                         p.and_then(|p| package.text(&p)).map(|x| {
                             let mut got = read::sheet(&x, shared);
                             got.sheet.rules = rules::read(&got.rules.iter().map(|r| &x[r.clone()]).collect::<Vec<_>>(), looks);
+                            got.sheet.picks = picks::read(got.picks.clone().map(|r| &x[r]), got.end.clone().map(|r| &x[r]));
                             got
                         })
                     })

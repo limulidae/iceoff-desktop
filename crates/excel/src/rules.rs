@@ -170,7 +170,7 @@ pub fn is_other(now: &Sheet, before: &Sheet, shift: Option<&Shift>) -> bool {
     now.rules.iter().any(|r| r.from.is_none()) || known(now).len() != before.rules.iter().filter(gone).count() || !now.rules.iter().all(as_it_was)
 }
 
-fn where_(areas: &[Area]) -> String {
+pub fn where_(areas: &[Area]) -> String {
     areas.iter().map(|a| place(*a)).collect::<Vec<_>>().join(" ")
 }
 
@@ -366,13 +366,17 @@ pub fn without(ext: &str, id: &str) -> String {
         }
     }
     let Some(r) = around else { return ext.to_owned() };
-    let mut made = format!("{}{}", &ext[..r.start], &ext[r.end..]);
-    // A list with nothing in it is one that Excel does not take.
-    for name in ["conditionalFormattings", "ext", "extLst"] {
+    without_empty(&format!("{}{}", &ext[..r.start], &ext[r.end..]), &["conditionalFormattings", "ext", "extLst"])
+}
+
+/// A list with nothing in it is one that Excel does not take.
+pub fn without_empty(xml: &str, names: &[&str]) -> String {
+    let mut made = xml.to_owned();
+    for name in names {
         let mut tags = Tags::new(&made);
         let mut empty = None;
         while let Some(t) = tags.next() {
-            if t.name == name && t.is == crate::tags::Is::Open {
+            if t.name == *name && t.is == crate::tags::Is::Open {
                 let from = tags.at;
                 if tags.over(&t).trim().is_empty() {
                     empty = Some(t.at.start..tags.at);

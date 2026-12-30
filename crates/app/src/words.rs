@@ -124,6 +124,13 @@ words! {
     type_words: "Find, or type part of a word", "找，或打其中幾個字";
     type_numbers: "Such as > 500, 100~200, top 10", "例如 > 500、100~200、前 10";
     type_days: "Such as 2026/3, or > 2026/1/15", "例如 2026/3、2026/1/15 以後";
+    from_a_list: "Choose from a list", "下拉選單";
+    one_more: "Add one more", "加一個選項";
+    no_list: "No list", "不用選單";
+    in_colours: "In colours", "上顏色";
+    no_choices: "Type what can be chosen here. Several at once with commas.", "打進可以選的項目，用逗號隔開可以一次加好幾個。";
+    put_in_list: "Add to the list", "加進選單";
+    list_elsewhere: "This list comes from other cells. Add it there.", "這個選單的項目寫在別的格子裡，到那邊加。";
     mark_out: "Mark what matters", "標出重點";
     no_marks: "Remove all", "全部拿掉";
     mark_words: "Such as unpaid", "例如 未付、重複";
@@ -756,6 +763,10 @@ pub fn worry(w: &iceoff_calc::Worry, name: impl Fn(iceoff_calc::Id) -> String, s
                 format!("Those around it are formulas, but this is a typed number that won’t follow. Like the others it would be ={}.", f.text)
             },
             s("換成公式", "Use the formula"),
+        ),
+        Worry::Unlisted(near) => (
+            s("這個字不在選單裡。", "This isn’t in the list."),
+            near.as_ref().map(|n| if zh { format!("改成「{n}」") } else { format!("Make it “{n}”") }).unwrap_or_default(),
         ),
         Worry::Short(a, _) => (if zh { format!("{a} 沒有加進去。") } else { format!("{a} isn’t included.") }, s("一起加", "Include it")),
         Worry::Fault { fault, from, odd, words } => {
