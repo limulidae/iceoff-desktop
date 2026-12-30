@@ -23,7 +23,10 @@ public static class Screen {
     P p = new P { X = x < 0 ? r.R_ + x : x, Y = y < 0 ? r.B + y : y };
     ClientToScreen(w, ref p);
     SetForegroundWindow(w);
-    SetCursorPos(p.X, p.Y); System.Threading.Thread.Sleep(150);
+    At(p.X, p.Y);
+  }
+  public static void At(int x, int y) {
+    SetCursorPos(x, y); System.Threading.Thread.Sleep(150);
     mouse_event(2, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(60); mouse_event(4, 0, 0, 0, UIntPtr.Zero);
   }
 }
@@ -75,8 +78,9 @@ function Load {
     Start-Process explorer.exe $file
     Start-Sleep 6
     Picture "what Windows says" | Out-Host
-    # "Don't run" is the button that has the keys.
-    Send-Keys "{ESC}"
+    # "Don't run". The warning lies in the middle of what is left of the screen above the bar, and takes no keys.
+    $room = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    [Screen]::At($room.Width / 2 + 191, ($room.Height - 48) / 2 + 191)
     Start-Sleep 2
     Picture "after saying no" | Out-Host
     Unblock-File $file
