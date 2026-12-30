@@ -40,6 +40,7 @@ pub use reckon::all_functions;
 pub use rules::{Compare, Days, Dressed, Has, Mark, Rule, Rules, Signs, When};
 pub use sieve::{Among, FILTERED, Filter, Only, Span};
 pub use style::{Across, Down, Edge, Ink, Stroke, Style};
+pub use times::now;
 pub use times::this_year;
 pub use typed::{Typed, narrow, read as typed};
 pub use value::{Fault, Grid, Value};

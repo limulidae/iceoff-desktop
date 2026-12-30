@@ -20,7 +20,7 @@ pub fn brush<'a>(easel: &'a Easel, deck: &Deck, page: &Arc<Page>, nth: usize, de
         palette: deck.palette(page),
         theme: layout.theme.clone(),
     };
-    Brush { dense, easel, ground, light: Light::paper(), root: page.clone(), without: None, works: false }
+    Brush { bare: false, dense, easel, ground, light: Light::paper(), only: None, root: page.clone(), without: None, works: false }
 }
 
 /// Some pages, each on a page of its own.

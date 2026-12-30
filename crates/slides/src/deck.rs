@@ -299,10 +299,21 @@ pub enum Come {
     #[default]
     Cut,
     Fade,
-    Push,
-    Wipe,
+    /// Pushes the other one away.
+    Push(Toward),
+    /// Is uncovered from one side to the other.
+    Wipe(Toward),
     /// What is on both pages goes from one place to the other.
     Morph,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Toward {
+    #[default]
+    Left,
+    Up,
+    Right,
+    Down,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -351,6 +362,8 @@ pub struct Page {
     pub bare: bool,
     pub hidden: bool,
     pub come: Come,
+    /// After so many seconds the next one comes by itself.
+    pub stays: Option<f32>,
     /// What is seen only after so many presses: the thing, the paragraph if it is one alone, and the how manieth press.
     pub steps: Vec<Cue>,
     /// What is said while it is shown.
@@ -359,6 +372,21 @@ pub struct Page {
     pub part: Option<Arc<str>>,
     /// What was written, where the page was drawn from it.
     pub source: Option<Arc<Source>>,
+}
+
+impl Page {
+    /// How often one has to press until all of it is there.
+    pub fn presses(&self) -> usize {
+        self.steps.iter().map(|c| c.press).max().unwrap_or(0)
+    }
+
+    /// Whether a thing, or a paragraph of it, is there after so many presses.
+    pub fn is_there(&self, thing: u32, para: Option<usize>, press: usize) -> bool {
+        let mut own = self.steps.iter().filter(|c| c.thing == thing && c.para == para).peekable();
+        // What goes was there from the beginning, and what comes was not.
+        let first = own.peek().is_none_or(|c| c.goes);
+        own.rfind(|c| c.press <= press).map_or(first, |c| !c.goes)
+    }
 }
 
 /// Something comes or goes at a press.

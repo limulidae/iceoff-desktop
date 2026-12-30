@@ -64,6 +64,7 @@ struct Band {
     base: f32,
     em: f32,
     ink: Hsla,
+    para: usize,
     what: What,
 }
 
@@ -74,6 +75,9 @@ enum What {
     Behind,
 }
 
+/// Where a mark that is a picture stands, its file, and before which paragraph.
+pub type PictureMark = ([f32; 4], Arc<Vec<u8>>, usize);
+
 pub struct Text {
     glyphs: Vec<Glyph>,
     pub rows: Vec<Row>,
@@ -81,7 +85,7 @@ pub struct Text {
     /// What the paragraphs show, which is not always what is written in them.
     shown: Vec<String>,
     /// What stands before points.
-    marks: Vec<String>,
+    marks: Vec<(usize, String)>,
     /// The box the words stand in, inside its shape, before any turning: left, top, width, height.
     pub frame: [f32; 4],
     /// From the first line's top to the last one's foot, and as wide as the widest line.
@@ -91,7 +95,7 @@ pub struct Text {
     pub scale: f32,
     /// How much less there is between its lines.
     pub less: f32,
-    pictures: Vec<([f32; 4], Arc<Vec<u8>>)>,
+    pictures: Vec<PictureMark>,
     pub way: Way,
 }
 
@@ -396,10 +400,10 @@ impl Text {
                         made.glyphs.push(g);
                     }
                     if let Some(Mark::Text(t)) = dot {
-                        made.marks.push(t);
+                        made.marks.push((i, t));
                     }
                 } else if let Some(Mark::Picture(file)) = &dot {
-                    made.pictures.push(([begin, base - em * 0.78, em * 0.8, em * 0.8], file.clone()));
+                    made.pictures.push(([begin, base - em * 0.78, em * 0.8, em * 0.8], file.clone(), i));
                 }
             }
             if i + 1 < body.paras.len() {
@@ -541,7 +545,7 @@ impl Text {
                 let (Some(a), Some(b)) = (inside.first(), inside.last()) else { continue };
                 let (from, to) = (x + lines.spots[*a].x + more(*a), x + lines.spots[*b].x + lines.spots[*b].advance + more(*b));
                 let size = look.size.unwrap_or(18.) * scale;
-                let mut band = |what, ink| self.bands.push(Band { base: *y + base, em: size, ink, left: from, what, width: to - from });
+                let mut band = |what, ink| self.bands.push(Band { base: *y + base, em: size, ink, left: from, para, what, width: to - from });
                 if let Some(c) = &look.mark {
                     band(What::Behind, hsla(c.ink(&page.palette)));
                 }
@@ -645,16 +649,23 @@ impl Text {
     }
 
     fn says(&self, g: &Glyph) -> &str {
-        let of = if g.para >= MARK { self.marks.get(g.para - MARK) } else { self.shown.get(g.para) };
+        let of = if g.para >= MARK { self.marks.get(g.para - MARK).map(|m| &m.1) } else { self.shown.get(g.para) };
         of.and_then(|t| t.get(g.says.clone())).unwrap_or_default()
     }
 
     pub fn paint(&self, at: At, canvas: &mut dyn Canvas) {
-        for b in self.bands.iter().filter(|b| b.what == What::Behind) {
+        self.paint_some(at, None, canvas);
+    }
+
+    /// `only` says which paragraphs are painted, where it is not all of them.
+    pub fn paint_some(&self, at: At, only: Option<&[usize]>, canvas: &mut dyn Canvas) {
+        let is_in = |para: usize| only.is_none_or(|o| o.contains(&para));
+        for b in self.bands.iter().filter(|b| b.what == What::Behind && is_in(b.para)) {
             canvas.quad(fill(at.area(crate::set::Area { h: b.em * 1.2, w: b.width, x: b.left, y: b.base - b.em * 0.94 }), b.ink));
         }
         let mut before: Option<(usize, usize)> = None;
-        for g in &self.glyphs {
+        let of = |g: &Glyph| if g.para >= MARK { self.marks.get(g.para - MARK).map_or(0, |m| m.0) } else { g.para };
+        for g in self.glyphs.iter().filter(|g| only.is_none() || is_in(of(g))) {
             let key = (g.para, g.says.start);
             let says = if before == Some(key) { "" } else { self.says(g) };
             before = Some(key);
@@ -672,7 +683,7 @@ impl Text {
             }
             canvas.sign(at.point(g.x, g.y), at.len(g.em), g.ink, &sign);
         }
-        for b in self.bands.iter().filter(|b| b.what != What::Behind) {
+        for b in self.bands.iter().filter(|b| b.what != What::Behind && is_in(b.para)) {
             let thick = (b.em / 16.).max(0.6);
             let y = b.base + if b.what == What::Under { b.em * 0.1 } else { -b.em * 0.3 };
             canvas.quad(fill(at.area(crate::set::Area { h: thick, w: b.width, x: b.left, y }), b.ink));
@@ -680,7 +691,7 @@ impl Text {
     }
 
     /// Marks of points that are pictures: where, and their files.
-    pub fn pictures(&self) -> &[([f32; 4], Arc<Vec<u8>>)] {
+    pub fn pictures(&self) -> &[PictureMark] {
         &self.pictures
     }
 }

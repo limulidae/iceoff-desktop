@@ -59,3 +59,26 @@ Picture "book print"
 $app.Refresh()
 if ($app.HasExited) { Get-Content look\errors2.txt; throw "iceoff closed by itself" }
 Stop-Process $app
+
+# And a presentation, while it is shown.
+$app = Start-Process target\debug\iceoff.exe -ArgumentList .github\look\talk.pptx -NoNewWindow -PassThru -RedirectStandardError look\errors3.txt
+Start-Sleep 8
+$shell.AppActivate($app.Id) | Out-Null
+Start-Sleep 1
+Picture "deck"
+[System.Windows.Forms.SendKeys]::SendWait("{F5}")
+Start-Sleep 3
+[System.Windows.Forms.SendKeys]::SendWait("{RIGHT}")
+Start-Sleep 1
+[System.Windows.Forms.SendKeys]::SendWait("{RIGHT}")
+Start-Sleep 1
+Picture "deck shown"
+[System.Windows.Forms.SendKeys]::SendWait("s")
+Start-Sleep 3
+Picture "deck speaker"
+[System.Windows.Forms.SendKeys]::SendWait("{ESC}")
+Start-Sleep 2
+Picture "deck after"
+$app.Refresh()
+if ($app.HasExited) { Get-Content look\errors3.txt; throw "iceoff closed by itself" }
+Stop-Process $app

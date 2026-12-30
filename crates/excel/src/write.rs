@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use iceoff_calc::{Area, At, Book, Cell, Columns, FILTERED, Fault, Filter, Name, Row, Sheet, Style, Value, What};
-use iceoff_office::package::{Changes, before_end};
+use iceoff_office::package::{Changes, before_end, with_part};
 use iceoff_office::raw::{children, escaped, inside, open};
 
 use crate::looks::{MAIN, dressed, own, with};
@@ -180,7 +180,7 @@ impl Excel {
         let add = |kind: &str, name: &str, of: &str, relations: &mut iceoff_office::package::Relations, types: &mut String| {
             let part = format!("{folder}{name}");
             relations.add(kind, &part, name, false);
-            *types = before_end(types, &format!("<Override PartName=\"/{part}\" ContentType=\"{KIND}.{of}+xml\"/>"));
+            *types = with_part(types, &part, &format!("{KIND}.{of}+xml"));
             part
         };
         if let Some(new) = new {

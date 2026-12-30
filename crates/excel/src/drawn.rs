@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use iceoff_calc::{Book, Drawing, Feed, Graph, Reach, Seen, Sheet, Sketch, Source, Spot};
 use iceoff_chart::{Colour, DAY, Kind, Series, Stack};
-use iceoff_office::package::{Changes, Package, Relations, before_end};
+use iceoff_office::package::{Changes, Package, Relations, before_end, with_part};
 use iceoff_office::raw::escaped;
 
 use crate::charts::EMU;
@@ -66,7 +66,7 @@ impl Desk<'_> {
     }
 
     fn note(&mut self, part: &str, kind: &str) {
-        *self.types = before_end(self.types, &format!("<Override PartName=\"/{part}\" ContentType=\"{kind}\"/>"));
+        *self.types = with_part(self.types, part, kind);
     }
 
     /// Everything that lies on a sheet. `was` is how it was in the file.

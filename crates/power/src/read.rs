@@ -10,7 +10,7 @@ use iceoff_office::{child, said};
 use iceoff_slides::{Cell, Row};
 use iceoff_slides::{
     Come, Cue, Deck, Figure, Fill, Flags, Form, Holder, Layout, Levels, Line, Link, Look, Origin, Own, OwnPath, OwnStep, Page, Palette, Picture,
-    Place, Role, Shade, Shadow, Shape, Table, TableLook, Thing, Tie, What, Zone,
+    Place, Role, Shade, Shadow, Shape, Table, TableLook, Thing, Tie, Toward, What, Zone,
 };
 use roxmltree::{Document, Node};
 
@@ -702,13 +702,25 @@ fn sheet<'a, 'i>(d: &'a Document<'i>) -> anyhow::Result<(Node<'a, 'i>, Node<'a, 
 fn come(root: Node) -> Come {
     let t = root.descendants().find(|n| name(*n) == "transition");
     let Some(kind) = t.and_then(|t| elements(t).find(|e| !matches!(name(*e), "sndAc" | "extLst"))) else { return Come::Cut };
+    let toward = match said(kind, "dir") {
+        Some("u" | "lu" | "ru") => Toward::Up,
+        Some("r") => Toward::Right,
+        Some("d" | "ld" | "rd") => Toward::Down,
+        _ => Toward::Left,
+    };
     match name(kind) {
         "cut" => Come::Cut,
-        "push" | "cover" | "pull" | "pan" => Come::Push,
-        "wipe" | "split" | "blinds" | "strips" | "comb" => Come::Wipe,
+        "push" | "cover" | "pull" | "pan" => Come::Push(toward),
+        "wipe" | "split" | "blinds" | "strips" | "comb" => Come::Wipe(toward),
         "morph" => Come::Morph,
         _ => Come::Fade,
     }
+}
+
+/// How long a page stays, where nobody is to press. The times of a rehearsal are not meant: a talk goes as fast as whoever speaks.
+fn stays(root: Node) -> Option<f32> {
+    let t = root.descendants().find(|n| name(*n) == "transition" && said(*n, "advClick") == Some("0"))?;
+    said(t, "advTm")?.parse::<f32>().ok().map(|t| t / 1000.)
 }
 
 /// What comes and goes at which press.
@@ -950,6 +962,7 @@ impl<'a> Reader<'a> {
             palette,
             part: Some(part.into()),
             source: None,
+            stays: stays(root),
             steps: steps(root),
             things: things.into_iter().map(Arc::new).collect(),
         })

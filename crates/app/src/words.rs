@@ -26,6 +26,10 @@ pub fn is_chinese() -> bool {
 }
 
 /// Whether files from before Unicode are likely to be in the Chinese of Taiwan.
+pub fn page_of(n: usize, all: usize) -> String {
+    if is_chinese() { format!("第 {n} 頁，共 {all} 頁") } else { format!("Page {n} of {all}") }
+}
+
 pub fn is_taiwan() -> bool {
     let l = locale();
     is_chinese() && !["-CN", "-SG", "-Hans"].iter().any(|e| l.contains(e))
@@ -112,6 +116,35 @@ words! {
     deck_kept: "Saved into the PowerPoint file. How it was before is kept too", "存回 PowerPoint 檔了，打開前的樣子也留著";
     untitled_deck: "Untitled presentation", "未命名簡報";
     new_deck: "New presentation", "新的簡報";
+    show: "Show", "放映";
+    show_here: "Show from this page", "從這一頁放映";
+    show_all: "Show from the beginning", "從頭放映";
+    show_inside: "Show in a window, for video calls", "在視窗裡放映，視訊會議用";
+    stop_showing: "Stop showing", "結束放映";
+    speaker: "Your own view, with notes", "講者畫面，看得到講稿";
+    next_page: "Next", "下一頁";
+    page_back: "Back", "上一頁";
+    all_pages: "All pages", "全部頁面";
+    find_page: "Words or a page number", "找字，或打頁碼";
+    no_page: "Nothing like that on any page", "沒有一頁有這些字";
+    covered: "The screen is dark. Press any key to go on.", "螢幕暫時關掉了，按下一頁就回來";
+    go_light: "Light up again", "打開畫面";
+    go_dark: "Darken", "先關掉畫面";
+    swap_screens: "Swap screens", "對調螢幕";
+    notes_ghost: "Notes: what you want to say to this page. Only you see them", "講稿：這一頁想說的話，放映時只有你看得到";
+    comes_how: "From page to page", "換頁的時候";
+    comes_cut: "At once", "直接換";
+    comes_fade: "Softly", "淡入";
+    comes_push: "Push", "推過去";
+    comes_morph: "Grow into it", "變形";
+    one_by_one: "Points come one by one", "重點一個一個出現";
+    on_this_page: "This page", "這一頁";
+    on_all_pages: "All pages", "全部頁面";
+    comes_next: "Next", "接下來";
+    last_page: "This is the last page", "這是最後一頁";
+    notes: "Notes", "講稿";
+    no_notes: "No notes for this page. They can be written below the page before you show it.", "這一頁沒有講稿。平常可以在頁面下面先寫好。";
+    from_zero: "Start the clock again", "重新計時";
     old_power: "This is a PowerPoint file from before 2007 (.ppt). iceoff can’t open it yet", "這是 2007 年以前的 PowerPoint 檔（.ppt），iceoff 還打不開";
     untitled: "Untitled", "未命名文件";
     untitled_book: "Untitled sheet", "未命名試算表";
@@ -226,6 +259,10 @@ words! {
     print_it: "Print", "列印";
     print_or_pdf: "Print or PDF…", "列印或做成 PDF…";
     print_what: "What", "印哪些";
+    on_paper: "On each sheet", "一張紙上";
+    one_a_sheet: "One page", "一頁";
+    four_a_sheet: "Four pages", "四頁";
+    with_notes: "One page with its notes", "一頁，下面是講稿";
     copies: "Copies", "份數";
     both_sides: "Both sides of the paper", "紙的兩面都印";
     looking: "Looking for printers…", "正在找印表機…";

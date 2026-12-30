@@ -5,6 +5,7 @@ mod empty;
 mod figure;
 mod read;
 mod say;
+mod shown;
 mod store;
 mod styles;
 #[cfg(test)]

@@ -225,6 +225,18 @@ impl Relations {
     }
 }
 
+/// The list of what every part is, with one more. Some files still speak of parts that are long gone, and no part may be named twice.
+pub fn with_part(types: &str, part: &str, kind: &str) -> String {
+    let mut types = types.to_owned();
+    let name = format!("partname=\"/{part}\"").to_ascii_lowercase();
+    while let Some(at) = types.to_ascii_lowercase().find(&name) {
+        let from = types[..at].rfind('<').unwrap_or(at);
+        let Some(to) = types[at..].find('>').map(|n| at + n + 1).filter(|to| types[..*to].ends_with("/>")) else { break };
+        types.replace_range(from..to, "");
+    }
+    before_end(&types, &format!("<Override PartName=\"/{part}\" ContentType=\"{kind}\"/>"))
+}
+
 /// XML with something put in before its last tag closes.
 pub fn before_end(xml: &str, new: &str) -> String {
     let end = xml.trim_end();
@@ -254,4 +266,17 @@ fn inside(folder: &str, to: &str) -> String {
         }
     }
     all.join("/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::with_part;
+
+    #[test]
+    fn a_part_is_named_once() {
+        let was = "<Types><Override PartName=\"/a/B.xml\" ContentType=\"old\"/><Override PartName=\"/c.xml\" ContentType=\"c\"/></Types>";
+        let is = "<Types><Override PartName=\"/c.xml\" ContentType=\"c\"/><Override PartName=\"/a/b.xml\" ContentType=\"new\"/></Types>";
+        assert_eq!(with_part(was, "a/b.xml", "new"), is);
+        assert_eq!(with_part(is, "a/b.xml", "new"), is);
+    }
 }

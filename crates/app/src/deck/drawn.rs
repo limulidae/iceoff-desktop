@@ -315,6 +315,7 @@ impl Stage {
         }
         let n = self.page;
         self.deck.pages[n] = page;
+        self.keep_step();
         self.picked.retain(|id| self.deck.pages[n].thing(*id).is_some());
         if let Some(para) = self.then_pick.take().filter(|_| self.typing.is_none()) {
             // What is said under a point belongs to its card.
@@ -803,7 +804,7 @@ fn written(page: &Page) -> Option<u32> {
 }
 
 /// Which point something was drawn for.
-fn point_of(t: &Thing) -> Option<usize> {
+pub fn point_of(t: &Thing) -> Option<usize> {
     if !iceoff_sketch::is_drawn(t) {
         return None;
     }

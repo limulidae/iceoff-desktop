@@ -10,15 +10,17 @@ use gpui::{
     svg,
 };
 use iceoff_doc::Trait;
-use iceoff_slides::{Affine, Align, Anchor, Body, Colour, Deck, Form, Mod, Slot, Spot, What};
+use iceoff_slides::{Affine, Align, Anchor, Body, Colour, Come, Deck, Form, Mod, Slot, Spot, Toward, What};
 
 use super::keep::{self, Keep};
+use super::notes::Notes;
 use super::scene::Target;
 use super::sheet::Sheet;
+use super::show::{Over, Present, Show};
 use super::stage::{Act, Points, Stage, Told};
 use super::strip::{self, Strip};
 use super::typing::{Typing, has};
-use crate::bar::{button, framed, is_night, pressable};
+use crate::bar::{button, framed, hint, is_night, pressable};
 use crate::canvas::{Canvas, hsla};
 use crate::field::{Field, Said};
 use crate::frame::{self, below};
@@ -41,6 +43,8 @@ enum Open {
     Things,
     More,
     Points,
+    /// How it is shown.
+    Present,
     Renew,
     Shape,
     Size,
@@ -51,6 +55,7 @@ type Found = (usize, Target, std::ops::Range<Spot>);
 
 pub struct Podium {
     stage: Entity<Stage>,
+    notes: Entity<Notes>,
     keep: Arc<Mutex<Keep>>,
     path: Option<PathBuf>,
     before: Option<PathBuf>,
@@ -66,6 +71,11 @@ pub struct Podium {
     rest: FocusHandle,
     leaving: Option<Task<()>>,
     chosen: bool,
+    showing: Option<(Show, Subscription)>,
+    pub sheaf: Option<super::print::Sheaf>,
+    pub printing: Option<Task<()>>,
+    /// The file that was just made of it.
+    made: Option<PathBuf>,
     _heard: Vec<Subscription>,
 }
 
@@ -132,12 +142,17 @@ impl Podium {
             found: (vec![], 0),
             keep: Arc::new(Mutex::new(keep)),
             leaving: None,
+            made: None,
+            notes: cx.new(|cx| Notes::new(stage.clone(), window, cx)),
             open: None,
             path,
             place: None,
             pressed: None,
+            printing: None,
             rest: cx.focus_handle(),
             saving: None,
+            sheaf: None,
+            showing: None,
             sorry: None,
             stage,
             unsaved: false,
@@ -149,7 +164,15 @@ impl Podium {
         self.path.as_deref()
     }
 
-    fn name(&self, cx: &App) -> String {
+    pub fn stage(&self) -> &Entity<Stage> {
+        &self.stage
+    }
+
+    pub fn close_menu(&mut self) {
+        self.open = None;
+    }
+
+    pub fn name(&self, cx: &App) -> String {
         let now = keep::title(&self.stage.read(cx).deck);
         match self.path.as_deref().and_then(Path::file_stem) {
             Some(s) => s.to_string_lossy().into_owned(),
@@ -270,6 +293,9 @@ impl Podium {
         if let Some(f) = &self.finding {
             f.update(cx, |f, _| f.light = light);
         }
+        if let Some(sheaf) = &self.sheaf {
+            sheaf.lit(light, cx);
+        }
         cx.notify();
     }
 
@@ -349,6 +375,53 @@ impl Podium {
             let _ = this.update(cx, |d, cx| d.stage.update(cx, |s, cx| files.iter().for_each(|f| s.put_picture(f, cx))));
         })
         .detach();
+    }
+
+    /// Says that a file was made, and how to get to it.
+    pub fn tell(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.sorry = None;
+        self.made = Some(path);
+        self.leaving = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(15)).await;
+            let _ = this.update(cx, |d, cx| {
+                d.made = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn made(&self, light: Light, cx: &mut Context<Self>) -> Option<Div> {
+        let this = cx.weak_entity();
+        let card = crate::press::made(self.made.as_deref()?, 0, light, move |_, cx| {
+            let _ = this.update(cx, |d, cx| {
+                d.made = None;
+                cx.notify();
+            });
+        });
+        Some(div().absolute().bottom(px(62.)).left_0().right_0().flex().justify_center().child(card))
+    }
+
+    // Showing
+
+    fn present(&mut self, how: &Present, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = None;
+        self.stage.update(cx, |s, cx| s.leave_words(cx));
+        let s = self.stage.read(cx);
+        if s.deck.pages.is_empty() || self.showing.is_some() {
+            return;
+        }
+        let page = if *how == Present::All { 0 } else { s.page };
+        let show = Show::start(s.deck.clone(), page, self.name(cx), *how == Present::Inside, window, cx);
+        let heard = cx.subscribe_in(&show.play, window, |d, _, over: &Over, window, cx| {
+            d.showing = None;
+            d.stage.update(cx, |s, cx| s.open(over.0, cx));
+            window.activate_window();
+            window.focus(&d.stage.focus_handle(cx), cx);
+            cx.notify();
+        });
+        self.showing = Some((show, heard));
+        cx.notify();
     }
 
     // Finding
@@ -527,7 +600,7 @@ impl Podium {
         let wide = self.place.map_or(1240., |p| f32::from(p.get_bounds().size.width));
         let mac = cfg!(target_os = "macos");
         let newer = !matches!(renew::the(cx).read(cx).stage, Newer::Quiet);
-        let room = wide - 4. * 33. - if mac { 10. } else { 140. } - if newer { 130. } else { 0. } - 60. - if mac { 78. } else { 8. };
+        let room = wide - 4. * 33. - 110. - if mac { 10. } else { 140. } - if newer { 130. } else { 0. } - 60. - if mac { 78. } else { 8. };
         let named = (room - if self.stage.read(cx).can_dress() { 643. } else { 610. }).clamp(72., 260.);
         (room - named, named)
     }
@@ -543,6 +616,21 @@ impl Podium {
         let does = |icon: &'static str, tip: &str, key: String, what: Do, can: bool| {
             let b = button(icon, format!("{tip}  {key}"), false, light).on_click(cx.listener(move |d, _, window, cx| d.act(&what, window, cx)));
             div().when(!can, |d| d.opacity(0.35)).child(b)
+        };
+        let half = |id: &'static str| {
+            let keeps = |_: &gpui::MouseDownEvent, window: &mut Window, cx: &mut App| {
+                window.prevent_default();
+                cx.stop_propagation();
+            };
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .h_full()
+                .cursor_pointer()
+                .hover(|d| d.bg(gpui::white().opacity(0.14)))
+                .active(|d| d.opacity(0.7))
+                .on_mouse_down(gpui::MouseButton::Left, keeps)
         };
         frame::bar(window, light)
             .child(
@@ -575,6 +663,35 @@ impl Podium {
                     .flex()
                     .items_center()
                     .gap(px(1.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .h(px(32.))
+                            .mr(px(8.))
+                            .rounded(px(7.))
+                            .overflow_hidden()
+                            .bg(light.accent)
+                            .text_color(gpui::white())
+                            .child(
+                                half("present")
+                                    .pl(px(8.))
+                                    .pr(px(8.))
+                                    .gap(px(5.))
+                                    .tooltip(hint(format!("{}  {}", words::show_here(), keys("⌘↩", "Shift+F5")), light))
+                                    .child(svg().path("play").size(px(18.)).flex_none().text_color(gpui::white()))
+                                    .child(words::show())
+                                    .on_click(cx.listener(|d, _, window, cx| d.present(&Present::Here, window, cx))),
+                            )
+                            .child(div().w(px(1.)).h(px(18.)).bg(gpui::white().opacity(0.3)))
+                            .child(
+                                half("present-how")
+                                    .px(px(4.))
+                                    .child(svg().path("down").size(px(16.)).flex_none().text_color(gpui::white()))
+                                    .on_click(cx.listener(|d, e: &ClickEvent, _, cx| d.opens(Open::Present, below(e.position()), cx))),
+                            ),
+                    )
                     .child(
                         button("find", format!("{}  {}", words::find(), keys("⌘F", "Ctrl+F")), self.finding.is_some(), light).on_click(
                             cx.listener(|d, _, window, cx| if d.finding.is_some() { d.stop_finding(window, cx) } else { d.find(window, cx) }),
@@ -808,6 +925,62 @@ impl Podium {
         div().p(px(8.)).w(px(2. * (WIDE + 12.) + 20.)).flex().flex_wrap().gap(px(2.)).children((0..all.len()).map(one))
     }
 
+    /// Everything about showing it: from where, and how pages and their points come.
+    fn presents(&self, light: Light, cx: &Context<Self>) -> Div {
+        let s = self.stage.read(cx);
+        let line = || div().h(px(1.)).mx(px(9.)).my(px(6.)).bg(light.line);
+        let row = |id: &'static str, icon: &'static str, name: &str, key: String, how: Present| {
+            pressable(id, false, light)
+                .w_full()
+                .h(px(34.))
+                .px(px(9.))
+                .gap(px(9.))
+                .child(svg().path(icon).size(px(20.)).flex_none().text_color(light.ink.opacity(0.82)))
+                .child(div().flex_1().child(name.to_owned()))
+                .child(div().text_size(px(12.)).text_color(light.faint).child(key))
+                .on_click(cx.listener(move |d, _, window, cx| d.present(&how, window, cx)))
+        };
+        let head = |t: &str| div().px(px(10.)).pt(px(4.)).pb(px(5.)).text_size(px(12.)).text_color(light.faint).child(t.to_owned());
+        let pill = |id: (&'static str, usize), name: &str, on: bool| {
+            pressable("pill", on, light)
+                .id(id)
+                .h(px(30.))
+                .px(px(11.))
+                .border_1()
+                .border_color(if on { light.accent } else { light.line })
+                .when(on, |d| d.text_color(light.accent))
+                .child(name.to_owned())
+        };
+        let mut card = div()
+            .p(px(5.))
+            .w(px(312.))
+            .child(row("show-all", "play", words::show_all(), keys("F5", "F5"), Present::All))
+            .child(row("show-here", "slides", words::show_here(), keys("⌘↩", "Shift+F5"), Present::Here))
+            .child(row("show-inside", "notes", words::show_inside(), String::new(), Present::Inside));
+        if let Some(now) = s.comes() {
+            let ways = [
+                (words::comes_cut(), Come::Cut),
+                (words::comes_fade(), Come::Fade),
+                (words::comes_push(), Come::Push(Toward::Left)),
+                (words::comes_morph(), Come::Morph),
+            ];
+            let all = ways.into_iter().enumerate().map(|(i, (name, how))| {
+                pill(("come", i), name, now == how).on_click(cx.listener(move |d, _, _, cx| d.stage.update(cx, |s, cx| s.come(how, cx))))
+            });
+            card = card.child(line()).child(head(words::comes_how())).child(div().px(px(8.)).pb(px(6.)).flex().flex_wrap().gap(px(5.)).children(all));
+        }
+        let steps = [(false, words::on_this_page()), (true, words::on_all_pages())];
+        let steps: Vec<_> = steps.into_iter().filter_map(|(all, name)| Some((all, name, s.is_stepped(all)?))).collect();
+        if !steps.is_empty() {
+            let all = steps.into_iter().map(|(all, name, on)| {
+                pill(("step", usize::from(all)), name, on)
+                    .on_click(cx.listener(move |d, _, _, cx| d.stage.update(cx, |s, cx| s.step_points(all, !on, cx))))
+            });
+            card = card.child(line()).child(head(words::one_by_one())).child(div().px(px(8.)).pb(px(6.)).flex().gap(px(5.)).children(all));
+        }
+        card
+    }
+
     fn documents(&self, light: Light, cx: &mut Context<Self>) -> Div {
         let line = || div().h(px(1.)).mx(px(9.)).my(px(5.)).bg(light.line);
         let one = |id: &'static str, icon: &'static str, name: &'static str, key: String| {
@@ -839,6 +1012,9 @@ impl Podium {
                 d.open = None;
                 window.dispatch_action(Box::new(shelf::Open), cx);
             })));
+        list = list
+            .child(line())
+            .child(one("print", "print", words::print_or_pdf(), keys("⌘P", "Ctrl+P")).on_click(cx.listener(|d, _, window, cx| d.print(window, cx))));
         if let Some(before) = self.before.clone() {
             list = list.child(one("before", "undo", words::see_before(), String::new()).on_click(cx.listener(move |d, _, _, cx| {
                 d.open = None;
@@ -934,6 +1110,7 @@ impl Podium {
                     .child(one("counted", "number", words::numbers(), Points::Numbers))
                     .child(one("no-points", "wrap", words::body(), Points::None))
             }
+            Open::Present => self.presents(light, cx),
             Open::Renew => frame::renewal(
                 light,
                 cx.listener(|d, _, _, cx| {
@@ -1031,7 +1208,16 @@ impl Render for Podium {
                     .bg(light.note)
                     .child(Strip { stage: stage.clone() }),
             )
-            .child(div().flex_1().min_w_0().h_full().child(Sheet { stage }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(div().flex_1().min_h_0().w_full().child(Sheet { stage }))
+                    .child(self.notes.clone()),
+            )
             .children(finder);
         let inner = div()
             .size_full()
@@ -1047,8 +1233,13 @@ impl Render for Podium {
             .child(body)
             .on_action(cx.listener(Self::asked))
             .on_action(cx.listener(Self::show_file))
+            .on_action(cx.listener(Self::present))
+            .on_action(cx.listener(|d, _: &shelf::Print, window, cx| d.print(window, cx)))
+            .on_action(cx.listener(|d, _: &shelf::MakePdf, window, cx| d.print(window, cx)))
             .on_action(cx.listener(Self::close_window))
             .children(menu)
+            .children(self.sheaf(light, window, cx))
+            .children(self.made(light, cx))
             .children(self.sorry.clone().map(|s| frame::toast(s, light).bottom(px(104.))))
             .children(still.then(|| frame::resting(&self.rest, light)));
         framed(inner, true, light, window)

@@ -126,6 +126,8 @@ pub enum Kind {
     /// Letters of one paragraph.
     Letters(Target, usize),
     Nudge(Vec<u32>),
+    /// What is said to a page.
+    Notes(u32),
     Dress(Vec<u32>, &'static str),
 }
 
@@ -171,6 +173,8 @@ pub struct Stage {
     pub stale: Option<Stale>,
     /// The point that is chosen as soon as the page has been drawn again.
     pub then_pick: Option<usize>,
+    /// The page whose points come one by one, and how they do.
+    pub stepped: Option<(u32, Vec<iceoff_slides::Cue>)>,
     /// Pages that stay as they were written, because somebody wanted it so.
     pub left_alone: std::collections::HashSet<u32>,
     pub looks: Looks,
@@ -242,6 +246,7 @@ impl Stage {
             picked: vec![],
             redo: vec![],
             stale: None,
+            stepped: None,
             then_pick: None,
             strip: Bounds::default(),
             strip_at: 0.,
@@ -294,6 +299,7 @@ impl Stage {
     }
 
     pub fn changed(&mut self, cx: &mut Context<Self>) {
+        self.keep_step();
         self.version += 1;
         // While an input method is still making up its mind there is nothing to keep.
         if self.typing.as_ref().is_none_or(|t| t.making.is_none()) {
@@ -446,7 +452,8 @@ impl Stage {
 
     pub fn new_page(&mut self, cx: &mut Context<Self>) {
         self.settle(cx);
-        let new = Arc::new(self.page_like(self.page));
+        let come = self.now().map_or_else(Default::default, |p| p.come);
+        let new = Arc::new(Page { come, ..self.page_like(self.page) });
         self.note(Kind::One);
         let at = (self.page + 1).min(self.deck.pages.len());
         self.deck.pages.insert(at, new);

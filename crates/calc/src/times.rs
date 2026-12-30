@@ -190,7 +190,7 @@ fn weeknum(v: &[Value]) -> Result<f64, Fault> {
     Ok(((d - start + into) / 7 + 1) as f64)
 }
 
-fn now() -> f64 {
+pub fn now() -> f64 {
     let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0., |d| d.as_secs_f64());
     (since + crate::book::zone() as f64) / 86_400. + 25_569.
 }

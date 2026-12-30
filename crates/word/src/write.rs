@@ -16,7 +16,9 @@ use crate::fresh;
 use crate::raw::{self, PARA, RUN, escaped, letters};
 use crate::read::{Counts, Origin, body, elements, joined, settings, span, within};
 use crate::styles::{Says, Styles, child, said, val};
-use iceoff_office::package::{Changes, Relations, before_end};
+use iceoff_office::package::{Changes, Relations, before_end, with_part};
+
+const TYPES: &str = "[Content_Types].xml";
 
 pub struct Writer<'a> {
     word: &'a Word,
@@ -417,15 +419,19 @@ impl<'a> Writer<'a> {
     }
 
     fn kind_of_part(&mut self, place: &str, kind: &str) {
-        self.types(&format!("<Override PartName=\"/{place}\" ContentType=\"{kind}\"/>"));
+        let types = with_part(&self.had_types(), place, kind);
+        self.changes.insert(TYPES.into(), types.into_bytes());
+    }
+
+    fn had_types(&self) -> String {
+        let made = self.changes.get(TYPES).map(|b| String::from_utf8_lossy(b).into_owned());
+        made.or_else(|| self.word.package.text(TYPES)).unwrap_or_default()
     }
 
     fn types(&mut self, new: &str) {
-        const PLACE: &str = "[Content_Types].xml";
-        let had =
-            self.changes.get(PLACE).map(|b| String::from_utf8_lossy(b).into_owned()).or_else(|| self.word.package.text(PLACE)).unwrap_or_default();
+        let had = self.had_types();
         if !had.contains(new) {
-            self.changes.insert(PLACE.into(), before_end(&had, new).into_bytes());
+            self.changes.insert(TYPES.into(), before_end(&had, new).into_bytes());
         }
     }
 

@@ -120,6 +120,9 @@ impl<'a> Store<'a> {
     }
 
     pub fn is(&mut self, part: &str, kind: &str) {
+        // Some files still speak of parts that are long gone.
+        let same = |e: &El| e.said("PartName").is_some_and(|n| n.trim_start_matches('/').eq_ignore_ascii_case(part));
+        self.types.kids.retain(|k| !matches!(k, iceoff_office::tree::Kid::El(e) if same(e)));
         self.types =
             std::mem::take(&mut self.types).holding([El::new("Override").saying("PartName", format!("/{part}")).saying("ContentType", kind)]);
         self.types_changed = true;

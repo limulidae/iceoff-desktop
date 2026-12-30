@@ -10,6 +10,7 @@ use iceoff_slides::{Body, Cell, Deck, Fill, Form, Holder, Origin, Page, Picture,
 
 use crate::Power;
 use crate::say::{self, DRAWN, FILL, Pen, emu};
+use crate::shown;
 use crate::store::Store;
 
 const KIND: &str = "application/vnd.openxmlformats-officedocument.presentationml";
@@ -751,6 +752,23 @@ impl Power {
         let mut there = HashMap::new();
         numbers(&root, &mut there);
         timing(&mut root, &there);
+        let nothing = Page::default();
+        let w = was.map_or(&nothing, |w| &**w);
+        if w.come != now.come {
+            shown::come(&mut root, now.come);
+        }
+        if w.steps != now.steps {
+            let mut shapes = HashSet::new();
+            root.each(&mut |e| {
+                if e.is("sp") {
+                    shapes.extend(e.child("nvSpPr").and_then(|n| n.child("cNvPr")).and_then(|c| c.said("id")?.parse::<u32>().ok()));
+                }
+            });
+            shown::steps(&mut root, &now.steps, &shapes);
+        }
+        if w.notes != now.notes {
+            shown::notes(pen.store, part, &mut pen.ties, &self.part, &now.notes)?;
+        }
         root.without(&|e| (e.is("stCxn") || e.is("endCxn")) && e.said("id").is_some_and(|i| !there.contains_key(i)));
         // A link goes nowhere when its page is gone.
         let gone: HashSet<&str> = pen.ties.all.iter().filter(|r| lost.contains_key(&*r.to)).map(|r| r.id.as_str()).collect();

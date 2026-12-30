@@ -145,7 +145,7 @@ fn anew(t: &Thing, next: &mut u32) -> Thing {
     t
 }
 
-const WAYS: usize = 7;
+const WAYS: usize = 8;
 
 type Goes<'a> = &'a dyn Fn(&Option<Arc<Link>>) -> Option<Arc<Link>>;
 
@@ -266,6 +266,13 @@ fn change(deck: &mut Deck, how: usize) {
             let things = vec![Arc::new(Thing { name: "字".into(), ..Thing::new(2, Place::new(10., 20., 300., 40.), What::Shape(text)) })];
             deck.pages.push(Arc::new(Page { id, layout: deck.pages[0].layout, things, ..Page::default() }));
         }
+        // How it is shown, and what is said.
+        7 => each(deck, &|p| {
+            p.come = if p.come == Come::Morph { Come::Fade } else { Come::Morph };
+            p.notes.push("說 <這個> & that".into());
+            let cue = |(i, t): (usize, &Arc<Thing>)| Cue { goes: i == 2, para: None, press: 1 + i / 2, thing: t.id };
+            p.steps = p.things.iter().take(4).enumerate().map(cue).collect();
+        }),
         // Everything as if no file had it yet.
         _ => each(deck, &|p| {
             for t in &mut p.things {
@@ -371,6 +378,17 @@ fn tried(file: &[u8], how: usize) -> Option<anyhow::Result<Vec<u8>>> {
         }
         deck.pages.iter_mut().flat_map(|p| &mut Arc::make_mut(p).things).for_each(|t| links(Arc::make_mut(t), &to));
         for (i, (a, b)) in deck.pages.iter().zip(&found.pages).enumerate() {
+            if how == 7 {
+                anyhow::ensure!(
+                    (a.come, &a.steps, &a.notes) == (b.come, &b.steps, &b.notes),
+                    "page {}: {:?} {:?}, {:?} {:?} wanted",
+                    i + 1,
+                    b.steps,
+                    b.notes,
+                    a.steps,
+                    a.notes
+                );
+            }
             if let Some(d) = difference(a, b) {
                 anyhow::bail!("page {}: {d}", i + 1);
             }
@@ -438,6 +456,32 @@ fn a_new_one_is_written_and_read_again() {
     assert!(!package.has("ppt/slides/slide1.xml") && package.has("ppt/slides/slide2.xml"));
     let names = package.names();
     assert!(names.iter().all(|n| !package.text(n).unwrap_or_default().contains("第一季")));
+}
+
+#[test]
+fn how_it_is_shown_is_written_and_read_again() {
+    let (power, mut deck) = new_one();
+    let mut first = page(&deck, 256, 1, &["One", "Two"]);
+    let one = Arc::make_mut(&mut first);
+    let id = one.things[1].id;
+    one.notes = vec!["Ask them & wait".into(), "第二句\n換行".into()];
+    one.steps = vec![Cue { goes: false, para: Some(0), press: 1, thing: id }, Cue { goes: false, para: None, press: 2, thing: one.things[0].id }];
+    let mut second = page(&deck, 257, 1, &["Three", "Four"]);
+    Arc::make_mut(&mut second).come = Come::Morph;
+    let mut third = page(&deck, 258, 1, &["Five", "Six"]);
+    Arc::make_mut(&mut third).come = Come::Push(Toward::Up);
+    deck.pages = vec![first, second, third];
+    let file = power.save(&deck).expect("written");
+    let (power, mut again) = Power::open(file).expect("read");
+    let told = |d: &Deck| d.pages.iter().map(|p| (p.come, p.steps.clone(), p.notes.clone())).collect::<Vec<_>>();
+    assert_eq!(told(&again), told(&deck));
+    // And once more, where it is there already.
+    let p = Arc::make_mut(&mut again.pages[0]);
+    (p.come, p.steps, p.notes) = (Come::Fade, vec![], vec!["Ask them & wait".into()]);
+    Arc::make_mut(&mut again.pages[1]).come = Come::Cut;
+    Arc::make_mut(&mut again.pages[1]).notes = vec!["Now here".into()];
+    let last = Power::open(power.save(&again).expect("written")).expect("read").1;
+    assert_eq!(told(&last), told(&again));
 }
 
 #[test]

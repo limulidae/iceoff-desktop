@@ -2519,6 +2519,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "iceoff-ai",
+ "iceoff-awake",
  "iceoff-calc",
  "iceoff-chart",
  "iceoff-doc",
@@ -2552,6 +2553,14 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "iceoff-awake"
+version = "0.0.0"
+dependencies = [
+ "windows 0.61.3",
+ "zbus 5.19.2",
 ]
 
 [[package]]

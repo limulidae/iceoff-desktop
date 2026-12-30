@@ -65,7 +65,7 @@ macro_rules! icons {
     };
 }
 
-icons!("plus" "down" "before" "after" "bold" "italic" "underline" "strike" "marker" "bullet" "number" "task" "undo" "redo" "moon" "sun" "table" "picture" "quote" "row-add" "column-add" "row-remove" "column-remove" "head" "trash" "close" "minimize" "maximize" "check" "find" "up" "out" "link" "page" "folder" "drop" "print" "ink" "fill" "edges" "left" "middle" "right" "top" "centre" "bottom" "wrap" "merge" "sum" "grow" "shrink" "sheet" "more" "digit-more" "digit-less" "sieve" "pick" "chart" "chart-bars" "chart-lying" "chart-stack" "chart-whole" "chart-line" "chart-area" "chart-pie" "chart-ring" "digits" "title" "slides" "words-box" "shape" "stroke" "slide-add" "palette");
+icons!("plus" "down" "before" "after" "bold" "italic" "underline" "strike" "marker" "bullet" "number" "task" "undo" "redo" "moon" "sun" "table" "picture" "quote" "row-add" "column-add" "row-remove" "column-remove" "head" "trash" "close" "minimize" "maximize" "check" "find" "up" "out" "link" "page" "folder" "drop" "print" "ink" "fill" "edges" "left" "middle" "right" "top" "centre" "bottom" "wrap" "merge" "sum" "grow" "shrink" "sheet" "more" "digit-more" "digit-less" "sieve" "pick" "chart" "chart-bars" "chart-lying" "chart-stack" "chart-whole" "chart-line" "chart-area" "chart-pie" "chart-ring" "digits" "title" "slides" "words-box" "shape" "stroke" "slide-add" "palette" "play" "all-pages" "notes" "swap");
 
 /// What this start is about.
 #[derive(Default)]
@@ -305,6 +305,7 @@ fn keys(cx: &App) -> Vec<KeyBinding> {
     }
     made.extend(cell_keys(cx));
     made.extend(stage_keys(cx));
+    made.extend(deck::show::keys(cx));
     made
 }
 
@@ -351,6 +352,7 @@ fn cell_keys(cx: &App) -> Vec<KeyBinding> {
 
 fn stage_keys(cx: &App) -> Vec<KeyBinding> {
     use deck::Act;
+    use deck::show::Present;
     let stage = KeyBindingContextPredicate::parse("Stage").ok().map(Rc::new);
     [
         ("secondary-m", Act::NewPage),
@@ -368,7 +370,9 @@ fn stage_keys(cx: &App) -> Vec<KeyBinding> {
         ("secondary-[", Act::Front(false)),
     ]
     .into_iter()
-    .filter_map(|(key, what)| KeyBinding::load(key, Box::new(what), stage.clone(), false, None, cx).ok())
+    .map(|(key, what)| (key, Box::new(what) as Box<dyn gpui::Action>))
+    .chain([("f5", Box::new(Present::All) as Box<dyn gpui::Action>), ("shift-f5", Box::new(Present::Here)), ("cmd-enter", Box::new(Present::Here))])
+    .filter_map(|(key, what)| KeyBinding::load(key, what, stage.clone(), false, None, cx).ok())
     .collect()
 }
 

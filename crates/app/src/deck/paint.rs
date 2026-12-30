@@ -60,6 +60,10 @@ pub struct Brush<'a> {
     pub works: bool,
     /// The one whose words are painted by somebody else.
     pub without: Option<u32>,
+    /// Only some paragraphs, while they come one by one.
+    pub only: Option<Vec<usize>>,
+    /// Words without the shape they stand in.
+    pub bare: bool,
     pub light: Light,
 }
 
@@ -133,6 +137,14 @@ impl Brush<'_> {
 
     /// Everything of a page. `to` leads from its own points to those of the window.
     pub fn page(&self, deck: &Deck, p: &iceoff_slides::Page, to: Affine, canvas: &mut dyn Canvas) {
+        self.under(deck, p, to, canvas);
+        for t in &p.things {
+            self.thing(t, to, None, canvas);
+        }
+    }
+
+    /// What lies under everything of a page: its ground, and what all of its kind have.
+    pub fn under(&self, deck: &Deck, p: &iceoff_slides::Page, to: Affine, canvas: &mut dyn Canvas) {
         let layout = deck.layout(p);
         let (w, h) = deck.size;
         let mut all = iceoff_slides::Pen::default();
@@ -145,9 +157,6 @@ impl Brush<'_> {
             }
         }
         canvas.apart(false);
-        for t in &p.things {
-            self.thing(t, to, None, canvas);
-        }
     }
 
     /// `to` leads from what it lies in to the window; `group` is what a group of it is filled with.
@@ -161,6 +170,12 @@ impl Brush<'_> {
         }
         let own = at.affine().then(to);
         match &t.what {
+            What::Shape(s) if self.bare => {
+                if let Some(b) = s.body.as_ref().filter(|b| !b.is_empty()) {
+                    let [l, u, r, d] = s.form.draw(at.w, at.h).words;
+                    self.words(b, [l, u, r - l, d - u], at, to, canvas);
+                }
+            }
             What::Shape(s) => {
                 let drawn = s.form.draw(at.w, at.h);
                 let fill = if s.fill == Fill::Group { group.unwrap_or(&Fill::None) } else { &s.fill };
@@ -456,14 +471,15 @@ impl Brush<'_> {
             let left = t.rows.iter().map(|r| r.left).fold(f32::MAX, f32::min);
             let top = t.rows.first().map_or(0., |r| r.top);
             let bend = |x: f32, y: f32| bend(x - left, y - top);
-            t.paint(At::plain(point(px(0.), px(0.))), &mut super::turned::Turned { bend: Some(&bend), by, to: canvas });
+            t.paint_some(At::plain(point(px(0.), px(0.))), self.only.as_deref(), &mut super::turned::Turned { bend: Some(&bend), by, to: canvas });
             return;
         }
         self.put(&t, by, canvas);
     }
 
     pub fn put(&self, t: &Text, by: Affine, canvas: &mut dyn Canvas) {
-        for ([x, y, w, h], file) in t.pictures() {
+        let only = self.only.as_deref();
+        for ([x, y, w, h], file, _) in t.pictures().iter().filter(|p| only.is_none_or(|o| o.contains(&p.2))) {
             let mut p = iceoff_slides::Pen::default();
             p.rect(*x, *y, x + w, y + h);
             let tile = Arc::new(Tile { cover: 1., crop: [0.; 4], file: file.clone(), inset: [0.; 4], laid: None });
@@ -471,9 +487,9 @@ impl Brush<'_> {
         }
         if by.is_plain() {
             let [k, .., x, y] = by.0;
-            t.paint(At { origin: point(px(x), px(y)), zoom: k }, canvas);
+            t.paint_some(At { origin: point(px(x), px(y)), zoom: k }, only, canvas);
         } else {
-            canvas.turned(by, &mut |c| t.paint(At::plain(point(px(0.), px(0.))), c));
+            canvas.turned(by, &mut |c| t.paint_some(At::plain(point(px(0.), px(0.))), only, c));
         }
     }
 

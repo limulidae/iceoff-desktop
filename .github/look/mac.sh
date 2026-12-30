@@ -64,4 +64,25 @@ done
 cat look/errors2.txt
 if ! kill -0 $app 2> /dev/null; then echo "iceoff closed by itself"; exit 1; fi
 { kill $app; wait $app; } 2> /dev/null
+# And a presentation, while it is shown.
+ICEOFF_LANG=zh-TW target/debug/iceoff .github/look/talk.pptx 2> look/errors3.txt &
+app=$!
+sleep 8
+picture deck
+osascript -e 'tell application "System Events" to key code 96'
+sleep 3
+osascript -e 'tell application "System Events" to key code 124'
+sleep 1
+osascript -e 'tell application "System Events" to key code 124'
+sleep 1
+picture "deck shown"
+osascript -e 'tell application "System Events" to keystroke "s"'
+sleep 3
+picture "deck speaker"
+osascript -e 'tell application "System Events" to key code 53'
+sleep 2
+picture "deck after"
+cat look/errors3.txt
+if ! kill -0 $app 2> /dev/null; then echo "iceoff closed by itself"; exit 1; fi
+{ kill $app; wait $app; } 2> /dev/null
 [ -z "$printer" ] || kill $printer

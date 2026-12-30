@@ -56,7 +56,7 @@ pub fn fresh() -> anyhow::Result<(Keep, Deck)> {
         ("Microsoft JhengHei", "en-US")
     };
     let (power, mut deck) = Power::fresh(han, language, &names)?;
-    let mut page = iceoff_slides::Page { id: 256, ..iceoff_slides::Page::default() };
+    let mut page = iceoff_slides::Page { come: iceoff_slides::Come::Fade, id: 256, ..iceoff_slides::Page::default() };
     for (i, t) in deck.layouts[0].places.iter().filter(|t| !t.holder.is_some_and(|h| h.role.is_foot())).enumerate() {
         let mut t = iceoff_slides::Thing { follows: true, id: i as u32 + 2, origin: None, ..t.clone() };
         if let What::Shape(s) = &mut t.what {
