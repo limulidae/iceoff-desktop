@@ -1,0 +1,15 @@
+[package]
+name = "iceoff-pdf"
+description = "Pages made into a PDF that is also a document: with chapters, links, and words that can be read out."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = "1"
+krilla = { version = "0.8", default-features = false, features = ["raster-images"] }

@@ -11,9 +11,9 @@ use gpui::{
 use iceoff_doc::{Block, Extent, Role};
 
 use crate::canvas::{Canvas, Picture};
-use crate::layers;
-use crate::look::{Light, QUOTE, STEP};
+use crate::look::{BAR, Light, QUOTE, STEP};
 use crate::note;
+use crate::outline;
 use crate::rail;
 use crate::set::{Area, At, small};
 use crate::sheet::{Body, Row, Shown};
@@ -113,11 +113,11 @@ impl Paper {
         let named = w.named();
         if shown > 0.02
             && w.hold.is_none()
+            && w.is_beside()
             && w.frame.margin * at.zoom >= 90.
-            && layers::over(w, w.mouse).is_none()
             && let Some(r) = w.sheet.rows.get(named)
-            && at.point(0., r.top).y > w.frame.view.top() + px(crate::look::BAR - 10.)
-            && at.point(0., r.top + 20.).y < w.frame.view.bottom() - px(layers::foot(w) * (1. - w.quiet.now))
+            && at.point(0., r.top).y > w.frame.view.top() + px(BAR - 10.)
+            && at.point(0., r.top + 20.).y < w.frame.view.bottom()
             && let Some(s) = &r.shown
         {
             let writer = self.writer.clone();
@@ -148,7 +148,7 @@ impl Paper {
             );
             made.push((name.into_any_element(), at.point(0., r.top + middle) - point(at.len(w.frame.margin) - px(6.), px(15.))));
         }
-        if shown > 0.02 && w.editor.selection().is_caret() && layers::over(w, w.mouse).is_none() {
+        if shown > 0.02 && w.editor.selection().is_caret() {
             made.extend(note::beside(&self.writer, w, named, shown));
         }
         // The note beside a table stands where its buttons would.
@@ -247,12 +247,12 @@ impl Paper {
         let cursor = match (&w.hold, w.grip(x, y)) {
             (Some(Hold::Column { .. } | Hold::Side { .. }), _) => CursorStyle::ResizeLeftRight,
             (Some(Hold::Words { .. }), _) => CursorStyle::IBeam,
-            (Some(Hold::Blocks { .. } | Hold::Layer { to: Some(_), .. }), _) => CursorStyle::ClosedHand,
-            (Some(Hold::Layer { .. }), _) => CursorStyle::PointingHand,
+            (Some(Hold::Blocks { .. } | Hold::Chapter { to: Some(_), .. }), _) => CursorStyle::ClosedHand,
+            (Some(Hold::Chapter { .. }), _) => CursorStyle::PointingHand,
             (Some(Hold::Rail { .. } | Hold::Text { .. }), _) => CursorStyle::Arrow,
             (None, _) if rail::over(w, at).is_some() => CursorStyle::PointingHand,
             (None, _) if rail::is_over(w, at).0 => CursorStyle::Arrow,
-            (None, _) if layers::over(w, at).is_some() => CursorStyle::PointingHand,
+            (None, _) if outline::over(w, at).is_some() => CursorStyle::PointingHand,
             (None, Some(_)) => CursorStyle::ResizeLeftRight,
             (None, None) if x < -w.frame.margin || x > w.frame.width + w.frame.margin => CursorStyle::Arrow,
             (None, None) => CursorStyle::IBeam,
@@ -282,8 +282,8 @@ impl Paper {
                     w.hold = Some(Hold::Rail { grip });
                     return w.drag(e.position, window, cx);
                 }
-                if let Some(block) = layers::over(w, e.position) {
-                    w.hold = Some(Hold::Layer { block, from: e.position, to: None });
+                if let Some(block) = outline::over(w, e.position) {
+                    w.hold = Some(Hold::Chapter { block, from: e.position, to: None });
                     return cx.notify();
                 }
                 w.press(e.position, e.click_count, e.modifiers.shift, window, cx);
@@ -306,11 +306,11 @@ impl Paper {
                 }
                 let over = f32::from(u8::from(hit.is_hovered(window) && near));
                 let named = w.named();
-                let layer = layers::over(w, e.position);
+                let chapter = outline::over(w, e.position);
                 let inked = moved && w.point(e.position, window);
                 if moved
                     && (inked
-                        || std::mem::replace(&mut w.was_over, layer) != layer
+                        || std::mem::replace(&mut w.was_over, chapter) != chapter
                         || over != w.rail.to
                         || w.quiet.to != 0.
                         || over > 0.
@@ -386,8 +386,6 @@ fn paint_sheet(w: &Writer, focused: bool, window: &mut Window) {
     let origin = w.at();
     let f = w.frame;
     window.paint_quad(fill(f.view, light.sheet));
-    let layers = layers::shown(w);
-    layers::paint_under(w, &layers, window);
 
     let (top, bottom) = (w.scroll - DESK - HEAD - 60., w.scroll - DESK - HEAD + f.high() + 60.);
     for (k, y) in w.sheet.pages.iter().enumerate().filter(|(_, y)| **y > top && **y < bottom) {
@@ -461,7 +459,7 @@ fn paint_sheet(w: &Writer, focused: bool, window: &mut Window) {
                 }
             }
         }
-        paint_row(w, (i, r, shown), &layers, focused, at, window);
+        paint_row(w, (i, r, shown), focused, at, window);
         i += 1;
     }
 
@@ -499,9 +497,14 @@ fn paint_sheet(w: &Writer, focused: bool, window: &mut Window) {
         let a = w.caret.area(now);
         window.paint_quad(fill(origin.area(Area { w: 2., x: a.x - 1.4, ..a }), light.accent.opacity(glow)).corner_radii(origin.len(1.)));
     }
-    layers::paint_over(w, &layers, window);
-    layers::paint_others(w, &layers, window);
-    layers::paint_carried(w, &layers, window);
+    // The words go under the top of the window.
+    if w.scroll > 0.5 {
+        let view = At::plain(f.view.origin);
+        let wide = f32::from(f.view.size.width);
+        window.paint_quad(fill(view.area(Area { h: BAR, w: wide, x: 0., y: 0. }), light.sheet));
+        window.paint_quad(fill(view.area(Area { h: 1., w: wide, x: 0., y: BAR - 1. }), light.line.opacity((w.scroll / 40.).min(1.) * 0.9)));
+    }
+    outline::paint(w, window);
 }
 
 /// What the AI is asked about, and a light that goes over it while it is at it.
@@ -510,7 +513,9 @@ fn paint_asked(w: &Writer, at: At, window: &mut Window) {
     for a in &w.asks {
         let Some(range) = a.place(w.editor.blocks()) else { continue };
         let (top, bottom) = (w.sheet.rows[range.start].top - 7., w.sheet.rows[range.end - 1].bottom() + 7.);
-        let area = Area { h: bottom - top, w: w.frame.width + 32., x: -16., y: top };
+        let slots = w.sheet.rows[range].iter().filter_map(|r| r.shown.as_ref()?.slots.first().map(|s| s.2.reach()));
+        let left = 16. + slots.fold(0., f32::max);
+        let area = Area { h: bottom - top, w: w.frame.width + 16. + left, x: -left, y: top };
         let round = at.len(10.);
         // Where it is about a few words, those are what stands out.
         if a.few.is_none() || a.scope != crate::ask::Scope::Here || a.is_working() {
@@ -551,15 +556,12 @@ fn paint_selection(areas: &[Area], at: At, color: Hsla, window: &mut Window) {
 }
 
 /// What of a block is only there while it is written: hints in what is empty, the frame around what the caret is in.
-fn paint_row(w: &Writer, (i, r, shown): (usize, &Row, &Shown), layers: &[layers::Shown], focused: bool, at: At, window: &mut Window) {
+fn paint_row(w: &Writer, (i, r, shown): (usize, &Row, &Shown), focused: bool, at: At, window: &mut Window) {
     let mut light = w.light;
     let dried = w.dried(&r.block);
     light.wet = light.wet.blend(light.ink.opacity(dried));
-    light.ripple = light.ripple.opacity(1. - dried);
+    light.damp = light.damp.opacity(1. - dried);
     let new = w.fresh.iter().rev().find(|f| Arc::ptr_eq(&f.block, &r.block)).map(|f| (f.from, f.since.elapsed().as_secs_f32()));
-    if let Some(l) = layers.iter().find(|l| l.block == i && r.role().is_heading()) {
-        light.ink = if l.i == 0 { layers::color(&light, w.tone, l.t).1 } else { layers::ink(&light, w.tone, l.t) };
-    }
     let light = &light;
     let here = w.editor.head();
     match &shown.body {
@@ -572,22 +574,19 @@ fn paint_row(w: &Writer, (i, r, shown): (usize, &Row, &Shown), layers: &[layers:
                 let ghost = crate::set::Words::new(
                     &ghost.into(),
                     crate::look::setting_of(role),
-                    &crate::set::Way { balance: false, figures: false, hang: false, width: 9999. },
+                    &crate::set::Way { balance: false, figures: false, fine: false, hang: false, margin: 0., width: 9999. },
                     window,
                 );
                 ghost.paint(at.to(*x, *y), light.faint.opacity(0.6), light, window);
             }
-            if words.is_new() && light.ripple.a > 0. {
-                // A line that is new as a whole has its ripple beside it, in one with that of the next.
+            if words.is_new() && light.damp.a > 0. {
+                // A line that is new as a whole has a bar beside it, in one with that of the next.
                 let next = w.sheet.rows.get(i + 1).filter(|n| {
                     n.shown.as_ref().is_some_and(|s| matches!(s.body, Body::Para) && s.slots[0].2.is_new()) && !w.dried(&n.block).is_normal()
                 });
-                let high = next.map_or(words.height(), |n| n.top - r.top + 1.5);
-                let points: Vec<_> = (0..=(high / 1.5) as usize)
-                    .map(|i| i as f32 * 1.5)
-                    .map(|down| at.point(-13. + ((r.top + down) * 0.5).sin() * 1.4, y + down))
-                    .collect();
-                crate::canvas::Canvas::stroke(window, &points, at.len(1.4), light.ripple);
+                let high = next.map_or(words.height() - 4., |n| n.top - r.top);
+                window
+                    .paint_quad(fill(at.area(Area { h: high, w: 2., x: -15., y: y + 2. }), light.wet.opacity(0.55 * light.damp.a / w.light.damp.a)));
             }
             paint_block((&w.sheet.rows, i), shown, w.frame.width, at, light, new, window);
         }
@@ -682,8 +681,10 @@ pub fn paint_block((rows, i): (&[Row], usize), shown: &Shown, wide: f32, at: At,
         Body::Table(g) => {
             for (k, (y, h)) in g.rows.iter().enumerate() {
                 let head = g.head && k == 0 && g.rows.len() > 1;
-                let line = Area { h: if head { 1.5 } else { 1. }, w: wide, x: 0., y: (y + h).round() - 1. };
-                canvas.quad(fill(at.area(line), if head { light.faint } else { light.line }));
+                // The lines that matter are dark: under the names of the columns, and over what they add up to.
+                let strong = head || g.sums.get(k + 1) == Some(&true);
+                let line = Area { h: 1., w: wide, x: 0., y: (y + h).round() - 1. };
+                canvas.quad(fill(at.area(line), if strong { light.soft } else { light.line }));
             }
             if !g.head {
                 canvas.quad(fill(at.area(Area { h: 1., w: wide, x: 0., y: 0. }), light.line));

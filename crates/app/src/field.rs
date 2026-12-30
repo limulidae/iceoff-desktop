@@ -68,7 +68,7 @@ impl Field {
         Words::new(
             self.editor.words(),
             setting,
-            &Setting_ { balance: false, figures: false, hang: false, width: self.wide.unwrap_or(99_999.) },
+            &Setting_ { balance: false, figures: false, fine: false, hang: false, margin: 0., width: self.wide.unwrap_or(99_999.) },
             window,
         )
     }

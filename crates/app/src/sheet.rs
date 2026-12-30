@@ -9,7 +9,7 @@ use gpui::{RenderImage, Window};
 use iceoff_doc::{Block, Editor, Place, Role, Table};
 use smallvec::SmallVec;
 
-use crate::look::{self, CAPTION, CELL, QUOTE, STEP, Tone, gap, setting_of};
+use crate::look::{self, CAPTION, CELL, MARGIN, QUOTE, STEP, gap, setting_of};
 use crate::set::{Area, Way, Words};
 use crate::words;
 
@@ -24,6 +24,8 @@ pub struct Grid {
     pub columns: Vec<(f32, f32)>,
     pub rows: Vec<(f32, f32)>,
     pub head: bool,
+    /// The rows that add up the ones above.
+    pub sums: Vec<bool>,
 }
 
 impl Grid {
@@ -73,6 +75,7 @@ type Drawn = (Weak<Vec<u8>>, Option<Arc<RenderImage>>);
 pub struct Sheet {
     pub rows: Vec<Row>,
     width: f32,
+    hangs: bool,
     version: Option<u64>,
     /// Pictures drawn from their files, for as long as they are in the document or can come back to it.
     pictures: HashMap<usize, Drawn>,
@@ -81,6 +84,8 @@ pub struct Sheet {
     /// Where each page after the first begins.
     pub pages: Vec<f32>,
     paged: bool,
+    /// The paragraph that is being written, which is set finely only once it is left.
+    live: Option<usize>,
 }
 
 impl Sheet {
@@ -97,20 +102,14 @@ impl Sheet {
         self.done == self.rows.len() && self.paged
     }
 
-    /// The colour of the first picture.
-    pub fn tone(&mut self) -> Tone {
-        let first = self.rows.iter().find_map(|r| if let Block::Picture(p) = &*r.block { Some(p.file.clone()) } else { None });
-        let Some(picture) = first.and_then(|f| self.picture(&f)) else { return Tone::LAKE };
-        hue_of(&picture).map_or(Tone::SLATE, |hue| Tone { hue, strong: 1. })
-    }
-
     pub fn length(&self) -> usize {
         self.rows.iter().map(|r| r.length).sum()
     }
 
-    /// Takes in what changed. Blocks that are the same ones as before keep their place's work.
-    pub fn sync(&mut self, editor: &Editor, width: f32) {
-        if (self.width - width).abs() > 0.01 {
+    /// Takes in what changed. `hangs` says that there is a margin for numbers to stand in. Blocks that are the same ones as before keep their place's work.
+    pub fn sync(&mut self, editor: &Editor, width: f32, hangs: bool) {
+        if (self.width - width).abs() > 0.01 || self.hangs != hangs {
+            self.hangs = hangs;
             self.width = width;
             for r in &mut self.rows {
                 r.shown = None;
@@ -188,13 +187,23 @@ impl Sheet {
         }
     }
 
+    /// Says which paragraph is being written, if one is.
+    pub fn write_in(&mut self, block: Option<usize>) {
+        if self.live != block
+            && let Some(left) = std::mem::replace(&mut self.live, block)
+            && let Some(r) = self.rows.get_mut(left)
+        {
+            r.shown = None;
+            self.done = self.done.min(left);
+        }
+    }
+
     /// Lays one block out, if it is not yet. True if what is below it moved.
     pub fn lay(&mut self, i: usize, window: &Window) -> bool {
         if self.rows[i].shown.is_some() {
             return false;
         }
-        let block = self.rows[i].block.clone();
-        let shown = self.shown(&block, window);
+        let shown = self.shown(i, window);
         let r = &mut self.rows[i];
         let moved = (r.height - shown.height).abs() > 0.01;
         r.height = shown.height;
@@ -213,8 +222,7 @@ impl Sheet {
                 if enough() {
                     break;
                 }
-                let block = self.rows[self.done].block.clone();
-                let shown = self.shown(&block, window);
+                let shown = self.shown(self.done, window);
                 let r = &mut self.rows[self.done];
                 moved |= (r.height - shown.height).abs() > 0.01;
                 r.height = shown.height;
@@ -330,8 +338,9 @@ impl Sheet {
         Some((Place::new(block, slot, at), late))
     }
 
-    fn shown(&mut self, block: &Block, window: &Window) -> Shown {
-        let width = self.width;
+    fn shown(&mut self, i: usize, window: &Window) -> Shown {
+        let (width, live) = (self.width, self.live == Some(i));
+        let block = &*self.rows[i].block.clone();
         match block {
             Block::Para(p) => {
                 let left = match p.role {
@@ -342,7 +351,14 @@ impl Sheet {
                 let words = Words::new(
                     &p.words,
                     setting_of(p.role),
-                    &Way { balance: p.role.is_heading(), figures: false, hang: true, width: width - left },
+                    &Way {
+                        balance: p.role.is_heading(),
+                        figures: false,
+                        fine: !live,
+                        hang: true,
+                        margin: if self.hangs && matches!(p.role, Role::Heading(_)) { MARGIN } else { 0. },
+                        width: width - left,
+                    },
                     window,
                 );
                 Shown { body: Body::Para, height: words.height(), slots: vec![(left, 0., words)] }
@@ -350,7 +366,8 @@ impl Sheet {
             Block::Picture(p) => {
                 let w = (width * p.share).max(60.);
                 let area = Area { h: w * p.size.1 as f32 / p.size.0.max(1) as f32, w, x: (width - w) / 2., y: 0. };
-                let words = Words::new(&p.caption, CAPTION, &Way { balance: true, figures: false, hang: true, width }, window);
+                let words =
+                    Words::new(&p.caption, CAPTION, &Way { balance: true, figures: false, fine: false, hang: true, margin: 0., width }, window);
                 let x = (width - words.end_of(0)) / 2.;
                 let y = area.h + 10.;
                 let picture = self.picture(&p.file);
@@ -387,6 +404,16 @@ fn guess(block: &Block, width: f32) -> f32 {
     }
 }
 
+/// Whether a row says in its first cell that it adds up the others.
+fn is_sum(name: &str) -> bool {
+    let name = name.trim().to_lowercase();
+    let short = name.chars().count() <= 14;
+    short
+        && ["合計", "總計", "小計", "總額", "共計", "合计", "总计", "小计", "total", "sum", "subtotal", "grand total"]
+            .iter()
+            .any(|s| name.starts_with(s))
+}
+
 fn table(t: &Table, width: f32, window: &Window) -> Shown {
     let mut x = 0.;
     let columns: Vec<(f32, f32)> = t
@@ -398,15 +425,32 @@ fn table(t: &Table, width: f32, window: &Window) -> Shown {
             c
         })
         .collect();
+    let mut columns = columns;
+    // The words of the outer columns stand in line with those above and below the table; the room around them is outside.
+    let last = columns.len() - 1;
+    columns[0].0 -= PAD.0;
+    columns[0].1 += PAD.0;
+    columns[last].1 += PAD.0;
     let figures: Vec<bool> = (0..columns.len()).map(|c| t.is_figures(c)).collect();
+    let sums: Vec<bool> = t.rows.iter().enumerate().map(|(i, r)| i > 0 && is_sum(r[0].text())).collect();
     let (mut slots, mut rows, mut y) = (vec![], vec![], 0.);
     for (i, row) in t.rows.iter().enumerate() {
         let head = t.head && i == 0;
-        let setting = if head { look::Setting { size: 14., weight: gpui::FontWeight::SEMIBOLD, ..CELL } } else { CELL };
+        let setting = if head {
+            look::Setting { size: 13.5, weight: gpui::FontWeight::MEDIUM, ..CELL }
+        } else if sums[i] {
+            look::Setting { weight: gpui::FontWeight::SEMIBOLD, ..CELL }
+        } else {
+            CELL
+        };
         let mut high: f32 = 0.;
         for (c, cell) in row.iter().enumerate() {
-            let mut words =
-                Words::new(cell, setting, &Way { balance: false, figures: true, hang: false, width: (columns[c].1 - 2. * PAD.0).max(12.) }, window);
+            let mut words = Words::new(
+                cell,
+                setting,
+                &Way { balance: false, figures: true, fine: false, hang: false, margin: 0., width: (columns[c].1 - 2. * PAD.0).max(12.) },
+                window,
+            );
             words.right = figures[c];
             high = high.max(words.height());
             slots.push((columns[c].0 + PAD.0, y + PAD.1, words));
@@ -415,27 +459,7 @@ fn table(t: &Table, width: f32, window: &Window) -> Shown {
         rows.push((y, h));
         y += h;
     }
-    Shown { body: Body::Table(Grid { columns, head: t.head, rows }), height: y, slots }
-}
-
-/// The colour there is most of in a picture. A grey one has none.
-fn hue_of(picture: &RenderImage) -> Option<f32> {
-    let points = picture.as_bytes(0)?.as_chunks::<4>().0;
-    // Votes for each twelfth of the wheel's thirds, strong colours counting for more.
-    let mut votes = [(0_f32, 0_f32); 36];
-    let mut seen = 0_f32;
-    for p in points.iter().step_by((points.len() / 20_000).max(1)) {
-        let c = gpui::Hsla::from(gpui::Rgba { a: 1., b: f32::from(p[0]) / 255., g: f32::from(p[1]) / 255., r: f32::from(p[2]) / 255. });
-        let strong = c.s * (1. - (2. * c.l - 1.).abs());
-        seen += 1.;
-        if strong > 0.12 {
-            let v = &mut votes[(c.h * 36.) as usize % 36];
-            v.0 += strong;
-            v.1 += strong * c.h * 360.;
-        }
-    }
-    let best = votes.iter().max_by(|a, b| a.0.total_cmp(&b.0))?;
-    (best.0 > seen * 0.02).then_some(best.1 / best.0)
+    Shown { body: Body::Table(Grid { columns, head: t.head, rows, sums }), height: y, slots }
 }
 
 /// A picture's file made into points, ready to be painted.

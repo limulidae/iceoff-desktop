@@ -69,6 +69,8 @@ impl At {
 /// A drawn sign, and the letter it belongs to.
 struct Glyph {
     letter: usize,
+    /// Its size beside the others'.
+    size: f32,
     font: FontId,
     id: GlyphId,
     off: Point<Pixels>,
@@ -86,6 +88,10 @@ pub struct Words {
     width: f32,
     pub right: bool,
     cell: bool,
+    /// Up to where the text is a number that stands in the margin.
+    hung: usize,
+    /// From where on it stands at the end of a heading's line.
+    side: usize,
 }
 
 pub struct Way {
@@ -93,6 +99,10 @@ pub struct Way {
     pub balance: bool,
     pub hang: bool,
     pub figures: bool,
+    /// See [`Rules::fine`].
+    pub fine: bool,
+    /// How much of the margin a heading's number may stand in.
+    pub margin: f32,
 }
 
 impl Words {
@@ -103,12 +113,25 @@ impl Words {
         let (up, down) = (f32::from(text.ascent(plain, em)), f32::from(text.descent(plain, em)).abs());
         let base = (setting.line - up - down) / 2. + up;
         let (mut letters, mut glyphs) = (vec![], vec![]);
+        let mut hung = if way.margin > 0. { iceoff_doc::numbered(rich.text()) } else { 0 };
+        // What stands at the far end of a heading's line, a date for one, is less than the heading.
+        let side = if way.balance { rich.text().find('\t').unwrap_or(usize::MAX) } else { usize::MAX };
         if !rich.is_empty() {
             // Letters of the same look are shaped together; what only colours them is painted later.
             let mut runs: Vec<TextRun> = vec![];
-            for (range, look) in rich.runs_in(0..rich.len()) {
+            for (range, look) in rich.runs_in(0..rich.len()).flat_map(|(r, l)| {
+                let cut = side.clamp(r.start, r.end);
+                [(r.start..cut, l), (cut..r.end, l)].into_iter().filter(|p| !p.0.is_empty())
+            }) {
+                let beside = range.start >= side;
                 for piece in by_width(&rich.text()[range]) {
-                    let weight = if look.bold { setting.bold } else { setting.weight };
+                    let weight = if beside {
+                        gpui::FontWeight::NORMAL
+                    } else if look.bold {
+                        setting.bold
+                    } else {
+                        setting.weight
+                    };
                     let font = (if piece.starts_with(is_wide) { wide_face } else { face })(weight, look.italic, way.figures);
                     let len = piece.len();
                     match runs.last_mut() {
@@ -121,6 +144,11 @@ impl Words {
             let mut found: Vec<(usize, FontId, GlyphId, Point<Pixels>, bool)> =
                 line.runs.iter().flat_map(|r| r.glyphs.iter().map(|g| (g.index, r.font_id, g.id, g.position, g.is_emoji))).collect();
             found.sort_by_key(|g| g.0);
+            // The number is smaller than the name, and only stands in the margin where the margin holds it.
+            let long = found.iter().find(|g| g.0 >= hung).map_or(f32::from(line.width), |g| f32::from(g.3.x)) * NUMBER + APART;
+            if long > way.margin {
+                hung = 0;
+            }
             let mut i = 0;
             while i < found.len() {
                 let (at, font, ..) = found[i];
@@ -129,22 +157,31 @@ impl Words {
                 let end = found.get(i + more).map_or(line.width, |g| g.3.x);
                 let c = rich.text()[at..].chars().next().unwrap_or(' ');
                 let kind = Kind::of(c);
-                let advance = f32::from(end - x).max(0.);
+                let size = if at < hung {
+                    NUMBER
+                } else if at >= side {
+                    0.88
+                } else {
+                    1.
+                };
+                let advance = if c == '\t' { setting.size } else { f32::from(end - x).max(0.) * size };
+                let advance = if hung > 0 && kind == Kind::Space && at < hung { APART } else { advance };
                 let blank = if matches!(kind, Kind::Open | Kind::Close | Kind::Stop) {
                     text.typographic_bounds(font, em, c)
                         .map_or((0., 0.), |b| (f32::from(b.origin.x).max(0.), (advance - f32::from(b.origin.x + b.size.width)).max(0.)))
                 } else {
                     (0., 0.)
                 };
-                for g in &found[i..i + more] {
-                    glyphs.push(Glyph { emoji: g.4, font: g.1, id: g.2, letter: letters.len(), off: point(g.3.x - x, g.3.y) });
+                for g in found[i..i + more].iter().filter(|_| c != '\t') {
+                    glyphs.push(Glyph { emoji: g.4, font: g.1, id: g.2, letter: letters.len(), off: point((g.3.x - x) * size, g.3.y), size });
                 }
                 letters.push(Letter { advance, at, blank, em: setting.size, kind });
                 i += more;
             }
         }
-        let lines = iceoff_typeset::set(rich.text(), &letters, Rules { balance: way.balance, hang: way.hang, width: way.width });
-        Self { base, cell: way.figures, glyphs, letters, lines, rich: rich.clone(), right: false, setting, width: way.width }
+        let lines =
+            iceoff_typeset::set(rich.text(), &letters, Rules { balance: way.balance, fine: way.fine, hang: way.hang, hung, width: way.width });
+        Self { base, cell: way.figures, glyphs, hung, side, letters, lines, rich: rich.clone(), right: false, setting, width: way.width }
     }
 
     pub fn height(&self) -> f32 {
@@ -218,11 +255,16 @@ impl Words {
     /// What lies behind the letters: the marker's colours.
     pub fn paint_back(&self, at: At, light: &Light, canvas: &mut dyn Canvas) {
         for (range, look) in self.rich.runs_in(0..self.rich.len()) {
-            let Some(m) = look.marker else { continue };
+            // Not by colour alone: new words lie on a tint of their own, a link has a line under it.
+            let color = match look.marker {
+                Some(m) => light.marker(m),
+                None if look.wet.is_some() && !self.is_new() => light.damp,
+                None => continue,
+            };
             for a in self.areas(&range, false) {
                 let (h, middle) = (self.setting.size * 1.36, self.base - self.setting.size * 0.36);
                 let a = Area { h, w: a.w + 3., x: a.x - 1.5, y: a.y + middle - h / 2. };
-                canvas.quad(fill(at.area(a), light.marker(m)).corner_radii(at.len(3.)));
+                canvas.quad(fill(at.area(a), color).corner_radii(at.len(3.)));
             }
         }
     }
@@ -249,6 +291,7 @@ impl Words {
             let ink = match &run {
                 Some((_, l)) if l.wet.is_some() => light.wet,
                 Some((_, l)) if l.link.is_some() => light.accent,
+                _ if l.at < self.hung || l.at >= self.side => light.soft,
                 _ => color,
             };
             // They come one after the other, as fast as the eye goes over them.
@@ -260,9 +303,14 @@ impl Words {
             let end = self.letters.get(g.letter + 1).map_or(self.rich.len(), |n| n.at);
             let says = if before == Some(g.letter) { "" } else { &self.rich.text()[l.at..end] };
             before = Some(g.letter);
-            canvas.sign(foot, em, ink, &Sign { emoji: g.emoji, font: g.font, id: g.id, says });
+            canvas.sign(foot, em * g.size, ink, &Sign { emoji: g.emoji, font: g.font, id: g.id, says });
         }
         self.paint_lines(at, color, light, canvas);
+    }
+
+    /// How far the words reach into the margin.
+    pub fn reach(&self) -> f32 {
+        self.lines.spots.first().map_or(0., |s| (-s.x).max(0.))
     }
 
     /// Whether all of it is ink that has not dried. Never said of a table's cells.
@@ -274,7 +322,6 @@ impl Words {
     fn paint_lines(&self, at: At, color: Hsla, light: &Light, canvas: &mut dyn Canvas) {
         let em = self.setting.size;
         let thick = (em / 15.).max(1.).round();
-        let new = self.is_new();
         for (range, look) in self.rich.runs_in(0..self.rich.len()) {
             if look.underline || look.strike || look.link.is_some() {
                 let ink = if look.wet.is_some() {
@@ -292,15 +339,6 @@ impl Words {
                     if look.strike {
                         canvas.quad(fill(at.area(Area { h: thick, y: a.y + self.base - em * 0.33, ..a }), ink));
                     }
-                }
-            }
-            if look.wet.is_some() && !new && !look.underline && light.ripple.a > 0. {
-                // Not by colour alone: wet ink ripples, links have a straight line, names of chapters none.
-                for a in self.areas(&range, false) {
-                    let y = a.y + self.base + em * 0.24;
-                    let points: Vec<_> =
-                        (0..=(a.w / 1.5) as usize).map(|i| i as f32 * 1.5).map(|x| at.point(a.x + x, y + (x * 0.78).sin() * 1.15)).collect();
-                    canvas.stroke(&points, at.len(1.1), light.ripple);
                 }
             }
             if look.italic {
@@ -332,6 +370,10 @@ impl Words {
     }
 }
 
+/// A number in the margin, beside the size of the name it belongs to, and the room between them.
+const NUMBER: f32 = 0.74;
+const APART: f32 = 14.;
+
 /// Words cut where Chinese and other letters meet.
 fn by_width(mut text: &str) -> impl Iterator<Item = &str> {
     std::iter::from_fn(move || {
@@ -347,7 +389,7 @@ pub fn small(text: &str, em: f32, weight: FontWeight, window: &Window) -> Words 
     Words::new(
         &Rich::plain(text),
         Setting { bold: weight, line: em * 1.5, size: em, weight },
-        &Way { balance: false, figures: true, hang: false, width: 9999. },
+        &Way { balance: false, figures: true, fine: false, hang: false, margin: 0., width: 9999. },
         window,
     )
 }

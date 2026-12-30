@@ -4,7 +4,6 @@
 use gpui::{FontWeight, Pixels, Point, Window, fill, point, px};
 use iceoff_doc::Role;
 
-use crate::layers;
 use crate::set::{Area, At, Words, small};
 use crate::writer::{DESK, HEAD, Writer};
 
@@ -20,7 +19,7 @@ fn tall(w: &Writer) -> f32 {
 
 /// The part of the view the rail runs along.
 fn track(w: &Writer) -> (f32, f32) {
-    (TOP, (tall(w) - TOP - 14. - layers::foot(w)).max(1.))
+    (TOP, (tall(w) - TOP - 14.).max(1.))
 }
 
 fn whole(w: &Writer) -> f32 {
@@ -145,9 +144,9 @@ pub fn paint(w: &Writer, window: &mut Window) {
                 window.paint_quad(fill(at.area(a), color.opacity(faded)).corner_radii(px(wide / 2.)));
             }
         };
-        piece(from, to, 3., light.faint.opacity(0.42));
+        piece(from, to, 3., light.faint.opacity(0.32));
         if w.most() > 0. {
-            piece(from.max(seen.y), to.min(seen.bottom()), 5., light.soft.opacity(0.85));
+            piece(from.max(seen.y), to.min(seen.bottom()), 4., light.soft.opacity(0.55));
         }
         if let Some((a, b)) = pointed {
             piece(from.max(a), to.min(b), 5., light.accent);
@@ -189,7 +188,8 @@ fn paint_open(w: &Writer, all: &[Entry], current: Option<usize>, window: &mut Wi
         }
         let weight = if e.level == 1 { FontWeight::MEDIUM } else { FontWeight::NORMAL };
         let left = 12. + 14. * (e.level - 1) as f32;
-        let words = fitted(w.sheet.rows[e.block].block.words(0).text(), 13., weight, row.w - left - 10., window);
+        let name = w.sheet.rows[e.block].block.words(0).text();
+        let words = fitted(name.split('\t').next().unwrap_or(name), 13., weight, row.w - left - 10., window);
         let color = if current == Some(i) {
             light.accent
         } else if e.level == 1 {

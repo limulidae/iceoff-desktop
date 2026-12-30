@@ -14,7 +14,7 @@ use iceoff_doc::{Block, Editor, Extent, Line, Look, Marker, Picture, Place, Reac
 use crate::ask::{Ask, Fresh};
 use crate::clip;
 use crate::find::{Hit, find};
-use crate::look::{COLUMN, Light, Tone};
+use crate::look::{COLUMN, Light, MARGIN};
 use crate::paper::Paper;
 use crate::set::{Area, At};
 use crate::sheet::{Body, Sheet};
@@ -135,8 +135,8 @@ pub enum Hold {
         blocks: Range<usize>,
         to: Option<usize>,
     },
-    /// A layer at rest, by its name, and the block it would come to stand before.
-    Layer {
+    /// A chapter, by its name in the margin, and the block it would come to stand before.
+    Chapter {
         block: usize,
         from: Point<Pixels>,
         to: Option<usize>,
@@ -212,9 +212,8 @@ pub struct Writer {
     goal: Option<f32>,
     pub scroll: f32,
     pub zoom: f32,
-    /// The colour its layers are made of.
-    pub tone: Tone,
-    coloured: Option<u64>,
+    /// The paragraph that was written in last, while the caret is still in it.
+    writing: Option<usize>,
     target: f32,
     /// The caret is to be brought into view.
     follow: bool,
@@ -333,8 +332,7 @@ impl Writer {
             frame: Frame { zoom: 1., ..Frame::default() },
             goal: None,
             hold: None,
-            tone: Tone::LAKE,
-            coloured: None,
+            writing: None,
             late: false,
             laying: None,
             light,
@@ -367,11 +365,9 @@ impl Writer {
         let anchor = still.then(|| self.anchor());
         self.frame = frame;
         self.dry_out();
-        self.sheet.sync(&self.editor, frame.width);
-        if self.coloured != Some(self.editor.version()) {
-            self.coloured = Some(self.editor.version());
-            self.tone = self.sheet.tone();
-        }
+        self.sheet.sync(&self.editor, frame.width, frame.left >= MARGIN + 8.);
+        self.writing = self.writing.filter(|b| *b == self.editor.head().block);
+        self.sheet.write_in(self.writing);
         // The words changed under what was found: it is looked for again, and the caret stays.
         if let Some(f) = self.found.as_mut().filter(|f| f.version != self.editor.version()) {
             f.hits = find(self.editor.blocks(), &f.text);
@@ -480,7 +476,7 @@ impl Writer {
         self.sheet.lay(head.block, window);
         let Some(caret) = self.sheet.caret(head, self.late) else { return };
         let high = self.frame.high();
-        let (above, below) = (crate::look::BAR + (high * 0.12).min(70.), (high * 0.2).min(90.) + crate::layers::foot(self) / self.frame.zoom);
+        let (above, below) = (crate::look::BAR + (high * 0.12).min(70.), (high * 0.2).min(90.));
         let (y, bottom) = (caret.y + DESK + HEAD, caret.bottom() + DESK + HEAD);
         if y - above < self.target {
             self.target = (y - above).max(0.);
@@ -608,6 +604,12 @@ impl Writer {
         if on && self.frame.view.contains(&self.mouse) { self.sheet.row_at(y) } else { self.editor.head().block }
     }
 
+    /// Whether the mouse is in the margin before the words, where each paragraph says what it is.
+    pub fn is_beside(&self) -> bool {
+        let (x, _) = self.inside(self.mouse);
+        x < 0. && x > -self.frame.margin && self.frame.view.contains(&self.mouse)
+    }
+
     /// Takes hold of the block with a name in the margin, and of what belongs to it.
     pub fn hold_block(&mut self, block: usize, at: Point<Pixels>, cx: &mut Context<Self>) {
         self.hold = Some(Hold::Blocks { blocks: self.editor.section(block), from: at, to: None });
@@ -682,14 +684,10 @@ impl Writer {
                     cx.notify();
                 }
             }
-            Some(Hold::Layer { block, from, to }) => {
+            Some(Hold::Chapter { block, from, to }) => {
                 if to.is_some() || is_away(from, at) {
-                    let end = self.sheet.rows.len();
-                    let y = f32::from(at.y - self.frame.view.top());
-                    let all = crate::layers::shown(self);
-                    let last = all.last().map(|s| (end, s.y + s.h));
-                    let near = all.iter().skip(1).map(|s| (s.block, s.y)).chain(last).min_by(|a, b| (a.1 - y).abs().total_cmp(&(b.1 - y).abs()));
-                    self.hold = Some(Hold::Layer { block, from, to: near.map(|n| n.0) });
+                    let to = crate::outline::target(self, f32::from(at.y - self.frame.view.top()));
+                    self.hold = Some(Hold::Chapter { block, from, to });
                     cx.notify();
                 }
             }
@@ -754,8 +752,8 @@ impl Writer {
 
     pub fn release(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let held = match self.hold.take() {
-            Some(Hold::Layer { block, to: None, .. }) => return self.visit(block, cx),
-            Some(Hold::Layer { block, from, to }) => Some(Hold::Blocks { blocks: self.editor.section(block), from, to }),
+            Some(Hold::Chapter { block, to: None, .. }) => return self.visit(block, cx),
+            Some(Hold::Chapter { block, from, to }) => Some(Hold::Blocks { blocks: self.editor.section(block), from, to }),
             other => other,
         };
         match held {
@@ -783,7 +781,11 @@ impl Writer {
                     }
                     let into = self.editor.head().block - blocks.start;
                     let count = blocks.len();
-                    self.editor.carry(blocks, to);
+                    if self.editor.level(blocks.start).is_some_and(|l| l > 0) {
+                        self.editor.carry_chapter(blocks, to)
+                    } else {
+                        self.editor.carry(blocks, to)
+                    }
                     let first = self.editor.head().block - into;
                     self.mark(first..first + count);
                     self.changed(cx);
@@ -811,7 +813,7 @@ impl Writer {
 
     pub fn go(&mut self, &Go { keep, way }: &Go, window: &mut Window, cx: &mut Context<Self>) {
         self.editor.settle();
-        self.sheet.sync(&self.editor, self.frame.width);
+        self.sheet.sync(&self.editor, self.frame.width, self.frame.left >= MARGIN + 8.);
         let selection = self.editor.selection();
         let head = selection.head;
         let mut late = false;
@@ -878,7 +880,15 @@ impl Writer {
                     // Two characters' room, as Chinese paragraphs begin with; one em in other scripts.
                     let chinese = self.editor.words().text().chars().any(|c| iceoff_typeset::Kind::of(c) == iceoff_typeset::Kind::Han)
                         || crate::words::is_chinese();
-                    self.editor.insert(if chinese { "\u{3000}\u{3000}" } else { "\u{2003}" });
+                    // Further on in a line, a tab sends what comes after it to the line's end: a date, a price, a page.
+                    let begins = self.editor.selection().ends().0.at == 0;
+                    self.editor.insert(if !begins {
+                        "\t"
+                    } else if chinese {
+                        "\u{3000}\u{3000}"
+                    } else {
+                        "\u{2003}"
+                    });
                 }
             }
             Do::TabBack => {
@@ -949,6 +959,7 @@ impl Writer {
     pub fn changed(&mut self, cx: &mut Context<Self>) {
         self.late = false;
         self.typed = Instant::now();
+        self.writing = Some(self.editor.head().block);
         self.moved(cx);
         cx.emit(Told::Changed);
     }
@@ -1274,7 +1285,7 @@ impl EntityInputHandler for Writer {
 
     fn bounds_for_range(&mut self, range: Range<usize>, _: Bounds<Pixels>, window: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
         let r = self.bytes(&range);
-        self.sheet.sync(&self.editor, self.frame.width);
+        self.sheet.sync(&self.editor, self.frame.width, self.frame.left >= MARGIN + 8.);
         let head = self.editor.head();
         self.sheet.lay(head.block, window);
         let a = self.sheet.caret(Place { at: r.start, ..head }, false)?;

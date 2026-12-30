@@ -923,7 +923,7 @@ impl Editor {
     }
 
     /// Several changes that are one to the person.
-    fn together(&mut self, with: impl FnOnce(&mut Self)) {
+    pub(crate) fn together(&mut self, with: impl FnOnce(&mut Self)) {
         self.apart = true;
         self.groups += 1;
         self.group = self.groups;
@@ -952,6 +952,12 @@ impl Editor {
         self.replace_with(range.clone(), with, after, Kind::Other);
         self.group = 0;
         self.apart = true;
+    }
+
+    /// The same as part of what is being done, the caret staying where it is.
+    pub(crate) fn exchange_quietly(&mut self, range: Range<usize>, with: Vec<Arc<Block>>) {
+        let selection = self.selection;
+        self.replace_with(range, with, selection, Kind::Other);
     }
 
     /// Changes something about blocks that is no change of the document.

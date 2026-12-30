@@ -153,7 +153,7 @@ mod tests {
     #[test]
     fn what_is_written_is_read_again() {
         let path = place("again").join("deep").join("letter.iceoff");
-        let blocks = [crate::sample::blocks(), vec![Block::Table(Table::new(2, 2)), Block::para(Role::Quote, "冰")]].concat();
+        let blocks = vec![Block::para(Role::Title, "合約"), Block::Table(Table::new(2, 2)), Block::para(Role::Quote, "冰")];
         let (mut store, read) = Store::open(path.clone());
         assert_eq!(read, Some(vec![]));
         store.write(Editor::new(blocks.clone()).blocks()).unwrap();

@@ -150,10 +150,6 @@ pub fn paragraphs(count: usize) -> String {
     }
 }
 
-pub fn more_chapters(count: usize) -> String {
-    if is_chinese() { format!("還有 {count} 章") } else { format!("{count} more chapters") }
-}
-
 pub fn count(letters: usize) -> String {
     if is_chinese() { format!("{} 字", grouped(letters)) } else { format!("{} word{}", grouped(letters), if letters == 1 { "" } else { "s" }) }
 }

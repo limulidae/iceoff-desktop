@@ -3,14 +3,14 @@
 
 use gpui::{
     Animation, AnimationExt, AnyElement, App, BoxShadow, CursorStyle, Div, ElementId, Entity, FontWeight, Hsla, IntoElement, MouseButton, Pixels,
-    Point, SharedString, Stateful, div, hsla, point, prelude::*, px, svg,
+    Point, SharedString, Stateful, div, point, prelude::*, px, svg,
 };
 use iceoff_ai::Why;
 use iceoff_doc::Place;
 
 use crate::ask::{Ask, NOTE, State};
 use crate::bar::{hint, pressable};
-use crate::look::{BAR, Light, Tone};
+use crate::look::{BAR, Light};
 use crate::words;
 use crate::writer::Writer;
 
@@ -18,11 +18,6 @@ use crate::writer::Writer;
 const APART: f32 = 24.;
 
 type Placed = (AnyElement, Point<Pixels>);
-
-/// The paper a note is written on: the document's own colour, very light.
-fn paper(light: &Light, tone: Tone) -> Hsla {
-    if light.night { hsla(tone.hue / 360., 0.24 * tone.strong, 0.19, 1.) } else { hsla(tone.hue / 360., 0.62 * tone.strong, 0.945, 1.) }
-}
 
 /// Whether there is room for notes beside the words, or else they lie under them.
 fn is_roomy(w: &Writer) -> bool {
@@ -42,7 +37,7 @@ pub fn all(writer: &Entity<Writer>, cx: &App) -> Vec<Placed> {
         let view = w.frame.view;
         // A note stays in sight as long as what it is about is.
         let least = f32::from(view.top()) + BAR + 12.;
-        let most = f32::from(view.bottom()) - crate::layers::foot(w) - high - 10.;
+        let most = f32::from(view.bottom()) - high - 16.;
         let y = if roomy && f32::from(at.point(0., bottom).y) > least { y.max(least) } else { y };
         let y = y.min(most.max(least)).max(free);
         free = y + high + 10.;
@@ -66,7 +61,7 @@ pub fn all(writer: &Entity<Writer>, cx: &App) -> Vec<Placed> {
         let busy = asked.iter().any(|(r, _)| r.start < range.end && range.start < r.end) || w.dried(&blocks[range.start]) > 0.;
         let (top, bottom) = (rows[range.start].top, rows[range.end - 1].bottom());
         // What can be done to ink that nobody sees is not offered.
-        let foot = f32::from(w.frame.view.bottom()) - crate::layers::foot(w) - 20.;
+        let foot = f32::from(w.frame.view.bottom()) - 30.;
         if busy {
             continue;
         }
@@ -120,7 +115,7 @@ fn away(writer: &Entity<Writer>, w: &Writer, below: bool, places: usize, to: f32
     let middle = f32::from(w.at().point(w.frame.width / 2., 0.).x);
     // Beside the words where there is room, so that it covers none of them.
     let x = if is_roomy(w) { f32::from(w.at().point(w.frame.width, 0.).x) + APART } else { middle - WIDE / 2. };
-    let y = if below { f32::from(view.bottom()) - crate::layers::foot(w) - 46. } else { f32::from(view.top()) + BAR + 14. };
+    let y = if below { f32::from(view.bottom()) - 54. } else { f32::from(view.top()) + BAR + 14. };
     (one.into_any_element(), point(px(x), px(y)))
 }
 
@@ -135,7 +130,7 @@ fn card(id: impl Into<ElementId>, w: &Writer, over: bool) -> Stateful<Div> {
         .occlude()
         .w(px(NOTE))
         .rounded(px(12.))
-        .bg(paper(&light, w.tone))
+        .bg(light.note)
         .text_size(px(13.5))
         .line_height(px(20.))
         .text_color(light.ink)

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Opens iceoff on a real Mac desktop and puts pictures of it into the log, for .github/look/see.py to take out.
 mkdir -p look
-ICEOFF_LANG=zh-TW target/debug/iceoff 2> look/errors.txt &
+ICEOFF_LANG=zh-TW target/debug/iceoff .github/look/contract.iceoff 2> look/errors.txt &
 app=$!
 picture() {
   screencapture -x "look/$1.png"

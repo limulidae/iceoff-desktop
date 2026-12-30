@@ -15,9 +15,11 @@ pub struct Light {
     /// Menus and what else lies above the sheet.
     pub raised: Hsla,
     pub ink: Hsla,
-    /// Ink that has not dried, and the ripple under it.
+    /// Ink that has not dried, and what is behind it.
     pub wet: Hsla,
-    pub ripple: Hsla,
+    pub damp: Hsla,
+    /// What notes beside the words are written on.
+    pub note: Hsla,
     pub soft: Hsla,
     pub faint: Hsla,
     pub line: Hsla,
@@ -30,20 +32,6 @@ pub struct Light {
     pub shadow: Hsla,
     /// Under words that were found.
     pub found: Hsla,
-}
-
-/// The colour a document has, from its first picture: where it is on the wheel, in degrees, and how strong it is.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Tone {
-    pub hue: f32,
-    pub strong: f32,
-}
-
-impl Tone {
-    /// Of a document without pictures.
-    pub const LAKE: Self = Self { hue: 201., strong: 1. };
-    /// Of one whose picture has no colour: slate.
-    pub const SLATE: Self = Self { hue: 214., strong: 0.24 };
 }
 
 fn c(hex: u32) -> Hsla {
@@ -67,7 +55,8 @@ impl Light {
             shadow: c(0x1b2b_3b26),
             sheet: c(0xffff_ffff),
             soft: c(0x5c68_75ff),
-            ripple: c(0x0a6f_d6c0),
+            damp: c(0x0a6f_d61a),
+            note: c(0xf3f6_f9ff),
             wet: c(0x0a6f_d6ff),
         }
     }
@@ -88,7 +77,8 @@ impl Light {
             shadow: c(0x0000_0066),
             sheet: c(0x1a1e_23ff),
             soft: c(0xa3ad_b8ff),
-            ripple: c(0x6fc0_ffc0),
+            damp: c(0x6fc0_ff24),
+            note: c(0x262c_33ff),
             wet: c(0x6fc0_ffff),
         }
     }
@@ -195,10 +185,10 @@ pub const CAPTION: Setting = setting(13.5, 22., FontWeight::NORMAL);
 
 pub fn setting_of(role: Role) -> Setting {
     match role {
-        Role::Title => setting(42., 58., FontWeight::SEMIBOLD),
-        Role::Heading(1) => setting(26., 38., FontWeight::SEMIBOLD),
-        Role::Heading(2) => setting(20.5, 32., FontWeight::SEMIBOLD),
-        Role::Heading(_) => setting(17., 30., FontWeight::SEMIBOLD),
+        Role::Title => setting(34., 46., FontWeight::SEMIBOLD),
+        Role::Heading(1) => setting(21.5, 32., FontWeight::SEMIBOLD),
+        Role::Heading(2) => setting(17.5, 30., FontWeight::SEMIBOLD),
+        Role::Heading(_) => setting(15.5, 28., FontWeight::SEMIBOLD),
         _ => setting(17., 30., FontWeight::NORMAL),
     }
 }
@@ -208,16 +198,18 @@ pub fn gap(above: Option<Role>, role: Role) -> f32 {
     let Some(above) = above else { return 0. };
     match role {
         Role::Title => 40.,
-        Role::Heading(1) if above == Role::Title => 60.,
-        Role::Heading(1) => 58.,
+        Role::Heading(_) if above == Role::Title => 34.,
+        // A name stands nearer to what it names than to what came before.
+        Role::Heading(_) if above.is_heading() => 14.,
+        Role::Heading(1) => 42.,
         Role::Heading(2) => 28.,
-        Role::Heading(_) => 20.,
-        r if r.is_list() && above.is_list() => 4.,
+        Role::Heading(_) => 22.,
+        r if r.is_list() && above.is_list() => 5.,
         Role::Quote if above == Role::Quote => 0.,
-        _ if above == Role::Title => 62.,
-        _ if above == Role::Heading(1) => 38.,
-        _ if above.is_heading() => 8.,
-        _ => 13.,
+        _ if above == Role::Title => 26.,
+        _ if above == Role::Heading(1) => 10.,
+        _ if above.is_heading() => 5.,
+        _ => 12.,
     }
 }
 
@@ -226,6 +218,8 @@ pub const STEP: f32 = 27.;
 pub const QUOTE: f32 = 22.;
 /// The widest the words run: about 38 Chinese characters.
 pub const COLUMN: f32 = 646.;
+/// How far out of the words a heading's number may stand: a printed page has that much and a little more beside them.
+pub const MARGIN: f32 = 88.;
 /// How much of the words a printed page holds, at that width.
 pub const PAGE: f32 = 985.;
 pub const BAR: f32 = 48.;

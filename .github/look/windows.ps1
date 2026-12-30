@@ -2,7 +2,7 @@
 $env:ICEOFF_LANG = "zh-TW"
 New-Item -ItemType Directory -Force look | Out-Null
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-$app = Start-Process target\debug\iceoff.exe -PassThru -RedirectStandardError look\errors.txt
+$app = Start-Process target\debug\iceoff.exe -ArgumentList .github\look\contract.iceoff -PassThru -RedirectStandardError look\errors.txt
 Start-Sleep 12
 function Picture($name) {
   $all = [System.Windows.Forms.SystemInformation]::VirtualScreen

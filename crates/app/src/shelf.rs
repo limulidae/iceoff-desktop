@@ -67,7 +67,7 @@ pub fn lately(but: Option<&Path>) -> Vec<(PathBuf, String, SystemTime)> {
     all.into_iter().map(|(p, when)| (p.clone(), p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), when)).collect()
 }
 
-/// Opens what the person asked for, or what was open last, or, the very first time, a page that shows what iceoff does.
+/// Opens what the person asked for, or what was open last, or an empty page.
 pub fn begin(asked: Vec<PathBuf>, cx: &mut App) {
     cx.set_global(Shelf::default());
     cx.on_window_closed(|cx, id| {
@@ -99,7 +99,6 @@ pub fn begin(asked: Vec<PathBuf>, cx: &mut App) {
     cx.set_menus(menus());
     let last: Vec<PathBuf> = if asked.is_empty() { remembered().open.into_iter().filter(|p| p.exists()).collect() } else { asked };
     match last.is_empty() {
-        true if store::kept().is_empty() => put(Store::new(), crate::sample::blocks(), None, cx),
         true => match store::kept().into_iter().next() {
             Some((path, _)) => open(&path, cx),
             None => new(cx),

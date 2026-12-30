@@ -1,6 +1,7 @@
 //! What a document is, and every way of changing it. Nothing here knows of windows, so all of it can be tried without one.
 
 mod block;
+mod count;
 mod editor;
 mod place;
 mod rich;
@@ -8,6 +9,7 @@ mod typed;
 mod wet;
 
 pub use block::{Block, DEEPEST, Para, Picture, Role, Table};
+pub use count::numbered;
 pub use editor::{Editor, Line, Reach};
 pub use place::{Extent, Place, Selection};
 pub use rich::{Look, Marker, Rich, Run, Trait};

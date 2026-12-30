@@ -12,7 +12,6 @@ use iceoff_doc::{Block, Extent, Marker, Role, Trait};
 
 use crate::bar::{button, hint, pressable};
 use crate::field::{Field, Said};
-use crate::layers;
 use crate::look::{BAR, Light, face, setting_of};
 use crate::paper::name_of;
 use crate::shelf::{self, CloseWindow, ShowFile};
@@ -268,15 +267,15 @@ impl Desk {
     /// What lies on the top of the window: the document's name, and the little that is always wanted.
     fn bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let w = self.writer.read(cx);
-        let (light, layer) = layers::bar(w);
+        let light = w.light;
+        // While the title itself is in sight it is not said twice.
+        let past = w.sheet.rows.first().is_some_and(|r| w.at().point(0., r.bottom()).y < w.frame.view.top() + px(BAR));
         let (undo, redo) = (w.editor.can_undo(), w.editor.can_redo());
         let name = SharedString::from(w.name().unwrap_or_else(|| words::untitled().to_owned()));
         let here = |k: &str, o: &str| keys(k, o);
         let mac = cfg!(target_os = "macos") && !window.is_fullscreen();
-        // The name ends where the words begin: from there on, the chapter's stands in the same line. While the title itself is in
-        // sight it is not said twice.
         let room = w.frame.left * w.frame.zoom - if mac { 78. } else { 8. } - 70.;
-        let named = room > 60. && layer > 0;
+        let named = room > 60. && past;
         let told = self.told(cx).pop().filter(|_| !named && room > 110.);
         let mine = has_controls(window);
         // Where the AI changed something in several places, all of it can be kept at once.

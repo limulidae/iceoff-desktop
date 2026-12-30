@@ -14,7 +14,7 @@ Then, in this folder:
 cargo run --release
 ```
 
-The first build takes several minutes. iceoff opens with a document to try things on; it keeps what you write by itself. To write in a file of your own choosing, name it: `cargo run --release -- letter.iceoff`.
+The first build takes several minutes. iceoff opens with an empty page and keeps what you write by itself. To write in a file of your own choosing, name it: `cargo run --release -- letter.iceoff`.
 
 The tests run without a window:
 
