@@ -25,6 +25,12 @@ pub fn is_chinese() -> bool {
     tongue() == Tongue::Chinese
 }
 
+/// Whether files from before Unicode are likely to be in the Chinese of Taiwan.
+pub fn is_taiwan() -> bool {
+    let l = locale();
+    is_chinese() && !["-CN", "-SG", "-Hans"].iter().any(|e| l.contains(e))
+}
+
 macro_rules! words {
     ($($name:ident: $english:literal, $chinese:literal;)*) => {
         $(pub fn $name() -> &'static str { if is_chinese() { $chinese } else { $english } })*
@@ -89,6 +95,8 @@ words! {
     new_book: "New spreadsheet", "新的試算表";
     has_password: "This workbook has a password. iceoff can’t open it yet", "這個檔案有密碼，iceoff 還打不開";
     old_excel: "This is an Excel file from before 2007 (.xls). iceoff can’t open it yet", "這是 2007 年以前的 Excel 檔（.xls），iceoff 還打不開";
+    from_old: "All that is in this file is here, formulas too. How it looked and its charts could not come along", "這個檔案的內容和公式都帶過來了，格式和圖表帶不過來";
+    as_text: "A copy as CSV", "這張工作表存一份 CSV";
     excel_kept: "Saved into the Excel file. How it was before is kept too", "存回 Excel 檔了，打開前的樣子也留著";
     excel_is_open: "Another program has this file open. It is saved here as soon as you close it there", "別的程式正開著這個檔案，在那邊關掉以後，這裡會自己存";
     ink: "Letter colour", "字的顏色";
@@ -435,6 +443,14 @@ pub fn pages(n: usize) -> String {
         (true, n) => format!("{n} 頁"),
         (false, 1) => "1 page".into(),
         (false, n) => format!("{n} pages"),
+    }
+}
+
+pub fn kept_as(name: &str, ending: &str) -> String {
+    if is_chinese() {
+        format!("另外存成「{name}」，原來的 .{ending} 沒有動")
+    } else {
+        format!("Saved as {name}. The .{ending} stays as it was")
     }
 }
 

@@ -7,6 +7,7 @@ mod charts;
 mod drawn;
 mod looks;
 mod names;
+pub mod others;
 mod picks;
 mod read;
 mod rules;

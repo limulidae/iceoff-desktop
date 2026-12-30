@@ -1,5 +1,6 @@
 //! The pages of a workbook before they are printed: as they will be, with nothing to set but which sheets.
 
+use std::path::Path;
 use std::rc::Rc;
 
 use gpui::{AnyElement, BoxShadow, Context, Entity, Focusable, FontWeight, ScrollEvent, Window, canvas, deferred, div, point, prelude::*, px, svg};
@@ -167,6 +168,28 @@ impl Board {
             }
         }));
         cx.notify();
+    }
+
+    /// Writes the sheet that is shown as plain text beside the workbook, for programs that take nothing else.
+    pub fn put_text(&mut self, cx: &mut Context<Self>) {
+        self.open = None;
+        self.save(cx);
+        let (name, folder) = (self.name(cx), self.path.as_deref().and_then(Path::parent).map_or_else(crate::store::folder, Path::to_owned));
+        let c = self.cells.read(cx);
+        if c.s().used().is_none() {
+            return self.say(words::nothing_yet(), cx);
+        }
+        let several = c.book.sheets().iter().filter(|s| !s.is_other).count() > 1;
+        let name = if several { format!("{name} {}", c.s().name) } else { name };
+        let path = crate::store::free(&folder, &crate::store::file_name(&name), "csv", |_| false);
+        let made = iceoff_excel::others::as_text(&c.book, c.sheet).and_then(|t| Ok(crate::store::put(&path, &t)?));
+        match made {
+            Ok(()) => self.tell(path, cx),
+            Err(e) => {
+                eprintln!("iceoff: no CSV: {e:#}");
+                self.say(words::not_saved(), cx);
+            }
+        }
     }
 
     fn tell(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {

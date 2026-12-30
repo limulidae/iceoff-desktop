@@ -204,7 +204,8 @@ impl Board {
                 }
             }),
         ];
-        let path = keep.path().map(Path::to_owned);
+        let path = keep.path().or(keep.from()).map(Path::to_owned);
+        let sorry = path.as_deref().filter(|p| keep::is_made_anew(p) && !keep::is_text(p)).map(|_| words::from_old().into());
         Self {
             _heard: heard,
             before: None,
@@ -231,7 +232,7 @@ impl Board {
             pressed: None,
             rest: cx.focus_handle(),
             saving: None,
-            sorry: None,
+            sorry,
             unsaved: false,
             warned: false,
         }
@@ -277,11 +278,16 @@ impl Board {
     fn wrote(&mut self, done: anyhow::Result<()>, version: u64, cx: &mut Context<Self>) -> bool {
         let (path, before) = {
             let keep = self.keep.lock().unwrap_or_else(PoisonError::into_inner);
-            (keep.path().map(Path::to_owned), keep.before().map(Path::to_owned))
+            (keep.path().or(keep.from()).map(Path::to_owned), keep.before().map(Path::to_owned))
         };
         let first = self.before.is_none() && before.is_some();
         self.before = before;
         if path != self.path {
+            if let (Some(old), Some(new)) = (self.path.as_deref().filter(|p| keep::is_made_anew(p)), &path) {
+                let ending = old.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+                let name = new.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                self.say(words::kept_as(&name, &ending), cx);
+            }
             self.path = path;
             cx.defer(|cx| shelf::remember(cx));
         }
@@ -1295,6 +1301,7 @@ impl Board {
             one("print", "print", words::print_or_pdf(), keys("⌘P", "Ctrl+P"))
                 .on_click(cx.listener(|d, _, window, cx| d.print(&shelf::Print, window, cx))),
         );
+        list = list.child(one("as-text", "out", words::as_text(), String::new()).on_click(cx.listener(|d, _, _, cx| d.put_text(cx))));
         if let Some(before) = self.before.clone() {
             list = list.child(one("before", "undo", words::see_before(), String::new()).on_click(cx.listener(move |d, _, _, cx| {
                 d.open = None;
