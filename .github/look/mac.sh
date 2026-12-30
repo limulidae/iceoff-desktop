@@ -19,6 +19,9 @@ picture asking
 osascript -e 'tell application "System Events" to keystroke "shorter" & return'
 sleep 2
 picture asked
+osascript -e 'tell application "System Events" to key code 53' -e 'tell application "System Events" to keystroke "p" using command down'
+sleep 3
+picture print
 cat look/errors.txt
 if ! kill -0 $app 2> /dev/null; then echo "iceoff closed by itself"; exit 1; fi
 ps -o rss= -p $app | awk '{ print "Memory: " int($1 / 1024) " MB" }'

@@ -300,6 +300,10 @@ impl Draft {
         Self { made, used }
     }
 
+    pub fn pages(&self) -> usize {
+        self.made.pages.len()
+    }
+
     /// The file. It may take a moment, and wants no window.
     pub fn write(mut self) -> anyhow::Result<Vec<u8>> {
         let mut found = Files::default();

@@ -6,7 +6,7 @@ iceoff is a new kind of office for Windows, Mac and Linux. It is being built fro
 
 - **Chinese and English set properly.** Lines break where they should, marks hang instead of starting a line, words are not cut in two, and the two scripts have room between them without anyone typing it.
 - **Every document comes out well set.** Numbers of articles and chapters stand in the margin, sums in tables stand out, dates go to the end of their line. You only write.
-- **A PDF in one press.** Headings stay with their text, tables repeat their first row on the next page, and a signature is never alone on a last page if there is a way around it.
+- **On paper as on the screen.** A PDF takes one press, printing two. Headings stay with their text, tables repeat their first row on the next page, and a signature is never alone on a last page if there is a way around it.
 - **AI works on the page, not beside it.** Say what you want next to a paragraph. What is new is blue and what was taken out is struck through until you agree, and a press turns any piece back. It is the AI you already have, through [AnyOwl](https://github.com/limulidae/AnyOwl).
 - **Yours.** Your documents stay on your computer. No account. When you ask the AI, it reads the document you ask about, and no other.
 

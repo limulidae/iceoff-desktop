@@ -21,6 +21,7 @@ gpui_platform = { version = "0.3", features = ["font-kit", "wayland", "x11"] }
 iceoff-ai = { path = "../ai" }
 iceoff-doc = { path = "../doc" }
 iceoff-pdf = { path = "../pdf" }
+iceoff-press = { path = "../press" }
 iceoff-typeset = { path = "../typeset" }
 iceoff-web = { path = "../web" }
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }

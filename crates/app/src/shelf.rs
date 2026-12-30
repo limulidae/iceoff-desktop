@@ -15,7 +15,7 @@ use crate::store::{self, Store};
 use crate::words;
 use crate::writer::Do;
 
-actions!(iceoff, [New, Open, ShowFile, MakePdf, CloseWindow, Quit, Hide]);
+actions!(iceoff, [New, Open, ShowFile, MakePdf, Print, CloseWindow, Quit, Hide]);
 
 /// How many are listed.
 const LISTED: usize = 7;
@@ -89,6 +89,7 @@ pub fn begin(asked: Vec<PathBuf>, cx: &mut App) {
         [
             KeyBinding::load("secondary-n", Box::new(New), None, false, None, cx),
             KeyBinding::load("secondary-o", Box::new(Open), None, false, None, cx),
+            KeyBinding::load("secondary-p", Box::new(Print), None, false, None, cx),
             KeyBinding::load("secondary-w", Box::new(CloseWindow), None, false, None, cx),
             KeyBinding::load("secondary-q", Box::new(Quit), None, false, None, cx),
         ]
@@ -206,6 +207,8 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action(words::open_one(), Open),
                 MenuItem::separator(),
                 MenuItem::action(words::make_pdf(), MakePdf),
+                MenuItem::action(words::print(), Print),
+                MenuItem::separator(),
                 MenuItem::action(words::show_file(), ShowFile),
                 MenuItem::separator(),
                 MenuItem::action(words::close(), CloseWindow),

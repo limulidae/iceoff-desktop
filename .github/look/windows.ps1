@@ -15,6 +15,14 @@ function Picture($name) {
   "END"
 }
 Picture "opened"
+if (Test-Path look\printed.bmp) {
+  # What a printer made of the same document, during the tests.
+  $kept = New-Object System.IO.MemoryStream
+  [System.Drawing.Image]::FromFile((Resolve-Path look\printed.bmp)).Save($kept, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+  "PICTURE printed"
+  [Convert]::ToBase64String($kept.ToArray()) -split "(.{3000})" | Where-Object { $_ }
+  "END"
+}
 $shell = New-Object -ComObject WScript.Shell
 $shell.AppActivate($app.Id) | Out-Null
 Start-Sleep 1
@@ -31,6 +39,9 @@ Picture "asking"
 [System.Windows.Forms.SendKeys]::SendWait("shorter{ENTER}")
 Start-Sleep 2
 Picture "asked"
+[System.Windows.Forms.SendKeys]::SendWait("{ESC}{ESC}^p")
+Start-Sleep 3
+Picture "print"
 $app.Refresh()
 if ($app.HasExited) { Get-Content look\errors.txt; throw "iceoff closed by itself" }
 "Memory: $([int]($app.WorkingSet64 / 1MB)) MB"

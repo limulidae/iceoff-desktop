@@ -1,6 +1,6 @@
 # How iceoff is put together
 
-Six crates, each knowing nothing of the ones below it in this list:
+Seven crates, each knowing nothing of the ones below it in this list:
 
 | Crate | What it knows |
 | --- | --- |
@@ -9,6 +9,7 @@ Six crates, each knowing nothing of the ones below it in this list:
 | `crates/web` | What Word, Google Docs, Excel and web pages put on the clipboard, read into blocks, and blocks written the same way. |
 | `crates/ai` | How to ask the person's own AI through [AnyOwl](https://github.com/limulidae/AnyOwl) on their computer, and how a passage becomes a question and an answer becomes blocks. |
 | `crates/pdf` | Pages made into a PDF that is also a document: chapters, links, and words that can be read out. |
+| `crates/press` | How to hand a PDF to a printer: by CUPS on Mac and Linux, by drawing its pages on Windows. The one crate that may be unsafe, in one file, because Windows' printers can only be spoken to that way. |
 | `crates/app` | The window. It measures letters, paints the sheet, and hears the keyboard and the mouse. |
 
 Beside them, `crates/ximtext` reads what Chinese, Japanese and Korean input methods send on Linux, in place of a crate of GPUI's that does not know Big5.

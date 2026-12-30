@@ -1,0 +1,29 @@
+[package]
+name = "iceoff-press"
+description = "Hands a PDF to a printer, on Windows, Mac and Linux."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# Windows' printers can only be spoken to by way of its own functions, so this crate alone may be unsafe, and only in one file.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[dependencies]
+anyhow = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = [
+    "Data_Pdf",
+    "Storage_Streams",
+    "UI",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Printing",
+    "Win32_Storage_Xps",
+] }

@@ -2366,6 +2366,7 @@ dependencies = [
  "iceoff-ai",
  "iceoff-doc",
  "iceoff-pdf",
+ "iceoff-press",
  "iceoff-typeset",
  "iceoff-web",
  "image",
@@ -2404,6 +2405,14 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "krilla",
+]
+
+[[package]]
+name = "iceoff-press"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "windows 0.61.3",
 ]
 
 [[package]]

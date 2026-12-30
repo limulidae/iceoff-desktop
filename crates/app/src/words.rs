@@ -70,6 +70,13 @@ words! {
     making_pdf: "Making the PDF…", "正在做 PDF…";
     no_pdf: "The PDF couldn’t be made.", "PDF 做不出來。";
     nothing_yet: "There’s nothing in it yet.", "裡面還沒有東西。";
+    print: "Print…", "列印…";
+    print_it: "Print", "列印";
+    copies: "Copies", "份數";
+    both_sides: "Both sides of the paper", "紙的兩面都印";
+    looking: "Looking for printers…", "正在找印表機…";
+    no_printer: "This computer has no printer yet. A PDF can be printed anywhere.", "這台電腦還沒有印表機。做成 PDF，拿到哪裡都能印。";
+    not_printed: "The printer didn’t take it.", "印表機沒有收下。";
     open_it: "Open", "打開";
     see_folder: "Show in folder", "在資料夾裡看";
     link: "Link", "連結";
@@ -173,6 +180,26 @@ pub fn wet_away(below: bool, places: usize) -> String {
         (false, true) => format!("{places} changed further down"),
         (false, false) => format!("{places} changed further up"),
     }
+}
+
+pub fn undecided(n: usize) -> String {
+    if is_chinese() {
+        format!("有 {n} 處改動你還沒決定，會照改過的印")
+    } else {
+        format!("{n} changes you haven’t decided on are printed as accepted")
+    }
+}
+
+pub fn pages(n: usize) -> String {
+    match (is_chinese(), n) {
+        (true, n) => format!("{n} 頁"),
+        (false, 1) => "1 page".into(),
+        (false, n) => format!("{n} pages"),
+    }
+}
+
+pub fn sent(printer: &str) -> String {
+    if is_chinese() { format!("已經送到「{printer}」") } else { format!("Sent to {printer}") }
 }
 
 /// A PDF is there. Changes nobody decided on are in it as if they were accepted.

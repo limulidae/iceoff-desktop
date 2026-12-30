@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, BoxShadow, Context, CursorStyle, Decorations, Entity, Focusable, FontWeight, IntoElement, MouseButton,
-    ParentElement, Pixels, Point, Render, ResizeEdge, SharedString, Styled, Subscription, Task, Window, WindowControlArea, anchored, deferred, div,
-    point, prelude::*, px, svg,
+    Animation, AnimationExt, AnyElement, BoxShadow, Context, CursorStyle, Decorations, Entity, FocusHandle, Focusable, FontWeight, IntoElement,
+    MouseButton, ParentElement, Pixels, Point, Render, ResizeEdge, SharedString, Styled, Subscription, Task, Window, WindowControlArea, anchored,
+    deferred, div, point, prelude::*, px, svg,
 };
 use iceoff_doc::{Block, Extent, Marker, Role, Trait};
 
@@ -14,7 +14,7 @@ use crate::bar::{button, hint, pressable};
 use crate::field::{Field, Said};
 use crate::look::{BAR, Light, face, setting_of};
 use crate::paper::name_of;
-use crate::shelf::{self, CloseWindow, MakePdf, ShowFile};
+use crate::shelf::{self, CloseWindow, MakePdf, Print, ShowFile};
 use crate::store::Store;
 use crate::words::{self, keys};
 use crate::writer::{Do, Told, Writer, address};
@@ -26,7 +26,22 @@ enum Open {
     Insert,
     Link,
     Marker,
+    Print,
     Style,
+}
+
+/// What was chosen so far for a print, and the pages themselves.
+struct Printing {
+    draft: crate::leaves::Draft,
+    title: String,
+    /// None as long as they are looked for.
+    printers: Option<Vec<iceoff_press::Printer>>,
+    which: usize,
+    copies: u16,
+    both_sides: bool,
+    /// Changes nobody has decided on. They are printed as if they were accepted.
+    undecided: usize,
+    focus: FocusHandle,
 }
 
 /// How many of the buttons above a selection change its letters. The others change what the paragraph is.
@@ -43,7 +58,8 @@ pub struct Desk {
     /// The line for finding, while it is open, and the one for an address.
     finding: Option<Entity<Field>>,
     linking: Option<Entity<Field>>,
-    sorry: Option<&'static str>,
+    sorry: Option<SharedString>,
+    printing: Option<Printing>,
     /// A PDF that was just made, and how many changes in it nobody has decided on.
     made: Option<(PathBuf, usize)>,
     saving: Option<Task<()>>,
@@ -64,7 +80,7 @@ impl Desk {
             cx.observe(&writer, |_, _, cx| cx.notify()),
             cx.subscribe_in(&writer, window, |d, _, told: &Told, window, cx| match told {
                 Told::Changed => d.save_soon(window, cx),
-                Told::Sorry(why) => d.say(why, cx),
+                Told::Sorry(why) => d.say(*why, cx),
                 Told::Menu(at) => {
                     d.open = Some((Open::Edit, *at));
                     cx.notify();
@@ -89,6 +105,7 @@ impl Desk {
             linking: None,
             made: None,
             open: None,
+            printing: None,
             saving: None,
             sorry: None,
             store,
@@ -219,9 +236,9 @@ impl Desk {
         }
     }
 
-    fn say(&mut self, what: &'static str, cx: &mut Context<Self>) {
+    fn say(&mut self, what: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.made = None;
-        self.sorry = Some(what);
+        self.sorry = Some(what.into());
         self.leaving = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(6)).await;
             let _ = this.update(cx, |d, cx| {
@@ -521,6 +538,8 @@ impl Desk {
         list = list
             .child(line())
             .child(one("pdf", "page", words::make_pdf(), String::new()).on_click(cx.listener(|d, _, window, cx| d.make_pdf(&MakePdf, window, cx))));
+        list = list
+            .child(one("print", "print", words::print(), keys("⌘P", "Ctrl+P")).on_click(cx.listener(|d, _, window, cx| d.print(&Print, window, cx))));
         if self.store.path().is_some() {
             list = list.child(
                 one("show", "out", words::show_file(), String::new()).on_click(cx.listener(|d, _, window, cx| d.show_file(&ShowFile, window, cx))),
@@ -582,6 +601,152 @@ impl Desk {
                 }
             });
         }));
+    }
+
+    /// Asks how it is to be printed.
+    fn print(&mut self, _: &Print, window: &mut Window, cx: &mut Context<Self>) {
+        self.save(cx);
+        let blocks = crate::store::settled(self.writer.read(cx).editor.blocks());
+        if blocks.iter().all(|b| b.is_empty()) {
+            return self.say(words::nothing_yet(), cx);
+        }
+        let id = crate::store::id_of(self.store.path());
+        let title = crate::store::title(blocks.iter());
+        let draft = crate::leaves::Draft::of(blocks, id, window);
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let undecided = self.writer.read(cx).editor.wet().len();
+        self.printing = Some(Printing { both_sides: false, copies: 1, draft, focus, printers: None, title, undecided, which: 0 });
+        self.open = Some((Open::Print, point(px(14.), px(BAR + 4.))));
+        let found = cx.background_spawn(async { iceoff_press::printers() });
+        cx.spawn(async move |this, cx| {
+            let found = found.await;
+            let _ = this.update(cx, |d, cx| {
+                if let Some(p) = &mut d.printing {
+                    p.printers = Some(found);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn send_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.printing.as_ref().is_none_or(|p| p.printers.as_ref().is_none_or(Vec::is_empty)) {
+            return;
+        }
+        self.close_menu(window, cx);
+        let Some(p) = self.printing.take() else { return };
+        let Some(printer) = p.printers.as_ref().and_then(|all| all.get(p.which)).cloned() else { return };
+        let job = iceoff_press::Job { both_sides: p.both_sides && printer.both_sides, copies: p.copies, printer: printer.id, title: p.title };
+        let sent = cx.background_spawn(async move { iceoff_press::print(&p.draft.write()?, &job) });
+        cx.spawn(async move |this, cx| {
+            let sent = sent.await;
+            let _ = this.update(cx, |d, cx| match sent {
+                Ok(()) => d.say(words::sent(&printer.name), cx),
+                Err(e) => {
+                    eprintln!("iceoff: not printed: {e}");
+                    d.say(words::not_printed(), cx);
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Which printer, how often, and on how many sides. Nothing else has to be decided before a page can come out.
+    fn press(&self, light: Light, cx: &mut Context<Self>) -> gpui::Div {
+        let Some(p) = &self.printing else { return div() };
+        let row = || div().w_full().h(px(34.)).px(px(10.)).flex().items_center().gap(px(8.));
+        let head = row()
+            .h(px(30.))
+            .justify_between()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(words::print_it()))
+            .child(div().text_size(px(12.5)).text_color(light.faint).child(words::pages(p.draft.pages())));
+        let keys = cx.listener(|d: &mut Self, e: &gpui::KeyDownEvent, window, cx| match &*e.keystroke.key {
+            "enter" => d.send_out(window, cx),
+            "escape" => d.close_menu(window, cx),
+            _ => {}
+        });
+        let made = div().w(px(312.)).p(px(6.)).track_focus(&p.focus).on_key_down(keys).child(head).when(p.undecided > 0, |d| {
+            let told = words::undecided(p.undecided);
+            d.child(div().px(px(10.)).pb(px(6.)).text_size(px(12.5)).line_height(px(18.)).text_color(light.wet).child(told))
+        });
+        let pdf = pressable("instead", false, light)
+            .h(px(32.))
+            .px(px(12.))
+            .text_color(light.soft)
+            .child(words::make_pdf())
+            .on_click(cx.listener(|d, _, window, cx| d.make_pdf(&MakePdf, window, cx)));
+        let foot = || div().flex().items_center().justify_end().gap(px(4.)).pt(px(8.)).pb(px(4.)).px(px(6.));
+        let Some(all) = &p.printers else { return made.child(row().text_color(light.soft).child(words::looking())) };
+        let Some(now) = all.get(p.which) else {
+            return made.child(div().px(px(10.)).py(px(4.)).text_color(light.soft).child(words::no_printer())).child(foot().child(pdf));
+        };
+        let set = |with: fn(&mut Printing)| {
+            cx.listener(move |d: &mut Self, _: &gpui::ClickEvent, _, cx| {
+                d.printing.iter_mut().for_each(with);
+                cx.notify();
+            })
+        };
+        let list = all.iter().enumerate().fold(div().id("printers").max_h(px(180.)).overflow_y_scroll(), |list, (i, one)| {
+            let on = i == p.which;
+            let dot = div().size(px(16.)).rounded(px(8.)).flex_none().border_color(if on { light.accent } else { light.faint });
+            list.child(
+                pressable("printer", on, light)
+                    .id(("printer", i))
+                    .w_full()
+                    .h(px(34.))
+                    .px(px(10.))
+                    .gap(px(10.))
+                    .child(if on { dot.border_5() } else { dot.border_1() })
+                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(one.name.clone()))
+                    .on_click(cx.listener(move |d, _, _, cx| {
+                        d.printing.iter_mut().for_each(|p| p.which = i);
+                        cx.notify();
+                    })),
+            )
+        });
+        let step = |id: &'static str, sign: &'static str| {
+            pressable(id, false, light).size(px(28.)).rounded(px(8.)).justify_center().text_size(px(17.)).text_color(light.soft).child(sign)
+        };
+        let copies = row()
+            .child(div().flex_1().child(words::copies()))
+            .child(step("fewer", "−").on_click(set(|p| p.copies = p.copies.max(2) - 1)))
+            .child(div().w(px(30.)).flex().justify_center().font_weight(FontWeight::MEDIUM).child(p.copies.to_string()))
+            .child(step("more", "+").on_click(set(|p| p.copies = (p.copies + 1).min(999))));
+        let both = pressable("both", false, light)
+            .w_full()
+            .h(px(34.))
+            .px(px(10.))
+            .child(div().flex_1().child(words::both_sides()))
+            .child(
+                div()
+                    .size(px(18.))
+                    .rounded(px(5.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(p.both_sides, |d| d.bg(light.accent).child(svg().path("check").size(px(16.)).text_color(light.sheet)))
+                    .when(!p.both_sides, |d| d.border_1().border_color(light.faint)),
+            )
+            .on_click(set(|p| p.both_sides = !p.both_sides));
+        let go = pressable("go", true, light)
+            .h(px(32.))
+            .px(px(20.))
+            .rounded(px(9.))
+            .bg(light.accent)
+            .text_color(light.sheet)
+            .font_weight(FontWeight::MEDIUM)
+            .hover(move |s| s.bg(light.accent.opacity(0.88)))
+            .child(words::print_it())
+            .on_click(cx.listener(|d, _, window, cx| d.send_out(window, cx)));
+        made.child(list)
+            .child(div().h(px(1.)).mx(px(9.)).my(px(5.)).bg(light.line))
+            .child(copies)
+            .when(now.both_sides, |d| d.child(both))
+            .child(foot().child(pdf).child(go))
     }
 
     fn tell(&mut self, path: PathBuf, undecided: usize, cx: &mut Context<Self>) {
@@ -661,6 +826,7 @@ impl Desk {
         let row = |id: &'static str, on: bool| pressable(id, on, light).w_full().h(px(34.)).px(px(9.)).gap(px(9.));
         let inner = match open {
             Open::Document => self.documents(light, cx),
+            Open::Print => self.press(light, cx),
             Open::Edit => {
                 let none = self.writer.read(cx).editor.selection().is_caret();
                 [
@@ -878,11 +1044,12 @@ impl Render for Desk {
             .on_action(cx.listener(Self::asked))
             .on_action(cx.listener(Self::show_file))
             .on_action(cx.listener(Self::make_pdf))
+            .on_action(cx.listener(Self::print))
             .on_action(cx.listener(Self::close_window))
             .children(above)
             .children(menu)
             .children(made.map(|m| div().absolute().bottom(px(26.)).left_0().right_0().flex().justify_center().child(m)))
-            .children(self.sorry.map(|s| {
+            .children(self.sorry.clone().map(|s| {
                 div()
                     .absolute()
                     .bottom(px(28.))
