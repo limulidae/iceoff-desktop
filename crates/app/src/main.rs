@@ -2,10 +2,12 @@
 #![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
 
 mod bar;
+mod canvas;
 mod clip;
 mod desk;
 mod field;
 mod find;
+mod layers;
 mod look;
 mod paper;
 mod rail;
@@ -46,7 +48,7 @@ macro_rules! icons {
     };
 }
 
-icons!("plus" "down" "bold" "italic" "underline" "strike" "marker" "bullet" "number" "task" "undo" "redo" "moon" "sun" "table" "picture" "quote" "row-add" "column-add" "row-remove" "column-remove" "head" "trash" "close" "minimize" "maximize" "check" "find" "up" "out" "link" "more" "page" "folder");
+icons!("plus" "down" "bold" "italic" "underline" "strike" "marker" "bullet" "number" "task" "undo" "redo" "moon" "sun" "table" "picture" "quote" "row-add" "column-add" "row-remove" "column-remove" "head" "trash" "close" "minimize" "maximize" "check" "find" "up" "out" "link" "page" "folder");
 
 macro_rules! fonts {
     ($($name:literal)*) => { vec![$(Cow::Borrowed(include_bytes!(concat!("../../../assets/fonts/Inter-", $name, ".ttf")).as_slice())),*] };

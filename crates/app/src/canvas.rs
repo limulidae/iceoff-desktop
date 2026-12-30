@@ -1,0 +1,62 @@
+//! What the document is painted on: the window, or the pages of a PDF. Both are painted by the same hand, so a printed page is what was
+//! on the screen.
+
+use std::sync::Arc;
+
+use gpui::{Bounds, Corners, FontId, GlyphId, Hsla, PaintQuad, PathBuilder, Pixels, Point, RenderImage, Window};
+
+/// A sign of a typeface, and the letters it stands for: none if it is only a further part of the one before it.
+pub struct Sign<'a> {
+    pub emoji: bool,
+    pub font: FontId,
+    pub id: GlyphId,
+    #[expect(dead_code, reason = "a PDF needs it")]
+    pub says: &'a str,
+}
+
+/// A picture as it is on the screen, and the file it was made from.
+pub struct Picture<'a> {
+    pub drawn: &'a Arc<RenderImage>,
+    #[expect(dead_code, reason = "a PDF needs it")]
+    pub file: &'a Arc<Vec<u8>>,
+}
+
+pub trait Canvas {
+    /// Where letters are measured.
+    fn window(&self) -> &Window;
+    fn quad(&mut self, quad: PaintQuad);
+    fn sign(&mut self, foot: Point<Pixels>, em: Pixels, ink: Hsla, sign: &Sign);
+    /// A bent line.
+    fn stroke(&mut self, points: &[Point<Pixels>], wide: Pixels, ink: Hsla);
+    fn picture(&mut self, bounds: Bounds<Pixels>, round: Pixels, picture: &Picture);
+    /// What comes next belongs to these words of the block: a table has some for each cell.
+    fn slot(&mut self, _: usize) {}
+}
+
+impl Canvas for Window {
+    fn window(&self) -> &Window {
+        self
+    }
+
+    fn quad(&mut self, quad: PaintQuad) {
+        self.paint_quad(quad);
+    }
+
+    fn sign(&mut self, foot: Point<Pixels>, em: Pixels, ink: Hsla, sign: &Sign) {
+        let _ = if sign.emoji { self.paint_emoji(foot, sign.font, sign.id, em) } else { self.paint_glyph(foot, sign.font, sign.id, em, ink) };
+    }
+
+    fn stroke(&mut self, points: &[Point<Pixels>], wide: Pixels, ink: Hsla) {
+        let mut path = PathBuilder::stroke(wide);
+        for (i, p) in points.iter().enumerate() {
+            if i == 0 { path.move_to(*p) } else { path.line_to(*p) }
+        }
+        if let Ok(path) = path.build() {
+            self.paint_path(path, ink);
+        }
+    }
+
+    fn picture(&mut self, bounds: Bounds<Pixels>, round: Pixels, picture: &Picture) {
+        let _ = self.paint_image(bounds, bounds, Corners::all(round), picture.drawn.clone(), 0, false);
+    }
+}

@@ -132,6 +132,12 @@ pub enum Hold {
         blocks: Range<usize>,
         to: Option<usize>,
     },
+    /// A layer at rest, by its name, and the block it would come to stand before.
+    Layer {
+        block: usize,
+        from: Point<Pixels>,
+        to: Option<usize>,
+    },
     /// The line between two columns of a table.
     Column {
         block: usize,
@@ -165,8 +171,8 @@ pub struct Frame {
 }
 
 /// From the view's top to the sheet's, and from there to the first words.
-pub const DESK: f32 = 26.;
-pub const HEAD: f32 = 74.;
+pub const DESK: f32 = 0.;
+pub const HEAD: f32 = crate::look::BAR + 58.;
 pub const FOOT: f32 = 96.;
 
 impl Frame {
@@ -191,11 +197,15 @@ pub struct Writer {
     pub hold: Option<Hold>,
     pub mouse: Point<Pixels>,
     pub was_named: usize,
+    pub was_over: Option<usize>,
     /// The caret is at the end of a line that was broken there, not at the start of the next.
     pub late: bool,
     goal: Option<f32>,
     pub scroll: f32,
     pub zoom: f32,
+    /// The colour its layers are made of.
+    pub hue: f32,
+    coloured: Option<u64>,
     target: f32,
     /// The caret is to be brought into view.
     follow: bool,
@@ -244,6 +254,8 @@ pub struct Caret {
     lit: Instant,
 }
 
+/// The colour of a document without a picture.
+const LAKE: f32 = 201.;
 const GLIDE: f32 = 0.085;
 
 impl Caret {
@@ -311,6 +323,8 @@ impl Writer {
             frame: Frame { zoom: 1., ..Frame::default() },
             goal: None,
             hold: None,
+            hue: LAKE,
+            coloured: None,
             late: false,
             laying: None,
             light,
@@ -326,6 +340,7 @@ impl Writer {
             typed: now,
             waking: None,
             was_named: 0,
+            was_over: None,
             zoom: 1.,
         }
     }
@@ -341,6 +356,10 @@ impl Writer {
         let anchor = still.then(|| self.anchor());
         self.frame = frame;
         self.sheet.sync(&self.editor, frame.width);
+        if self.coloured != Some(self.editor.version()) {
+            self.coloured = Some(self.editor.version());
+            self.hue = self.sheet.hue().unwrap_or(LAKE);
+        }
         // The words changed under what was found: it is looked for again, and the caret stays.
         if let Some(f) = self.found.as_mut().filter(|f| f.version != self.editor.version()) {
             f.hits = find(self.editor.blocks(), &f.text);
@@ -448,7 +467,7 @@ impl Writer {
         self.sheet.lay(head.block, window);
         let Some(caret) = self.sheet.caret(head, self.late) else { return };
         let high = self.frame.high();
-        let (above, below) = ((high * 0.12).min(70.), (high * 0.2).min(130.));
+        let (above, below) = (crate::look::BAR + (high * 0.12).min(70.), (high * 0.2).min(90.) + crate::layers::foot(self) / self.frame.zoom);
         let (y, bottom) = (caret.y + DESK + HEAD, caret.bottom() + DESK + HEAD);
         if y - above < self.target {
             self.target = (y - above).max(0.);
@@ -474,6 +493,14 @@ impl Writer {
         let a = self.sheet.caret(self.editor.selection().ends().0, false).unwrap_or_default();
         // Where it will be, should the sheet still be on its way.
         self.at().point(a.x, a.bottom() + 6. + self.scroll - self.target)
+    }
+
+    /// The top left of what is selected, and its foot, in the window.
+    pub fn selected_area(&self) -> (Point<Pixels>, Pixels) {
+        let (a, b) = self.editor.selection().ends();
+        let (from, to) = (self.sheet.caret(a, false).unwrap_or_default(), self.sheet.caret(b, true).unwrap_or_default());
+        let at = self.at();
+        (at.point(if from.y == to.y { (from.x + to.x) / 2. - 200. } else { from.x }, from.y - 4.), at.point(0., to.bottom() + 4.).y)
     }
 
     /// The page the view is on, and how many there are.
@@ -642,6 +669,17 @@ impl Writer {
                     cx.notify();
                 }
             }
+            Some(Hold::Layer { block, from, to }) => {
+                if to.is_some() || is_away(from, at) {
+                    let end = self.sheet.rows.len();
+                    let y = f32::from(at.y - self.frame.view.top());
+                    let all = crate::layers::shown(self);
+                    let last = all.last().map(|s| (end, s.y + s.h));
+                    let near = all.iter().skip(1).map(|s| (s.block, s.y)).chain(last).min_by(|a, b| (a.1 - y).abs().total_cmp(&(b.1 - y).abs()));
+                    self.hold = Some(Hold::Layer { block, from, to: near.map(|n| n.0) });
+                    cx.notify();
+                }
+            }
             Some(Hold::Column { block, column, from, widths }) => {
                 let least = (46. / self.frame.width).min(widths[column]).min(widths[column + 1]);
                 let by = ((x - from) / self.frame.width).clamp(least - widths[column], widths[column + 1] - least);
@@ -694,8 +732,20 @@ impl Writer {
         self.marked = (blocks, Slide { now: 1.8, to: 0. });
     }
 
+    /// Shows a chapter from its beginning.
+    pub fn visit(&mut self, block: usize, cx: &mut Context<Self>) {
+        self.mark(block..block + 1);
+        let y = self.sheet.rows[block].top + HEAD + DESK - (self.frame.high() * 0.14).max(crate::look::BAR + 40.);
+        self.scroll_to(y, true, cx);
+    }
+
     pub fn release(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.hold.take() {
+        let held = match self.hold.take() {
+            Some(Hold::Layer { block, to: None, .. }) => return self.visit(block, cx),
+            Some(Hold::Layer { block, from, to }) => Some(Hold::Blocks { blocks: self.editor.section(block), from, to }),
+            other => other,
+        };
+        match held {
             Some(Hold::Column { .. } | Hold::Side { .. }) => self.editor.pause(),
             Some(Hold::Text { to: Some((to, _)), .. }) => {
                 self.editor.move_selected(to);

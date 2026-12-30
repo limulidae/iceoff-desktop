@@ -4,10 +4,11 @@
 use gpui::{FontWeight, Pixels, Point, Window, fill, point, px};
 use iceoff_doc::Role;
 
+use crate::layers;
 use crate::set::{Area, At, Words, small};
 use crate::writer::{DESK, HEAD, Writer};
 
-const TOP: f32 = 18.;
+const TOP: f32 = crate::look::BAR + 14.;
 const WIDE: f32 = 264.;
 const STEP: f32 = 27.;
 /// The shortest piece.
@@ -19,7 +20,7 @@ fn tall(w: &Writer) -> f32 {
 
 /// The part of the view the rail runs along.
 fn track(w: &Writer) -> (f32, f32) {
-    (TOP, (tall(w) - 2. * TOP).max(1.))
+    (TOP, (tall(w) - TOP - 14. - layers::foot(w)).max(1.))
 }
 
 fn whole(w: &Writer) -> f32 {

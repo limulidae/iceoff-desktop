@@ -66,7 +66,6 @@ words! {
     untitled: "Untitled", "未命名文件";
     start: "Write something", "從這裡開始寫";
     name_tip: "Press to change, drag to move", "按一下可以換，拖著可以搬";
-    more: "More", "更多";
     link: "Link", "連結";
     link_here: "Paste or type an address", "貼上或輸入網址";
     link_make: "Add", "加上";
@@ -100,6 +99,10 @@ words! {
     not_ours: "That file isn’t an iceoff document. Nothing in it was changed.", "這個檔案不是 iceoff 的文件，裡面什麼都沒有動到。";
     not_a_picture: "That file isn’t a picture iceoff can show.", "這個檔案不是 iceoff 看得懂的圖片。";
     not_saved: "Your latest changes aren’t saved: this computer won’t let iceoff write its file.", "剛才的修改沒有存到：這台電腦不讓 iceoff 寫入檔案。";
+}
+
+pub fn more_chapters(count: usize) -> String {
+    if is_chinese() { format!("還有 {count} 章") } else { format!("{count} more chapters") }
 }
 
 pub fn count(letters: usize) -> String {

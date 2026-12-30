@@ -97,6 +97,12 @@ impl Sheet {
         self.done == self.rows.len() && self.paged
     }
 
+    /// The colour of the first picture, if it has one: where it is on the wheel, in degrees.
+    pub fn hue(&mut self) -> Option<f32> {
+        let file = self.rows.iter().find_map(|r| if let Block::Picture(p) = &*r.block { Some(p.file.clone()) } else { None })?;
+        hue_of(&*self.picture(&file)?)
+    }
+
     pub fn length(&self) -> usize {
         self.rows.iter().map(|r| r.length).sum()
     }
@@ -409,6 +415,26 @@ fn table(t: &Table, width: f32, window: &Window) -> Shown {
         y += h;
     }
     Shown { body: Body::Table(Grid { columns, head: t.head, rows }), height: y, slots }
+}
+
+/// The colour there is most of in a picture. A grey one has none.
+fn hue_of(picture: &RenderImage) -> Option<f32> {
+    let points = picture.as_bytes(0)?.as_chunks::<4>().0;
+    // Votes for each twelfth of the wheel's thirds, strong colours counting for more.
+    let mut votes = [(0_f32, 0_f32); 36];
+    let mut seen = 0_f32;
+    for p in points.iter().step_by((points.len() / 20_000).max(1)) {
+        let c = gpui::Hsla::from(gpui::Rgba { a: 1., b: f32::from(p[0]) / 255., g: f32::from(p[1]) / 255., r: f32::from(p[2]) / 255. });
+        let strong = c.s * (1. - (2. * c.l - 1.).abs());
+        seen += 1.;
+        if strong > 0.12 {
+            let v = &mut votes[(c.h * 36.) as usize % 36];
+            v.0 += strong;
+            v.1 += strong * c.h * 360.;
+        }
+    }
+    let best = votes.iter().max_by(|a, b| a.0.total_cmp(&b.0))?;
+    (best.0 > seen * 0.02).then(|| best.1 / best.0)
 }
 
 /// A picture's file made into points, ready to be painted.

@@ -12,9 +12,9 @@ use iceoff_doc::{Block, Extent, Marker, Role, Trait};
 
 use crate::bar::{button, hint, pressable};
 use crate::field::{Field, Said};
+use crate::layers;
 use crate::look::{BAR, Light, face, setting_of};
 use crate::paper::name_of;
-use crate::set::small;
 use crate::shelf::{self, CloseWindow, ShowFile};
 use crate::store::Store;
 use crate::words::{self, keys};
@@ -27,29 +27,14 @@ enum Open {
     Insert,
     Link,
     Marker,
-    More,
     Style,
 }
 
-/// A button on the bar. The lower its rank, the longer it stays there when the window gets narrow.
-struct Tool {
-    button: AnyElement,
-    /// Whether it changes letters, and so is only there while some are selected.
-    letters: bool,
-    rank: usize,
-}
-
-const TOOLS: usize = 9;
-const EACH: f32 = 33.;
+/// How many of the buttons above a selection change its letters. The others change what the paragraph is.
+const LETTERS: usize = 6;
 
 fn has_controls(window: &Window) -> bool {
     !cfg!(target_os = "macos") && (cfg!(target_os = "windows") || matches!(window.window_decorations(), Decorations::Client { .. }))
-}
-
-/// What the bar needs for everything but the tools and the name.
-fn fixed(window: &Window) -> f32 {
-    let (insert, style, gaps, others) = (90., 108., 40., 4. * EACH + 12.);
-    insert + style + gaps + others + if has_controls(window) { 140. + 18. } else { 94. }
 }
 
 pub struct Desk {
@@ -62,8 +47,6 @@ pub struct Desk {
     sorry: Option<&'static str>,
     saving: Option<Task<()>>,
     leaving: Option<Task<()>>,
-    /// The tools of this rank and higher are behind a button of their own.
-    more_from: usize,
     /// The person chose this light over the computer's.
     chosen: bool,
     _heard: Vec<Subscription>,
@@ -97,19 +80,8 @@ impl Desk {
                 }
             }),
         ];
-        let mut desk = Self {
-            _heard: heard,
-            chosen: false,
-            finding: None,
-            leaving: None,
-            linking: None,
-            more_from: TOOLS,
-            open: None,
-            saving: None,
-            sorry: None,
-            store,
-            writer,
-        };
+        let mut desk =
+            Self { _heard: heard, chosen: false, finding: None, leaving: None, linking: None, open: None, saving: None, sorry: None, store, writer };
         if let Some(what) = sorry {
             desk.say(what, cx);
         }
@@ -257,9 +229,9 @@ impl Desk {
     }
 
     /// A button on the bar, with its key beside its name.
-    fn tool(&self, icon: &'static str, (name, key): (&str, &str), what: Do, on: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn tool(&self, icon: &'static str, (name, key): (&str, &str), what: Do, on: bool, light: Light, cx: &Context<Self>) -> impl IntoElement + use<> {
         let tip = if key.is_empty() { name.to_owned() } else { format!("{name}  {key}") };
-        button(icon, tip, on, self.writer.read(cx).light).on_click(cx.listener(move |d, _, window, cx| d.act(what, window, cx)))
+        button(icon, tip, on, light).on_click(cx.listener(move |d, _, window, cx| d.act(what, window, cx)))
     }
 
     fn opens(&mut self, what: Open, at: Point<Pixels>, cx: &mut Context<Self>) {
@@ -268,11 +240,11 @@ impl Desk {
     }
 
     /// The buttons that change how words look and what a paragraph is, in their order on the bar.
-    fn tools(&self, cx: &Context<Self>) -> Vec<Tool> {
+    fn tools(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         let w = self.writer.read(cx);
         let (light, look, role) = (w.light, w.look(), w.editor.role());
-        let be = |icon, name, of: Role| self.tool(icon, (name, ""), Do::Be(of), role == Some(of), cx).into_any_element();
-        let turn = |icon, name, key: &str, t: Trait| self.tool(icon, (name, key), Do::Turn(t), look.has(t), cx).into_any_element();
+        let be = |icon, name, of: Role| self.tool(icon, (name, ""), Do::Be(of), role == Some(of), light, cx).into_any_element();
+        let turn = |icon, name, key: &str, t: Trait| self.tool(icon, (name, key), Do::Turn(t), look.has(t), light, cx).into_any_element();
         let is_open = |what| self.open.is_some_and(|o| o.0 == what);
         let tip = |open: bool, text: String| if open { String::new() } else { text };
         let marking = is_open(Open::Marker);
@@ -280,96 +252,34 @@ impl Desk {
             .on_click(cx.listener(|d, e: &gpui::ClickEvent, _, cx| d.opens(Open::Marker, below(e.position()), cx)));
         let link = button("link", tip(self.linking.is_some(), format!("{}  {}", words::link(), keys("⌘K", "Ctrl+K"))), look.link.is_some(), light)
             .on_click(cx.listener(|d, e: &gpui::ClickEvent, window, cx| d.link(Some(below(e.position())), window, cx)));
-        [
-            (1, be("bullet", words::bullets(), Role::Bullet)),
-            (2, be("number", words::numbers(), Role::Number)),
-            (3, be("task", words::tasks(), Role::Task(false))),
-            (0, turn("bold", words::bold(), &keys("⌘B", "Ctrl+B"), Trait::Bold)),
-            (4, turn("italic", words::italic(), &keys("⌘I", "Ctrl+I"), Trait::Italic)),
-            (7, turn("underline", words::underline(), &keys("⌘U", "Ctrl+U"), Trait::Underline)),
-            (8, turn("strike", words::strike(), &keys("⇧⌘X", "Ctrl+Shift+X"), Trait::Strike)),
-            (5, marker.into_any_element()),
-            (6, link.into_any_element()),
+        vec![
+            turn("bold", words::bold(), &keys("⌘B", "Ctrl+B"), Trait::Bold),
+            turn("italic", words::italic(), &keys("⌘I", "Ctrl+I"), Trait::Italic),
+            turn("underline", words::underline(), &keys("⌘U", "Ctrl+U"), Trait::Underline),
+            turn("strike", words::strike(), &keys("⇧⌘X", "Ctrl+Shift+X"), Trait::Strike),
+            marker.into_any_element(),
+            link.into_any_element(),
+            be("bullet", words::bullets(), Role::Bullet),
+            be("number", words::numbers(), Role::Number),
+            be("task", words::tasks(), Role::Task(false)),
         ]
-        .into_iter()
-        .map(|(rank, button)| Tool { button, letters: !(1..=3).contains(&rank), rank })
-        .collect()
     }
 
-    /// How many of them there is room for.
-    fn room(&self, window: &Window) -> usize {
-        let left = f32::from(window.viewport_size().width) - fixed(window) - 64.;
-        if left >= TOOLS as f32 * EACH { TOOLS } else { ((left / EACH - 1.).max(1.)) as usize }
-    }
-
+    /// What lies on the top of the window: the document's name, and the little that is always wanted.
     fn bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let w = self.writer.read(cx);
-        let light = w.light;
-        let role = w.editor.role();
+        let (light, layer) = layers::bar(w);
         let (undo, redo) = (w.editor.can_undo(), w.editor.can_redo());
-        let wide = f32::from(window.viewport_size().width);
         let name = SharedString::from(w.name().unwrap_or_else(|| words::untitled().to_owned()));
-        let gap = || div().w(px(1.)).h(px(18.)).mx(px(7.)).flex_none().bg(light.line);
         let here = |k: &str, o: &str| keys(k, o);
-        let style = role.map_or_else(
-            || match &*w.editor.blocks()[w.editor.head().block] {
-                _ if !w.editor.selection().is_caret() => "—",
-                Block::Table(_) => words::table(),
-                Block::Picture(_) => words::a_picture(),
-                Block::Para(_) => "—",
-            },
-            name_of,
-        );
-        let mut tools = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(1.))
-            .child(
-                pressable("insert", self.open.is_some_and(|o| o.0 == Open::Insert), light)
-                    .h(px(32.))
-                    .pl(px(6.))
-                    .pr(px(11.))
-                    .gap(px(3.))
-                    .child(svg().path("plus").size(px(20.)).text_color(light.accent))
-                    .child(words::insert())
-                    .on_click(cx.listener(|d, e: &gpui::ClickEvent, _, cx| d.opens(Open::Insert, below(e.position()), cx))),
-            )
-            .child(gap())
-            .child(
-                pressable("styles", self.open.is_some_and(|o| o.0 == Open::Style), light)
-                    .h(px(32.))
-                    .w(px(108.))
-                    .pl(px(11.))
-                    .pr(px(5.))
-                    .justify_between()
-                    .child(style)
-                    .child(svg().path("down").size(px(18.)).text_color(light.soft))
-                    .on_click(cx.listener(|d, e: &gpui::ClickEvent, _, cx| d.opens(Open::Style, below(e.position()), cx))),
-            )
-            .child(gap());
-        let count = self.room(window);
-        // What changes letters comes when there are letters to change, and nothing else moves for it.
-        let some = !w.editor.selection().is_caret() || w.editor.is_chosen() || matches!(self.open, Some((Open::Marker | Open::Link | Open::More, _)));
-        let mut letters = div().flex().items_center().gap(px(1.)).child(gap());
-        for t in self.tools(cx).into_iter().filter(|t| t.rank < count) {
-            if t.letters { letters = letters.child(t.button) } else { tools = tools.child(t.button) }
-        }
-        let more = self.open.is_some_and(|o| o.0 == Open::More);
-        let tools = tools.when(some, |d| d.child(letters.with_animation("letters", Animation::new(Duration::from_millis(130)), |d, t| d.opacity(t))));
-        let tools = tools.when(count < TOOLS, |d| {
-            d.child(
-                button("more", if more { String::new() } else { words::more().to_owned() }, more, light)
-                    .on_click(cx.listener(|d, e: &gpui::ClickEvent, _, cx| d.opens(Open::More, below(e.position()), cx))),
-            )
-        });
+        let mac = cfg!(target_os = "macos") && !window.is_fullscreen();
+        // The name ends where the words begin: from there on, the chapter's stands in the same line. While the title itself is in
+        // sight it is not said twice.
+        let room = w.frame.left * w.frame.zoom - if mac { 78. } else { 8. } - 70.;
+        let named = room > 60. && layer > 0;
+        let told = self.told(cx).pop().filter(|_| !named && room > 110.);
         let mine = has_controls(window);
-        // Everything but the name has its own room, whether it shows or not. The name takes what is left.
-        let spare = wide - fixed(window) - TOOLS as f32 * EACH;
-        // The name comes first; what is told beside it has to do with the room there is.
-        let wide_of = |text: &str, em: f32, weight| small(text, em, weight, window).end_of(0);
-        let left = spare - wide_of(&name, 14., FontWeight::MEDIUM) - 62.;
-        let told = self.told(cx).into_iter().find(|t| wide_of(t, 12.5, FontWeight::NORMAL) <= left);
+        let inserting = self.open.is_some_and(|o| o.0 == Open::Insert);
         div()
             .id("bar")
             .h(px(BAR))
@@ -377,7 +287,8 @@ impl Desk {
             .w_full()
             .flex()
             .items_center()
-            .pl(px(if cfg!(target_os = "macos") && !window.is_fullscreen() { 78. } else { 8. }))
+            .text_color(light.ink)
+            .pl(px(if mac { 78. } else { 8. }))
             .pr(px(if mine { 0. } else { 10. }))
             .window_control_area(WindowControlArea::Drag)
             .on_mouse_down(MouseButton::Left, |e, window, _| {
@@ -389,45 +300,39 @@ impl Desk {
                 }
             })
             .child(
-                div()
-                    .flex_none()
-                    .w(px(spare.max(64.)))
-                    .flex()
-                    .items_center()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .pr(px(14.))
-                    .child(
-                        pressable("document", self.open.is_some_and(|o| o.0 == Open::Document), light)
-                            .min_w_0()
-                            .flex_shrink(1.)
-                            .h(px(32.))
-                            .pl(px(9.))
-                            .pr(px(4.))
-                            .gap(px(2.))
-                            .when(spare > 100., |d| {
-                                d.child(div().min_w_0().overflow_hidden().text_ellipsis().font_weight(FontWeight::MEDIUM).child(name))
-                            })
-                            .when(spare <= 100., |d| d.child(svg().path("page").size(px(20.)).flex_none().text_color(light.ink.opacity(0.82))))
-                            .child(svg().path("down").size(px(16.)).flex_none().text_color(light.faint))
-                            .on_click(cx.listener(|d, e: &gpui::ClickEvent, _, cx| d.opens(Open::Document, below(e.position()), cx))),
-                    )
-                    .children(told.map(|t| div().flex_none().ml(px(8.)).text_size(px(12.5)).text_color(light.faint).child(t))),
+                pressable("document", self.open.is_some_and(|o| o.0 == Open::Document), light)
+                    .h(px(32.))
+                    .max_w(px(room.max(56.) + 50.))
+                    .pl(px(6.))
+                    .pr(px(4.))
+                    .gap(px(4.))
+                    .child(svg().path("page").size(px(20.)).flex_none().text_color(light.ink.opacity(0.85)))
+                    .when(named, |d| {
+                        let name = div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::MEDIUM).child(name);
+                        d.child(name)
+                    })
+                    .child(svg().path("down").size(px(16.)).flex_none().text_color(light.faint))
+                    .on_click(cx.listener(|d, e: &gpui::ClickEvent, _, cx| d.opens(Open::Document, below(e.position()), cx))),
             )
-            .child(tools)
+            .children(told.map(|t| div().flex_none().ml(px(8.)).text_size(px(12.5)).text_color(light.faint).child(t)))
             .child(div().flex_1())
             .child(
                 div()
                     .flex_none()
                     .flex()
                     .items_center()
+                    .gap(px(1.))
+                    .child(
+                        button("plus", if inserting { String::new() } else { words::insert().to_owned() }, inserting, light)
+                            .on_click(cx.listener(|d, e: &gpui::ClickEvent, _, cx| d.opens(Open::Insert, below(e.position()), cx))),
+                    )
                     .child(
                         button("find", format!("{}  {}", words::find(), here("⌘F", "Ctrl+F")), self.finding.is_some(), light).on_click(
                             cx.listener(|d, _, window, cx| if d.finding.is_some() { d.stop_finding(window, cx) } else { d.find(window, cx) }),
                         ),
                     )
-                    .child(self.tool("undo", (words::undo(), &here("⌘Z", "Ctrl+Z")), Do::Undo, false, cx).into_any_element().dim(!undo))
-                    .child(self.tool("redo", (words::redo(), &here("⇧⌘Z", "Ctrl+Y")), Do::Redo, false, cx).into_any_element().dim(!redo))
+                    .child(self.tool("undo", (words::undo(), &here("⌘Z", "Ctrl+Z")), Do::Undo, false, light, cx).into_any_element().dim(!undo))
+                    .child(self.tool("redo", (words::redo(), &here("⇧⌘Z", "Ctrl+Y")), Do::Redo, false, light, cx).into_any_element().dim(!redo))
                     .child(
                         button(
                             if light.night { "sun" } else { "moon" },
@@ -445,6 +350,53 @@ impl Desk {
                     )
                     .when(mine, |d| d.child(controls(light))),
             )
+    }
+
+    /// The buttons for what is selected, right above it. They are there while something is, and gone when it is not.
+    fn tools_above(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let w = self.writer.read(cx);
+        let busy = matches!(self.open, Some((Open::Marker | Open::Link, _)));
+        if w.hold.is_some() || (w.editor.selection().is_caret() && !w.editor.is_chosen() && !busy) || !(w.focus.is_focused(window) || busy) {
+            return None;
+        }
+        let light = w.light;
+        let (top, foot) = w.selected_area();
+        let style = w.editor.role().map_or("—", name_of);
+        let gap = || div().w(px(1.)).h(px(18.)).mx(px(5.)).flex_none().bg(light.line);
+        let mut row = div()
+            .id("above")
+            .occlude()
+            .flex()
+            .items_center()
+            .gap(px(1.))
+            .p(px(4.))
+            .rounded(px(12.))
+            .bg(light.raised)
+            .border_1()
+            .border_color(light.line)
+            .shadow(vec![BoxShadow { blur_radius: px(24.), color: light.shadow, inset: false, offset: point(px(0.), px(6.)), spread_radius: px(0.) }])
+            .child(
+                pressable("styles", self.open.is_some_and(|o| o.0 == Open::Style), light)
+                    .h(px(32.))
+                    .pl(px(10.))
+                    .pr(px(4.))
+                    .gap(px(4.))
+                    .child(style)
+                    .child(svg().path("down").size(px(16.)).text_color(light.faint))
+                    .on_click(cx.listener(|d, e: &gpui::ClickEvent, _, cx| d.opens(Open::Style, e.position() + point(px(-20.), px(18.)), cx))),
+            )
+            .child(gap());
+        for (i, t) in self.tools(cx).into_iter().enumerate() {
+            row = row.when(i == LETTERS, |d| d.child(gap())).child(t);
+        }
+        const WIDE: f32 = 420.;
+        const HIGH: f32 = 42.;
+        let size = window.viewport_size();
+        // Under what is selected where there is no room above it.
+        let y = if f32::from(top.y) > BAR + HIGH + 14. { top.y - px(HIGH + 8.) } else { foot + px(10.) };
+        let x = top.x.max(px(12.)).min(size.width - px(WIDE + 12.));
+        let row = row.with_animation("above", Animation::new(Duration::from_millis(120)), |d, t| d.opacity(t));
+        Some(div().absolute().left(x).top(y).child(row).into_any_element())
     }
 
     /// What is written, or what is selected of it: all there is to say, and less for where there is less room.
@@ -481,7 +433,7 @@ impl Desk {
             .id("finder")
             .occlude()
             .absolute()
-            .top(px(10.))
+            .top(px(BAR + 10.))
             .right(px(44.))
             .w(px(372.))
             .h(px(42.))
@@ -582,9 +534,6 @@ impl Desk {
         let row = |id: &'static str, on: bool| pressable(id, on, light).w_full().h(px(34.)).px(px(9.)).gap(px(9.));
         let inner = match open {
             Open::Document => self.documents(light, cx),
-            Open::More => {
-                self.tools(cx).into_iter().filter(|t| t.rank >= self.more_from).fold(div().p(px(5.)).flex().gap(px(1.)), |d, t| d.child(t.button))
-            }
             Open::Edit => {
                 let none = self.writer.read(cx).editor.selection().is_caret();
                 [
@@ -778,8 +727,8 @@ fn controls(light: Light) -> impl IntoElement {
 impl Render for Desk {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let light = self.writer.read(cx).light;
-        self.more_from = self.room(window);
         let bar = self.bar(window, cx);
+        let above = self.tools_above(window, cx);
         let menu = self.menu(cx);
         let edited = self.saving.is_some();
         window.set_window_edited(edited);
@@ -796,11 +745,12 @@ impl Render for Desk {
             .text_size(px(14.))
             .line_height(px(20.))
             .text_color(light.ink)
-            .child(bar)
             .child(div().flex_1().min_h_0().w_full().relative().child(self.writer.clone()).children(self.finder(cx)))
+            .child(div().absolute().top_0().left_0().w_full().child(bar))
             .on_action(cx.listener(Self::asked))
             .on_action(cx.listener(Self::show_file))
             .on_action(cx.listener(Self::close_window))
+            .children(above)
             .children(menu)
             .children(self.sorry.map(|s| {
                 div()

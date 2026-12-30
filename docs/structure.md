@@ -1,11 +1,12 @@
 # How iceoff is put together
 
-Three crates, each knowing nothing of the ones below it in this list:
+Four crates, each knowing nothing of the ones below it in this list:
 
 | Crate | What it knows |
 | --- | --- |
 | `crates/doc` | What a document is and every way of changing it: typing, input methods, lists, tables, undo. No fonts, no windows. |
 | `crates/typeset` | Where each letter of a paragraph stands: line breaks, the air between Chinese and Latin, marks that hang. It is given measured letters and gives back places. |
+| `crates/web` | What Word, Google Docs, Excel and web pages put on the clipboard, read into blocks, and blocks written the same way. |
 | `crates/app` | The window. It measures letters, paints the sheet, and hears the keyboard and the mouse. |
 
 Beside them, `crates/ximtext` reads what Chinese, Japanese and Korean input methods send on Linux, in place of a crate of GPUI's that does not know Big5.
@@ -14,8 +15,9 @@ In `crates/app`:
 
 - `writer.rs` is the sheet a person writes on: what each key does and where it leaves the caret.
 - `sheet.rs` lays blocks out, each only once. A letter typed changes one block, so a long document costs no more than a short one. What is off the screen is laid out a little at a time afterwards.
-- `set.rs` turns words into painted lines, `paper.rs` paints the whole sheet, `rail.rs` is the scroll bar, cut into chapters.
-- `desk.rs` is the bar and its menus. `look.rs` holds every colour, size and gap. `words.rs` holds everything iceoff says, in each language.
-- `store.rs` keeps the document on disk.
+- `set.rs` turns words into painted lines, `paper.rs` paints the whole sheet, `rail.rs` is the scroll bar, cut into chapters. They paint on a `Canvas` (`canvas.rs`), which is the window.
+- `layers.rs` is what makes a document look like the ice of a lake: each chapter a layer, those below the open one resting at the foot of the window.
+- `desk.rs` is the top of the window, the buttons above a selection, and the menus. `look.rs` holds every colour, size and gap. `words.rs` holds everything iceoff says, in each language.
+- `shelf.rs` knows all documents and gives each a window. `store.rs` keeps one on disk, in the person's own documents folder, under its title. `clip.rs` is the clipboard.
 
 A change always goes through `Editor::replace` in `crates/doc/src/editor.rs`. That is what makes undo complete: there is no other way to touch a block.

@@ -174,7 +174,7 @@ pub const CAPTION: Setting = setting(13.5, 22., FontWeight::NORMAL);
 
 pub fn setting_of(role: Role) -> Setting {
     match role {
-        Role::Title => setting(36., 50., FontWeight::SEMIBOLD),
+        Role::Title => setting(42., 58., FontWeight::SEMIBOLD),
         Role::Heading(1) => setting(26., 38., FontWeight::SEMIBOLD),
         Role::Heading(2) => setting(20.5, 32., FontWeight::SEMIBOLD),
         Role::Heading(_) => setting(17., 30., FontWeight::SEMIBOLD),
@@ -187,13 +187,14 @@ pub fn gap(above: Option<Role>, role: Role) -> f32 {
     let Some(above) = above else { return 0. };
     match role {
         Role::Title => 40.,
-        Role::Heading(1) if above == Role::Title => 26.,
-        Role::Heading(1) => 40.,
+        Role::Heading(1) if above == Role::Title => 60.,
+        Role::Heading(1) => 58.,
         Role::Heading(2) => 28.,
         Role::Heading(_) => 20.,
         r if r.is_list() && above.is_list() => 4.,
         Role::Quote if above == Role::Quote => 0.,
-        _ if above == Role::Title => 16.,
+        _ if above == Role::Title => 62.,
+        _ if above == Role::Heading(1) => 38.,
         _ if above.is_heading() => 8.,
         _ => 13.,
     }

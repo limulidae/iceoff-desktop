@@ -4,17 +4,19 @@ use std::time::Instant;
 
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Corners, CursorStyle, Element, ElementId, ElementInputHandler, Entity, FontWeight, GlobalElementId,
-    Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder,
-    Pixels, Point, ScrollDelta, ScrollEvent, Style, Window, fill, point, prelude::*, px, relative, size,
+    Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, ScrollDelta, ScrollEvent, Style, Window, fill, point, prelude::*, px, relative, size,
 };
 use iceoff_doc::{Block, Extent, Role};
 
-use crate::look::{QUOTE, STEP};
+use crate::canvas::{Canvas, Picture};
+use crate::layers;
+use crate::look::{Light, QUOTE, STEP};
 use crate::rail;
 use crate::set::{Area, At, small};
 use crate::sheet::{Body, Row, Shown};
 use crate::words;
-use crate::writer::{DESK, Do, FOOT, HEAD, Hold, Writer};
+use crate::writer::{DESK, Do, HEAD, Hold, Writer};
 
 pub struct Paper {
     pub writer: Entity<Writer>,
@@ -108,7 +110,10 @@ impl Paper {
         if shown > 0.02
             && w.hold.is_none()
             && w.frame.margin * at.zoom >= 90.
+            && layers::over(w, w.mouse).is_none()
             && let Some(r) = w.sheet.rows.get(named)
+            && at.point(0., r.top).y > w.frame.view.top() + px(crate::look::BAR - 10.)
+            && at.point(0., r.top + 20.).y < w.frame.view.bottom() - px(layers::foot(w) * (1. - w.quiet.now))
             && let Some(s) = &r.shown
         {
             let writer = self.writer.clone();
@@ -231,10 +236,12 @@ impl Paper {
         let cursor = match (&w.hold, w.grip(x, y)) {
             (Some(Hold::Column { .. } | Hold::Side { .. }), _) => CursorStyle::ResizeLeftRight,
             (Some(Hold::Words { .. }), _) => CursorStyle::IBeam,
-            (Some(Hold::Blocks { .. }), _) => CursorStyle::ClosedHand,
+            (Some(Hold::Blocks { .. } | Hold::Layer { to: Some(_), .. }), _) => CursorStyle::ClosedHand,
+            (Some(Hold::Layer { .. }), _) => CursorStyle::PointingHand,
             (Some(Hold::Rail { .. } | Hold::Text { .. }), _) => CursorStyle::Arrow,
             (None, _) if rail::over(w, at).is_some() => CursorStyle::PointingHand,
             (None, _) if rail::is_over(w, at).0 => CursorStyle::Arrow,
+            (None, _) if layers::over(w, at).is_some() => CursorStyle::PointingHand,
             (None, Some(_)) => CursorStyle::ResizeLeftRight,
             (None, None) if x < -w.frame.margin || x > w.frame.width + w.frame.margin => CursorStyle::Arrow,
             (None, None) => CursorStyle::IBeam,
@@ -255,9 +262,7 @@ impl Paper {
             writer.update(cx, |w, cx| {
                 w.mouse = e.position;
                 if let Some(block) = rail::over(w, e.position) {
-                    let y = w.sheet.rows[block].top + HEAD + DESK - w.frame.high() * 0.14;
-                    w.mark(block..block + 1);
-                    return w.scroll_to(y, true, cx);
+                    return w.visit(block, cx);
                 }
                 if rail::is_over(w, e.position).0 {
                     let t = rail::thumb(w);
@@ -265,6 +270,10 @@ impl Paper {
                     let grip = if y >= t.y && y < t.bottom() { y - t.y } else { t.h / 2. };
                     w.hold = Some(Hold::Rail { grip });
                     return w.drag(e.position, window, cx);
+                }
+                if let Some(block) = layers::over(w, e.position) {
+                    w.hold = Some(Hold::Layer { block, from: e.position, to: None });
+                    return cx.notify();
                 }
                 w.press(e.position, e.click_count, e.modifiers.shift, window, cx);
             });
@@ -286,7 +295,14 @@ impl Paper {
                 }
                 let over = f32::from(u8::from(hit.is_hovered(window) && near));
                 let named = w.named();
-                if moved && (over != w.rail.to || w.quiet.to != 0. || over > 0. || named != w.was_named) {
+                let layer = layers::over(w, e.position);
+                if moved
+                    && (std::mem::replace(&mut w.was_over, layer) != layer
+                        || over != w.rail.to
+                        || w.quiet.to != 0.
+                        || over > 0.
+                        || named != w.was_named)
+                {
                     w.was_named = named;
                     w.rail.to = over;
                     w.quiet.to = 0.;
@@ -327,7 +343,7 @@ impl Paper {
 }
 
 /// A small card that lies above the sheet.
-fn raised(light: crate::look::Light, shown: f32) -> gpui::Div {
+fn raised(light: Light, shown: f32) -> gpui::Div {
     let shadow = gpui::BoxShadow {
         blur_radius: px(14.),
         color: light.shadow.opacity(0.5),
@@ -355,23 +371,15 @@ pub fn name_of(role: Role) -> &'static str {
 fn paint_sheet(w: &Writer, focused: bool, window: &mut Window) {
     let light = &w.light;
     let origin = w.at();
-    let (f, high) = (w.frame, w.sheet.height());
-    let sheet = Area { h: (high + HEAD + FOOT).max(f.high() - 2. * DESK), w: f.width + 2. * f.margin, x: -f.margin, y: -HEAD };
-    let shadow = |blur: f32, y: f32, a: f32| gpui::BoxShadow {
-        blur_radius: origin.len(blur),
-        color: light.shadow.opacity(a),
-        inset: false,
-        offset: point(px(0.), origin.len(y)),
-        spread_radius: px(0.),
-    };
-    let round = Corners::all(origin.len(6.));
-    window.paint_drop_shadows(origin.area(sheet), round, &[shadow(2., 1., 0.55), shadow(22., 6., 0.3)]);
-    window.paint_quad(fill(origin.area(sheet), light.sheet).corner_radii(round));
+    let f = w.frame;
+    window.paint_quad(fill(f.view, light.sheet));
+    let layers = layers::shown(w);
+    layers::paint_under(w, &layers, window);
 
     let (top, bottom) = (w.scroll - DESK - HEAD - 60., w.scroll - DESK - HEAD + f.high() + 60.);
     for (k, y) in w.sheet.pages.iter().enumerate().filter(|(_, y)| **y > top && **y < bottom) {
         let words = small(&(k + 2).to_string(), 11., FontWeight::NORMAL, window);
-        let right = f.width + f.margin;
+        let right = f32::from(f.view.size.width) / f.zoom - f.left - 40.;
         let y = *y - 6.;
         window.paint_quad(fill(origin.area(Area { h: 1., w: 22., x: right - 22., y }), light.line));
         words.paint(origin.to(right - 29. - words.end_of(0), y - words.line_height() / 2.), light.faint, light, window);
@@ -439,7 +447,7 @@ fn paint_sheet(w: &Writer, focused: bool, window: &mut Window) {
                 }
             }
         }
-        paint_row(w, i, r, shown, focused, at, window);
+        paint_row(w, (i, r, shown), &layers, focused, at, window);
         i += 1;
     }
 
@@ -477,6 +485,9 @@ fn paint_sheet(w: &Writer, focused: bool, window: &mut Window) {
         let a = w.caret.area(now);
         window.paint_quad(fill(origin.area(Area { w: 2., x: a.x - 1.4, ..a }), light.accent.opacity(glow)).corner_radii(origin.len(1.)));
     }
+    layers::paint_over(w, &layers, window);
+    layers::paint_others(w, &layers, window);
+    layers::paint_carried(w, &layers, window);
 }
 
 /// Lines selected one under the other, rounded where the whole of them has a corner.
@@ -495,31 +506,18 @@ fn paint_selection(areas: &[Area], at: At, color: Hsla, window: &mut Window) {
     }
 }
 
-fn paint_row(w: &Writer, i: usize, r: &Row, shown: &Shown, focused: bool, at: At, window: &mut Window) {
-    let light = &w.light;
+/// What of a block is only there while it is written: hints in what is empty, the frame around what the caret is in.
+fn paint_row(w: &Writer, (i, r, shown): (usize, &Row, &Shown), layers: &[layers::Shown], focused: bool, at: At, window: &mut Window) {
+    let mut light = w.light;
+    if let Some(l) = layers.iter().find(|l| l.block == i && r.role().is_heading()) {
+        light.ink = if l.i == 0 { layers::color(&light, w.hue, l.t).1 } else { layers::ink(&light, w.hue, l.t) };
+    }
+    let light = &light;
     let here = w.editor.head();
     match &shown.body {
         Body::Para => {
             let (x, y, words) = &shown.slots[0];
             let role = r.role();
-            let color = match role {
-                Role::Quote => light.soft,
-                Role::Task(true) => light.faint,
-                _ => light.ink,
-            };
-            if role == Role::Quote {
-                // One bar beside quotes that follow each other.
-                let first = i == 0 || w.sheet.rows[i - 1].role() != Role::Quote;
-                let last = w.sheet.rows.get(i + 1).is_none_or(|n| n.role() != Role::Quote);
-                let (from, to) = (if first { 4. } else { 0. }, if last { 4. } else { 0. });
-                window.paint_quad(
-                    fill(at.area(Area { h: words.height() - from - to, w: 3., x: x - QUOTE, y: from }), light.accent.opacity(0.55))
-                        .corner_radii(at.len(1.5)),
-                );
-            }
-            if role.is_list() {
-                paint_sign(r, at.to(*x, *y), words.base(), words.size(), light, window);
-            }
             let empty = w.editor.blocks().len() == 1 || role.is_heading();
             if words.rich.is_empty() && here.block == i && empty {
                 let ghost = if role == Role::Body { words::start() } else { name_of(role) };
@@ -531,16 +529,10 @@ fn paint_row(w: &Writer, i: usize, r: &Row, shown: &Shown, focused: bool, at: At
                 );
                 ghost.paint(at.to(*x, *y), light.faint.opacity(0.6), light, window);
             }
-            words.paint(at.to(*x, *y), color, light, window);
+            paint_block(&w.sheet.rows, i, shown, w.frame.width, at, light, window);
         }
-        Body::Picture(picture, a) => {
-            let bounds = at.area(*a);
-            match picture {
-                Some(p) => {
-                    let _ = window.paint_image(bounds, bounds, Corners::all(at.len(6.)), p.clone(), 0, false);
-                }
-                None => window.paint_quad(fill(bounds, light.hover).corner_radii(at.len(6.))),
-            }
+        Body::Picture(_, a) => {
+            paint_block(&w.sheet.rows, i, shown, w.frame.width, at, light, window);
             let on = here.block == i && focused;
             if on {
                 window.paint_quad(
@@ -566,56 +558,94 @@ fn paint_row(w: &Writer, i: usize, r: &Row, shown: &Shown, focused: bool, at: At
                 let ghost = small(words::caption(), 13.5, FontWeight::NORMAL, window);
                 ghost.paint(at.to(*x, *y + 1.), light.faint, light, window);
             }
-            words.paint(at.to(*x, *y), light.soft, light, window);
         }
         Body::Table(g) => {
-            let wide = w.frame.width;
             let (mx, my) = w.inside(w.mouse);
-            let inside = here.block == i || Area { h: shown.height, w: wide, x: 0., y: r.top }.has(mx, my);
-            for (k, (y, h)) in g.rows.iter().enumerate() {
-                let head = g.head && k == 0 && g.rows.len() > 1;
-                let line = Area { h: if head { 1.5 } else { 1. }, w: wide, x: 0., y: (y + h).round() - 1. };
-                window.paint_quad(fill(at.area(line), if head { light.faint } else { light.line }));
-            }
-            if !g.head {
-                window.paint_quad(fill(at.area(Area { h: 1., w: wide, x: 0., y: 0. }), light.line));
-            }
-            if inside {
+            if here.block == i || (Area { h: shown.height, w: w.frame.width, x: 0., y: r.top }).has(mx, my) {
                 for (x, width) in &g.columns[..g.columns.len() - 1] {
                     window.paint_quad(fill(at.area(Area { h: shown.height, w: 1., x: (x + width).round(), y: 0. }), light.line.opacity(0.8)));
                 }
             }
+            if focused && here.block == i && w.editor.selection().anchor.same_words(here) {
+                let c = g.cell(here.slot);
+                window.paint_quad(
+                    gpui::outline(at.area(Area { h: c.h - 1., w: c.w + 1., ..c }), light.accent, gpui::BorderStyle::Solid)
+                        .border_widths(at.len(1.5))
+                        .corner_radii(at.len(4.)),
+                );
+            }
+            paint_block(&w.sheet.rows, i, shown, w.frame.width, at, light, window);
+        }
+    }
+}
+
+/// A block as it is in the document, on the screen or on a printed page.
+pub fn paint_block(rows: &[Row], i: usize, shown: &Shown, wide: f32, at: At, light: &Light, canvas: &mut dyn Canvas) {
+    let r = &rows[i];
+    match &shown.body {
+        Body::Para => {
+            let (x, y, words) = &shown.slots[0];
+            let role = r.role();
+            let color = match role {
+                Role::Quote => light.soft,
+                Role::Task(true) => light.faint,
+                _ => light.ink,
+            };
+            if role == Role::Quote {
+                // One bar beside quotes that follow each other.
+                let first = i == 0 || rows[i - 1].role() != Role::Quote;
+                let last = rows.get(i + 1).is_none_or(|n| n.role() != Role::Quote);
+                let (from, to) = (if first { 4. } else { 0. }, if last { 4. } else { 0. });
+                canvas.quad(
+                    fill(at.area(Area { h: words.height() - from - to, w: 3., x: x - QUOTE, y: from }), light.accent.opacity(0.55))
+                        .corner_radii(at.len(1.5)),
+                );
+            }
+            if role.is_list() {
+                paint_sign(r, at.to(*x, *y), words.base(), words.size(), light, canvas);
+            }
+            words.paint(at.to(*x, *y), color, light, canvas);
+        }
+        Body::Picture(picture, a) => {
+            let bounds = at.area(*a);
+            match (picture, &*r.block) {
+                (Some(drawn), Block::Picture(p)) => canvas.picture(bounds, at.len(6.), &Picture { drawn, file: &p.file }),
+                _ => canvas.quad(fill(bounds, light.hover).corner_radii(at.len(6.))),
+            }
+            let (x, y, words) = &shown.slots[0];
+            canvas.slot(1);
+            words.paint(at.to(*x, *y), light.soft, light, canvas);
+        }
+        Body::Table(g) => {
+            for (k, (y, h)) in g.rows.iter().enumerate() {
+                let head = g.head && k == 0 && g.rows.len() > 1;
+                let line = Area { h: if head { 1.5 } else { 1. }, w: wide, x: 0., y: (y + h).round() - 1. };
+                canvas.quad(fill(at.area(line), if head { light.faint } else { light.line }));
+            }
+            if !g.head {
+                canvas.quad(fill(at.area(Area { h: 1., w: wide, x: 0., y: 0. }), light.line));
+            }
             for (s, (x, y, words)) in shown.slots.iter().enumerate() {
-                if focused && (here.block, here.slot) == (i, s) && w.editor.selection().anchor.same_words(here) {
-                    let c = g.cell(s);
-                    window.paint_quad(
-                        gpui::outline(at.area(Area { h: c.h - 1., w: c.w + 1., ..c }), light.accent, gpui::BorderStyle::Solid)
-                            .border_widths(at.len(1.5))
-                            .corner_radii(at.len(4.)),
-                    );
-                }
-                let color = if g.head && s < g.columns.len() { light.soft } else { light.ink };
-                words.paint(at.to(*x, *y), color, light, window);
+                canvas.slot(s);
+                words.paint(at.to(*x, *y), if g.head && s < g.columns.len() { light.soft } else { light.ink }, light, canvas);
             }
         }
     }
 }
 
 /// What stands before a point of a list.
-fn paint_sign(r: &Row, at: At, base: f32, em: f32, light: &crate::look::Light, window: &mut Window) {
+fn paint_sign(r: &Row, at: At, base: f32, em: f32, light: &Light, canvas: &mut dyn Canvas) {
     let middle = base - em * 0.36;
     let depth = r.block.as_para().map_or(0, |p| p.depth);
     match r.role() {
         Role::Bullet => match depth % 3 {
-            0 => {
-                window.paint_quad(fill(at.area(Area { h: 5.5, w: 5.5, x: -STEP / 2. - 4., y: middle - 2.75 }), light.soft).corner_radii(at.len(2.75)))
-            }
-            1 => window.paint_quad(
+            0 => canvas.quad(fill(at.area(Area { h: 5.5, w: 5.5, x: -STEP / 2. - 4., y: middle - 2.75 }), light.soft).corner_radii(at.len(2.75))),
+            1 => canvas.quad(
                 gpui::outline(at.area(Area { h: 6., w: 6., x: -STEP / 2. - 4., y: middle - 3. }), light.soft, gpui::BorderStyle::Solid)
                     .border_widths(at.len(1.25))
                     .corner_radii(at.len(3.)),
             ),
-            _ => window.paint_quad(fill(at.area(Area { h: 1.5, w: 8., x: -STEP / 2. - 5., y: middle - 0.75 }), light.soft)),
+            _ => canvas.quad(fill(at.area(Area { h: 1.5, w: 8., x: -STEP / 2. - 5., y: middle - 0.75 }), light.soft)),
         },
         Role::Number => {
             let n = r.number;
@@ -624,24 +654,17 @@ fn paint_sign(r: &Row, at: At, base: f32, em: f32, light: &crate::look::Light, w
                 1 => format!("{}.", letters(n)),
                 _ => format!("{n})"),
             };
-            let words = small(&text, em * 0.94, FontWeight::NORMAL, window);
-            words.paint(at.to(-7. - words.end_of(0), base - words.base()), light.soft, light, window);
+            let words = small(&text, em * 0.94, FontWeight::NORMAL, canvas.window());
+            words.paint(at.to(-7. - words.end_of(0), base - words.base()), light.soft, light, canvas);
         }
         Role::Task(done) => {
             let a = Area { h: 17., w: 17., x: -STEP + 1., y: middle - 8.5 };
             if done {
-                window.paint_quad(fill(at.area(a), light.accent).corner_radii(at.len(5.)));
-                let mut tick = PathBuilder::stroke(at.len(1.9));
+                canvas.quad(fill(at.area(a), light.accent).corner_radii(at.len(5.)));
                 let o = at.to(a.x, a.y);
-                tick.move_to(o.point(4.6, 8.9));
-                tick.line_to(o.point(7.4, 11.7));
-                tick.line_to(o.point(12.5, 5.8));
-                if let Ok(path) = tick.build() {
-                    window.paint_path(path, light.sheet);
-                }
+                canvas.stroke(&[o.point(4.6, 8.9), o.point(7.4, 11.7), o.point(12.5, 5.8)], at.len(1.9), light.sheet);
             } else {
-                window
-                    .paint_quad(gpui::outline(at.area(a), light.faint, gpui::BorderStyle::Solid).border_widths(at.len(1.5)).corner_radii(at.len(5.)));
+                canvas.quad(gpui::outline(at.area(a), light.faint, gpui::BorderStyle::Solid).border_widths(at.len(1.5)).corner_radii(at.len(5.)));
             }
         }
         _ => {}
