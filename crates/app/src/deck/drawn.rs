@@ -316,6 +316,12 @@ impl Stage {
         let n = self.page;
         self.deck.pages[n] = page;
         self.picked.retain(|id| self.deck.pages[n].thing(*id).is_some());
+        if let Some(para) = self.then_pick.take().filter(|_| self.typing.is_none()) {
+            // What is said under a point belongs to its card.
+            let all = &self.deck.pages[n].things;
+            let id = all.iter().find(|t| point_of(t) == Some(para)).map(|t| t.id);
+            self.picked = id.map_or_else(Vec::new, |id| self.siblings(id));
+        }
     }
 
     /// First pages show what the others are about, so they are drawn again whenever one of those has been.
@@ -650,6 +656,55 @@ impl Stage {
             Some(p) => page.things.iter().filter(|t| point_of(t) == Some(p)).map(|t| t.id).collect(),
             None => vec![id],
         }
+    }
+
+    /// Whether what is chosen is one card, and nothing else.
+    pub fn picked_card(&self) -> Option<[f32; 4]> {
+        let page = self.now().filter(|p| p.source.is_some() && self.picked.len() > 1)?;
+        let first = point_of(page.thing(self.picked[0])?)?;
+        let mut all = self.picked.iter().filter_map(|id| page.thing(*id));
+        if !self.picked.iter().all(|id| page.thing(*id).and_then(|t| point_of(t)) == Some(first)) {
+            return None;
+        }
+        let start = all.next()?.at.around();
+        Some(all.map(|t| t.at.around()).fold(start, |a, b| {
+            let (l, t) = (a[0].min(b[0]), a[1].min(b[1]));
+            [l, t, (a[0] + a[2]).max(b[0] + b[2]) - l, (a[1] + a[3]).max(b[1] + b[3]) - t]
+        }))
+    }
+
+    /// The point of the card that is chosen.
+    pub fn card_para(&self) -> Option<usize> {
+        self.picked_card()?;
+        point_of(self.now()?.thing(self.picked[0])?)
+    }
+
+    /// A card that is held over another one takes its place, and the others make way. Says which paragraph it is from then on.
+    pub fn card_to(&mut self, para: usize, at: (f32, f32), window: &Window) -> Option<usize> {
+        let page = self.now()?;
+        let source = page.source.clone()?;
+        let over = |t: &Thing| {
+            let [x, y, w, h] = t.at.around();
+            at.0 >= x && at.0 <= x + w && at.1 >= y && at.1 <= y + h
+        };
+        let to = page.things.iter().filter(|t| over(t)).find_map(|t| point_of(t).filter(|p| *p != para))?;
+        let paras = &source.body.paras;
+        let level = paras.get(para)?.level;
+        // Only among its own kind: what stands over all of them stays there.
+        paras.get(to).filter(|p| p.level == level)?;
+        let long = |from: usize| 1 + paras[from + 1..].iter().take_while(|p| p.level > level).count();
+        let (own, other) = (long(para), long(to));
+        let mut left = paras.clone();
+        let block: Vec<_> = left.drain(para..para + own).collect();
+        let new = if to > para { to + other - own } else { to };
+        left.splice(new..new, block);
+        let n = self.page;
+        Arc::make_mut(&mut self.deck.pages[n]).source =
+            Some(Arc::new(Source { body: Body { paras: left, ..source.body.clone() }, ..(*source).clone() }));
+        self.stale = Some(Stale::Same);
+        self.then_pick = Some(new);
+        self.freshen(window);
+        Some(new)
     }
 
     /// What a drawing writes by itself, like the 1 of a first step, stands for the words of its point.

@@ -165,7 +165,11 @@ impl Sheet {
             Self::looks(s, window);
         }
         let one = s.one().filter(|_| s.typing.is_none()).map(|t| t.id);
-        for t in page.things.iter().filter(|t| s.picked.contains(&t.id)) {
+        let card = s.picked_card();
+        if let Some([x, y, w, h]) = card {
+            Self::outline(Place::new(x, y, w, h), to, 1.5, light.accent, window);
+        }
+        for t in page.things.iter().filter(|t| card.is_none() && s.picked.contains(&t.id)) {
             Self::outline(t.at, to, 1.5, light.accent, window);
             if Some(t.id) != one || matches!(s.hold, Some(Hold::Move { .. })) {
                 continue;
@@ -218,7 +222,7 @@ impl Sheet {
 
     fn cursor(s: &Stage, p: Point<Pixels>) -> CursorStyle {
         match &s.hold {
-            Some(Hold::Move { .. }) => return CursorStyle::ClosedHand,
+            Some(Hold::Move { .. } | Hold::Card { .. }) => return CursorStyle::ClosedHand,
             Some(Hold::Size { grip, was, .. }) => return pointer(*grip, was.turn),
             Some(Hold::Turn { .. }) => return CursorStyle::ClosedHand,
             Some(Hold::Letters) => return CursorStyle::IBeam,

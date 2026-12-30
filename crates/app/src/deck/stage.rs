@@ -83,6 +83,11 @@ pub enum Hold {
         was: Vec<(u32, Place)>,
         copies: bool,
     },
+    /// A card of a drawing: the others make way for it. `moved` says whether they have.
+    Card {
+        para: usize,
+        moved: bool,
+    },
     Size {
         grip: Grip,
         was: Place,
@@ -164,6 +169,8 @@ pub struct Stage {
     last: Option<(Kind, Instant)>,
     /// The page is to be drawn from its words again.
     pub stale: Option<Stale>,
+    /// The point that is chosen as soon as the page has been drawn again.
+    pub then_pick: Option<usize>,
     /// Pages that stay as they were written, because somebody wanted it so.
     pub left_alone: std::collections::HashSet<u32>,
     pub looks: Looks,
@@ -235,6 +242,7 @@ impl Stage {
             picked: vec![],
             redo: vec![],
             stale: None,
+            then_pick: None,
             strip: Bounds::default(),
             strip_at: 0.,
             turned: (0., Instant::now()),
@@ -756,6 +764,10 @@ impl Stage {
                 let is_ground = !was && (hit.empty || top.is_some_and(|t| is_wide(t.at, self.deck.size)));
                 if !away(from) {
                     self.hold = Some(Hold::Press { from, hit, keeps, was });
+                } else if let Some(para) = self.card_para().filter(|_| !copies && !keeps) {
+                    self.note(Kind::One);
+                    self.hold = Some(Hold::Card { para, moved: false });
+                    return self.drag(p, shift, copies, window, cx);
                 } else if is_ground {
                     // What fills the page stays where it is until somebody has chosen it, and so does a box that is pressed where it is empty.
                     self.picked.clear();
@@ -765,6 +777,13 @@ impl Stage {
                     self.note(Kind::One);
                     self.hold = Some(Hold::Move { copies: false, from: from_page, was });
                     return self.drag(p, shift, copies, window, cx);
+                }
+            }
+            Some(Hold::Card { para, moved }) => {
+                let now = self.card_to(para, at, window);
+                self.hold = Some(Hold::Card { para: now.unwrap_or(para), moved: moved || now.is_some() });
+                if now.is_some() {
+                    self.changed(cx);
                 }
             }
             Some(Hold::Move { from, was, copies: already }) => {
@@ -851,6 +870,9 @@ impl Stage {
                 }
             }
             Some(Hold::Press { hit, keeps: false, .. }) => self.picked = self.siblings(hit.target.path[0]),
+            Some(Hold::Card { moved: false, .. }) => {
+                self.undo.pop();
+            }
             Some(Hold::Page { id, to: Some(to), .. }) => self.move_page(id, to, cx),
             // Nothing was moved after all.
             Some(Hold::Size { was, .. } | Hold::Turn { was }) if self.one().is_some_and(|t| t.at == was) => {

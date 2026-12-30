@@ -222,6 +222,13 @@ impl Stage {
     pub fn leave_words(&mut self, cx: &mut Context<Self>) {
         self.settle(cx);
         if self.writes_source() {
+            // The card somebody was in is chosen now, as any other box would be.
+            if let (Some(b), Some(t)) = (self.body(), &self.typing)
+                && !b.paras[t.head.para].text.trim().is_empty()
+            {
+                let nth = b.paras[..t.head.para].iter().filter(|p| !p.text.trim().is_empty()).count();
+                self.then_pick = Some(nth);
+            }
             return self.quit_words(cx);
         }
         if let Some(t) = self.typing.clone() {
