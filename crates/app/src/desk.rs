@@ -80,7 +80,10 @@ impl Desk {
         let heard = vec![
             cx.observe(&writer, |_, _, cx| cx.notify()),
             cx.subscribe_in(&writer, window, |d, _, told: &Told, window, cx| match told {
-                Told::Changed => d.save_soon(window, cx),
+                Told::Changed => {
+                    d.recount(cx);
+                    d.save_soon(window, cx);
+                }
                 Told::Sorry(why) => d.say(*why, cx),
                 Told::Did(what) => d.say(what.clone(), cx),
                 Told::Menu(at) => {
@@ -204,6 +207,18 @@ impl Desk {
         self.linking = None;
         window.focus(&self.writer.focus_handle(cx), cx);
         cx.notify();
+    }
+
+    /// Numbers that Word counts by itself are other ones once a point comes or goes.
+    fn recount(&mut self, cx: &mut Context<Self>) {
+        let blocks = self.writer.read(cx).editor.blocks();
+        let new = self.store.recount(blocks);
+        if !new.is_empty() {
+            self.writer.update(cx, |w, cx| {
+                w.editor.recount(new);
+                cx.notify();
+            });
+        }
     }
 
     fn save_soon(&mut self, window: &Window, cx: &mut Context<Self>) {

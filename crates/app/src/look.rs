@@ -240,6 +240,8 @@ pub fn gap(above: Option<Role>, role: Role) -> f32 {
 
 /// How far a point of a list is set in for each step.
 pub const STEP: f32 = 27.;
+/// How far the words of a point stand in that Word counts as 一、 and （一）: the number of each step stands under the words of the one before.
+pub const POINT: f32 = 36.;
 pub const QUOTE: f32 = 22.;
 /// The widest the words run: about 38 Chinese characters.
 pub const COLUMN: f32 = 646.;

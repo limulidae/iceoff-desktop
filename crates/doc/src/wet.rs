@@ -164,6 +164,17 @@ fn woven(kept: &[(usize, usize)], old: usize, new: usize, partly: bool) -> Vec<S
 }
 
 fn soak_block(old: &Block, new: &Block) -> Option<Block> {
+    let led;
+    let new = match (old, new) {
+        // A number that Word counts stays, whether the new words have it, have it as a list's or have it not.
+        (Block::Para(a), Block::Para(b)) if a.words.lead() > 0 && (b.role == a.role || b.role == crate::block::Role::Number) => {
+            let lead = &a.words.text()[..a.words.lead()];
+            let words = if b.words.text().starts_with(lead) { b.words.slice(lead.len()..b.words.len()) } else { b.words.clone() };
+            led = Block::Para(crate::block::Para { words: words.led(&a.words), ..a.clone() });
+            &led
+        }
+        _ => new,
+    };
     match (old, new) {
         (Block::Para(a), Block::Para(b)) => Some(Block::Para(Para { words: soak_words(&a.words, &b.words), ..b.clone() })),
         (Block::Picture(a), Block::Picture(b)) => Some(Block::Picture(Picture { caption: soak_words(&a.caption, &b.caption), ..a.clone() })),

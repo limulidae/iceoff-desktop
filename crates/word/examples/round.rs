@@ -17,7 +17,9 @@ fn size(file: &[u8]) -> Option<(u32, u32)> {
 }
 
 fn plain(b: &Block) -> String {
-    let words: Vec<String> = (0..b.slots()).map(|s| b.words(s).text().replace('\u{2028}', "⏎").replace('\t', "→")).collect();
+    // What Word counts is another number once something before it is gone.
+    let words: Vec<String> =
+        (0..b.slots()).map(|s| b.words(s).slice(b.words(s).lead()..b.words(s).len()).text().replace('\u{2028}', "⏎").replace('\t', "→")).collect();
     match b {
         Block::Para(p) => format!("{:?}/{} {}", p.role, p.depth, words[0]),
         Block::Picture(p) => format!("Picture {:?} {:.2}", p.size, p.share),

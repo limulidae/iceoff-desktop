@@ -147,6 +147,63 @@ fn numbers_that_word_counts_are_shown_and_not_written() {
 }
 
 #[test]
+fn points_that_word_counts_go_on_counting() {
+    let level = |i: u8, form: &str, text: &str| {
+        format!("<w:lvl w:ilvl=\"{i}\"><w:start w:val=\"1\"/><w:numFmt w:val=\"{form}\"/><w:lvlText w:val=\"{text}\"/></w:lvl>")
+    };
+    let han = "taiwaneseCountingThousand";
+    let numbering = format!(
+        "<w:numbering xmlns:w=\"w\"><w:abstractNum w:abstractNumId=\"1\">{}{}{}</w:abstractNum><w:num w:numId=\"3\"><w:abstractNumId w:val=\"1\"/></w:num></w:numbering>",
+        level(0, han, "第%1條"),
+        level(1, han, "%2、"),
+        level(2, han, "（%3）")
+    );
+    let one = |deep: u8, t: &str| {
+        let style = if deep == 0 { "<w:pStyle w:val=\"Heading1\"/>" } else { "" };
+        let run = if t.is_empty() { String::new() } else { format!("<w:r><w:t>{t}</w:t></w:r>") };
+        format!("<w:p><w:pPr>{style}<w:numPr><w:ilvl w:val=\"{deep}\"/><w:numId w:val=\"3\"/></w:numPr></w:pPr>{run}</w:p>")
+    };
+    let all = [one(0, "租金"), one(1, "每月五日前付。"), one(2, "以匯款付。"), one(1, "逾期加計利息。"), one(0, "期間"), one(1, "二年。")];
+    let package = crate::package::Package::new(file(&all.concat())).unwrap();
+    let file = package.with(&[("word/numbering.xml".to_owned(), numbering.into_bytes())].into()).unwrap();
+    let (word, blocks) = Word::open(file, |_| None).unwrap();
+    let mut e = Editor::new(blocks);
+    let shown = |e: &Editor| e.blocks().iter().map(|b| text(b).to_owned()).collect::<Vec<_>>();
+    assert_eq!(shown(&e), ["第一條　租金", "一、每月五日前付。", "（一）以匯款付。", "二、逾期加計利息。", "第二條　期間", "一、二年。"]);
+    let count = |e: &mut Editor| {
+        let new = word.recount(e.blocks(), |_| None).unwrap();
+        e.recount(new);
+    };
+    // Enter makes another point, and those after it count on.
+    e.go(iceoff_doc::Place::new(1, 0, usize::MAX), false);
+    e.enter();
+    e.insert("得以支票付。");
+    count(&mut e);
+    assert_eq!(shown(&e)[1..5], ["一、每月五日前付。", "二、得以支票付。", "（一）以匯款付。", "三、逾期加計利息。"]);
+    let made = |e: &Editor| written(&word, e.blocks().iter().map(|b| (**b).clone()).collect()).replace(" xml:space=\"preserve\"", "");
+    let mut want = all.to_vec();
+    want.insert(2, one(1, "得以支票付。"));
+    assert_eq!(made(&e), want.concat());
+    // Nobody writes before the number, and the first Backspace takes it.
+    e.go(iceoff_doc::Place::new(2, 0, 0), false);
+    e.erase(false, iceoff_doc::Reach::Letter);
+    count(&mut e);
+    assert_eq!(shown(&e)[1..5], ["一、每月五日前付。", "得以支票付。", "（一）以匯款付。", "二、逾期加計利息。"]);
+    e.undo();
+    count(&mut e);
+    assert_eq!(shown(&e)[2], "二、得以支票付。");
+    (0..3).for_each(|_| e.erase_block(1));
+    count(&mut e);
+    assert_eq!(shown(&e)[1..3], ["一、逾期加計利息。", "第二條　期間"]);
+    assert_eq!(made(&e), [&all[..1], &all[3..]].concat().concat());
+    // An AI that gives the point back without its number has not taken that out.
+    let new = soak(&e.blocks()[1..2], &[Block::para(Role::Body, "逾期加計年息百分之五。")], false);
+    assert_eq!(new[0].settled().unwrap().words(0).text(), "一、逾期加計年息百分之五。");
+    let new = soak(&e.blocks()[1..2], &[Block::para(Role::Body, "一、逾期加計年息。")], false);
+    assert_eq!(new[0].settled().unwrap().words(0).text(), "一、逾期加計年息。");
+}
+
+#[test]
 fn new_paragraphs_are_set_as_the_others_of_their_kind() {
     let plain =
         "<w:p><w:pPr><w:ind w:firstLine=\"480\"/></w:pPr><w:r><w:rPr><w:sz w:val=\"26\"/></w:rPr><w:t>第一段文字，寫得比較長一點。</w:t></w:r></w:p>";

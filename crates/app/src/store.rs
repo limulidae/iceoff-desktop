@@ -75,6 +75,8 @@ struct Opened {
     first: Vec<u8>,
     /// Where that is kept, from the first change on.
     before: Option<PathBuf>,
+    /// The numbers that Word counts, as they were when they were last asked for.
+    points: Vec<String>,
 }
 
 impl Store {
@@ -88,7 +90,7 @@ impl Store {
             let read = fs::read(&path).map_err(anyhow::Error::from).and_then(|file| Ok((Word::open(file.clone(), crate::clip::size_of)?, file)));
             return match read {
                 Ok(((word, blocks), first)) => {
-                    let word = Some(Opened { before: None, seen: sum(&first), first, word });
+                    let word = Some(Opened { before: None, points: vec![], seen: sum(&first), first, word });
                     (Self { path: Some(path), word, ..Self::default() }, Some(blocks))
                 }
                 Err(e) => {
@@ -122,6 +124,25 @@ impl Store {
     }
 
     /// Written back into the file it came from. Should that have been changed by someone else meanwhile, both stay.
+    /// The blocks of a Word file in which another number is to be shown than is. Asked anew only when the points or their order changed.
+    pub fn recount(&mut self, blocks: &[Arc<Block>]) -> Vec<(usize, Block)> {
+        let Some(open) = &mut self.word else { return vec![] };
+        let of = |b: &Arc<Block>| b.words(0).text()[..b.words(0).lead()].to_owned();
+        let points: Vec<String> = blocks.iter().filter(|b| b.as_para().is_some()).map(of).collect();
+        if points == open.points || points.iter().all(String::is_empty) {
+            return vec![];
+        }
+        let new = open.word.recount(blocks, crate::clip::size_of).unwrap_or_default();
+        open.points = points;
+        for (i, b) in &new {
+            let at = blocks[..*i].iter().filter(|b| b.as_para().is_some()).count();
+            if let Some(p) = open.points.get_mut(at).filter(|_| b.as_para().is_some()) {
+                *p = b.words(0).text()[..b.words(0).lead()].to_owned();
+            }
+        }
+        new
+    }
+
     fn write_word(&mut self, blocks: &[Arc<Block>]) -> anyhow::Result<()> {
         let (Some(open), Some(path)) = (&mut self.word, &mut self.path) else { return Ok(()) };
         let new = open.word.write(blocks)?;

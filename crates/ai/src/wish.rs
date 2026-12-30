@@ -141,7 +141,9 @@ pub fn answer(text: &str, whole: bool, document: &[Arc<Block>], passage: &[Arc<B
     let has =
         |all: &[Arc<Block>], b: &Block| all.iter().any(|o| **o == *b || (o.slots() == 1 && b.slots() == 1 && o.words(0).text() == b.words(0).text()));
     let echo = |b: &Block| !b.is_empty() && has(document, b) && !has(passage, b);
-    if made.iter().filter(|b| echo(b)).count() >= 3 {
+    let long = |b: &Block| b.as_table().is_some() || b.words(0).text().chars().count() > 20;
+    let echoes = made.iter().filter(|b| echo(b)).count();
+    if echoes >= 3 || (echoes < made.len() && made.iter().any(|b| echo(b) && long(b))) {
         made.retain(|b| !echo(b) && b.words(0).text() != "<here/>");
     }
     // An answer to a question is said beside the passage, even by an AI that put it where the passage was.

@@ -49,6 +49,9 @@ pub struct Look {
     pub kept: Option<Arc<str>>,
 }
 
+/// What a piece says of itself in `kept` if it is a number that the document's own format counts.
+pub const COUNTED: &str = "counted";
+
 #[allow(clippy::trivially_copy_pass_by_ref)]
 fn is_false(b: &bool) -> bool {
     !*b
@@ -64,6 +67,11 @@ pub enum Trait {
 }
 
 impl Look {
+    /// Whether these letters are a number that is counted, and not written.
+    pub fn is_counted(&self) -> bool {
+        self.kept.as_deref() == Some(COUNTED)
+    }
+
     pub fn has(&self, t: Trait) -> bool {
         match t {
             Trait::Bold => self.bold,
@@ -218,6 +226,24 @@ impl Rich {
         made.push(with);
         made.push(&self.slice(range.end..self.len()));
         *self = made;
+    }
+
+    /// How long the number at the start is that the document's own format counts, and that nobody can write in.
+    pub fn lead(&self) -> usize {
+        let len = self.runs.iter().take_while(|r| r.look.is_counted()).map(|r| r.len).sum();
+        if self.text[..len].ends_with([' ', '\u{3000}', '、', '）', '．']) { len } else { 0 }
+    }
+
+    /// The pieces a stretch touches that are only shown, each as a whole.
+    pub fn whole(&self, range: Range<usize>) -> Vec<Range<usize>> {
+        self.runs_in(0..self.len()).filter(|(r, l)| l.kept.is_some() && r.start < range.end && range.start < r.end).map(|(r, _)| r).collect()
+    }
+
+    /// The same words with another such number before them, or none.
+    pub fn led(&self, by: &Rich) -> Self {
+        let mut made = by.slice(0..by.lead());
+        made.push(&self.slice(self.lead()..self.len()));
+        made
     }
 
     /// The look of what is typed at a place: that of the letter before it, but a link does not go on past its end.

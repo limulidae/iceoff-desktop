@@ -136,6 +136,11 @@ fn number(n: Node, name: &str) -> Option<f32> {
     said(n, name)?.trim_end_matches("dxa").parse().ok().filter(|w: &f32| w.is_finite())
 }
 
+/// A paragraph with a number that is Word's own.
+fn point_of(b: &Block) -> Option<&Para> {
+    b.as_para().filter(|p| p.role == Role::Body && p.words.lead() > 0)
+}
+
 impl<'a> Reader<'a> {
     pub fn new(eyes: Eyes<'a>, lists: Lists, pictures: Pictures<'a>) -> Self {
         Self { cells: HashMap::new(), counts: Counts::default(), eyes, lists, pictures, titled: false, usual: 24, wide: 1. }
@@ -170,6 +175,17 @@ impl<'a> Reader<'a> {
                 self.counts.next(b);
             }
             found.parts.push(Part { blocks: from..found.blocks.len(), range: n.range() });
+        }
+        // Where headings take the first steps of a list, the first points still are the first ones among themselves.
+        let mut steps: Vec<u8> = found.blocks.iter().filter_map(point_of).map(|p| p.depth).collect();
+        steps.sort_unstable();
+        steps.dedup();
+        for b in &mut found.blocks {
+            if point_of(b).is_some()
+                && let Block::Para(p) = b
+            {
+                p.depth = steps.iter().position(|s| *s == p.depth).unwrap_or(0) as u8;
+            }
         }
         found
     }
@@ -260,6 +276,7 @@ impl<'a> Reader<'a> {
             }
             (None, Some((text, ..))) => {
                 lead = text;
+                depth = deep;
                 Role::Body
             }
             (None, None) if is("quote") || is("intense quote") => Role::Quote,
@@ -276,7 +293,7 @@ impl<'a> Reader<'a> {
         if !lead.is_empty() {
             let end = if lead.ends_with(['.', ')', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9']) { " " } else { "\u{3000}" };
             let end = if lead.ends_with(['、', '）', '．']) { "" } else { end };
-            flat.lead(&format!("{lead}{end}"));
+            flat.lead(&format!("{lead}{end}"), !role.is_heading());
         }
         let pictures: Vec<usize> = (0..flat.anchors.len()).filter(|i| flat.anchors[*i].picture.is_some()).collect();
         let shown: Vec<(usize, Picture)> = pictures.into_iter().filter_map(|i| Some((i, self.picture(&flat, i)?))).collect();
@@ -314,7 +331,7 @@ impl<'a> Reader<'a> {
                     if let Some((lead, point)) =
                         says.list.as_deref().filter(|l| *l != "0").and_then(|l| self.lists.next(l, usize::from(says.deep.unwrap_or(0)).min(8)))
                     {
-                        flat.lead(&if point { "• ".to_owned() } else { format!("{lead} ") });
+                        flat.lead(&if point { "• ".to_owned() } else { format!("{lead} ") }, true);
                     }
                     made.push(flat);
                 }

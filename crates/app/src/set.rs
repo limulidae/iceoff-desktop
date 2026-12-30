@@ -113,7 +113,14 @@ impl Words {
         let (up, down) = (f32::from(text.ascent(plain, em)), f32::from(text.descent(plain, em)).abs());
         let base = (setting.line - up - down) / 2. + up;
         let (mut letters, mut glyphs) = (vec![], vec![]);
-        let mut hung = if way.margin > 0. { iceoff_doc::numbered(rich.text()) } else { 0 };
+        // The number of a point that Word counts is as large as its words; that of a heading is smaller.
+        let counted = rich.lead() > 0;
+        let (number, apart) = if counted { (1., 8.) } else { (NUMBER, APART) };
+        let mut hung = match () {
+            () if way.margin <= 0. => 0,
+            () if counted => rich.lead(),
+            () => iceoff_doc::numbered(rich.text()),
+        };
         // What stands at the far end of a heading's line, a date for one, is less than the heading.
         let side = if way.balance { rich.text().find('\t').unwrap_or(usize::MAX) } else { usize::MAX };
         if !rich.is_empty() {
@@ -146,7 +153,8 @@ impl Words {
             found.sort_by_key(|g| g.0);
             // The number is smaller than the name, and only stands in the margin where the margin holds it.
             let end = rich.text()[..hung].trim_end().len();
-            let long = found.iter().find(|g| g.0 >= end).map_or(f32::from(line.width), |g| f32::from(g.3.x)) * NUMBER + APART;
+            let long =
+                found.iter().find(|g| g.0 >= end).map_or(f32::from(line.width), |g| f32::from(g.3.x)) * number + if counted { 0. } else { APART };
             if long > way.margin {
                 hung = 0;
             }
@@ -173,14 +181,14 @@ impl Words {
                 };
                 let kind = Kind::of(c);
                 let size = if at < hung {
-                    NUMBER
+                    number
                 } else if at >= side {
                     0.88
                 } else {
                     1.
                 };
                 let advance = if c == '\t' { setting.size } else { f32::from(end - x).max(0.) * size };
-                let advance = if hung > 0 && kind == Kind::Space && at < hung { APART } else { advance };
+                let advance = if hung > 0 && kind == Kind::Space && at < hung { apart } else { advance };
                 let blank = if matches!(kind, Kind::Open | Kind::Close | Kind::Stop) {
                     text.typographic_bounds(font, em, c)
                         .map_or((0., 0.), |b| (f32::from(b.origin.x).max(0.), (advance - f32::from(b.origin.x + b.size.width)).max(0.)))

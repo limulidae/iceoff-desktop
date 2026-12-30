@@ -9,7 +9,7 @@ use gpui::{RenderImage, Window};
 use iceoff_doc::{Block, Editor, Place, Role, Table};
 use smallvec::SmallVec;
 
-use crate::look::{self, CAPTION, CELL, MARGIN, QUOTE, STEP, gap, setting_of};
+use crate::look::{self, CAPTION, CELL, MARGIN, POINT, QUOTE, STEP, gap, setting_of};
 use crate::set::{Area, Way, Words};
 use crate::words;
 
@@ -186,9 +186,12 @@ impl Sheet {
     fn place(&mut self) {
         let mut y = 0.;
         let mut above = None;
+        let mut point = false;
         for r in &mut self.rows {
             let role = r.role();
             y += match &*r.block {
+                // Points stand as near to each other as those of a list.
+                Block::Para(p) if p.words.lead() > 0 && point => gap(Some(Role::Number), Role::Number),
                 Block::Para(_) => gap(above, role),
                 Block::Picture(_) | Block::Table(_) => match above {
                     None => 0.,
@@ -199,6 +202,7 @@ impl Sheet {
             r.top = y;
             y += r.height;
             above = Some(role);
+            point = r.block.as_para().is_some_and(|p| p.role == Role::Body && p.words.lead() > 0);
             if r.block.as_para().is_none() {
                 y += 8.;
             }
@@ -433,6 +437,7 @@ impl Sheet {
                 let left = match p.role {
                     Role::Quote => QUOTE,
                     r if r.is_list() => STEP * f32::from(p.depth + 1),
+                    Role::Body if p.words.lead() > 0 => POINT + (POINT + 8.) * f32::from(p.depth),
                     _ => 0.,
                 };
                 let words = Words::new(
@@ -443,7 +448,11 @@ impl Sheet {
                         figures: false,
                         fine: !live,
                         hang: true,
-                        margin: if self.hangs && matches!(p.role, Role::Heading(_)) { MARGIN } else { 0. },
+                        margin: match p.role {
+                            Role::Heading(_) if self.hangs => MARGIN,
+                            Role::Body => left,
+                            _ => 0.,
+                        },
                         width: width - left,
                     },
                     window,

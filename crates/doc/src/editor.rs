@@ -159,6 +159,7 @@ impl Editor {
     /// The place before one, `reach` away.
     pub fn back(&self, from: Place, reach: Reach) -> Place {
         let words = self.words_at(from);
+        let from = if self.blocks[from.block].as_para().is_some() && from.at <= words.lead() { Place { at: 0, ..from } } else { from };
         match reach {
             Reach::Document => return Place::default(),
             Reach::Words => return Place { at: 0, ..from },
@@ -239,6 +240,23 @@ impl Editor {
         let here = self.selection.head;
         let words = self.words().clone();
         match &*self.blocks[here.block] {
+            Block::Para(p) if p.words.lead() > 0 => {
+                // A point that Word counts: the next one is counted too, and an empty one ends the list.
+                let lead = p.words.lead();
+                let bare = Para { depth: 0, words: words.slice(lead..words.len()), ..p.clone() };
+                if bare.words.is_empty() {
+                    return self.replace(
+                        here.block..here.block + 1,
+                        vec![Block::Para(bare)],
+                        Selection::caret(Place::new(here.block, 0, 0)),
+                        Kind::Other,
+                    );
+                }
+                let first = Para { words: words.slice(0..here.at), ..p.clone() };
+                let second = Para { words: words.slice(here.at..words.len()).led(&words), ..p.clone() };
+                let after = Selection::caret(Place::new(here.block + 1, 0, lead));
+                self.replace(here.block..here.block + 1, vec![Block::Para(first), Block::Para(second)], after, Kind::Other);
+            }
             Block::Para(p) => {
                 // An empty point of a list ends the list, one step out at a time.
                 if p.words.is_empty() && (p.role.is_list() || p.role == Role::Quote) {
@@ -324,6 +342,11 @@ impl Editor {
         }
         let here = self.selection.head;
         let block = self.blocks[here.block].clone();
+        // The first Backspace in a point that Word counts takes its number.
+        if let Some(p) = block.as_para().filter(|p| !forward && p.words.lead() > 0 && here.at == p.words.lead()) {
+            let bare = Para { depth: 0, words: p.words.slice(here.at..p.words.len()), ..p.clone() };
+            return self.replace(here.block..here.block + 1, vec![Block::Para(bare)], Selection::caret(Place::new(here.block, 0, 0)), Kind::Other);
+        }
         if !forward && here.at == 0 {
             match &*block {
                 // The first Backspace at the start of a point or a heading makes it plain; the next joins it to the line above.
@@ -352,7 +375,19 @@ impl Editor {
                 }
             }
         }
-        let to = if forward { self.forth(here, reach) } else { self.back(here, reach) };
+        let to = self.held(if forward { self.forth(here, reach) } else { self.back(here, reach) });
+        // What is only shown, like the number of a note, goes as a whole.
+        let to = if to.same_words(here) {
+            let (from, until) = (to.at.min(here.at), to.at.max(here.at));
+            let kept: Vec<Range<usize>> = self.words().whole(from..until);
+            match (forward, kept.first(), kept.last()) {
+                (true, _, Some(k)) => Place { at: k.end.max(to.at), ..to },
+                (false, Some(k), _) => Place { at: k.start.min(to.at), ..to },
+                _ => to,
+            }
+        } else {
+            to
+        };
         if to == here || (block.as_table().is_some() && !to.same_words(here)) {
             return;
         }
@@ -955,6 +990,22 @@ impl Editor {
         self.apart = true;
     }
 
+    /// Shows other numbers before points that Word counts. That is no change of the document, and so none to take back.
+    pub fn recount(&mut self, new: Vec<(usize, Block)>) {
+        for (i, b) in new {
+            let Some(old) = self.blocks.get_mut(i) else { continue };
+            let lead = |b: &Block| b.as_para().map_or(0, |p| p.words.lead());
+            let (was, is) = (lead(old), lead(&b));
+            *old = Arc::new(b);
+            for p in [&mut self.selection.anchor, &mut self.selection.head] {
+                if p.block == i && p.at >= was {
+                    p.at = p.at - was + is;
+                }
+            }
+        }
+        self.version += 1;
+    }
+
     /// The same as part of what is being done, the caret staying where it is.
     pub(crate) fn exchange_quietly(&mut self, range: Range<usize>, with: Vec<Arc<Block>>) {
         let selection = self.selection;
@@ -1052,6 +1103,10 @@ impl Editor {
         let mut at = p.at.min(words.len());
         while !words.text().is_char_boundary(at) {
             at -= 1;
+        }
+        // Nobody writes before a number that is counted.
+        if let Block::Para(p) = &*self.blocks[block] {
+            at = at.max(p.words.lead());
         }
         Place { at, block, slot }
     }

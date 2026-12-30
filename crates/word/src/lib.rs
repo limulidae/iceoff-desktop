@@ -22,7 +22,7 @@ use std::io::{Cursor, Write};
 use std::sync::Arc;
 
 use anyhow::{Context, ensure};
-use iceoff_doc::Block;
+use iceoff_doc::{Block, Look, Rich};
 use roxmltree::Document;
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
@@ -124,6 +124,42 @@ impl Word {
         Ok(Self::open(zip.finish()?.into_inner(), |_| None)?.0)
     }
 
+    /// The numbers that Word counts by itself, where they are others now than the document shows: which block it is, and it as it should be.
+    pub fn recount(&self, blocks: &[Arc<Block>], size: impl Fn(&[u8]) -> Option<(u32, u32)>) -> anyhow::Result<Vec<(usize, Block)>> {
+        let counted = |b: &Block| (0..b.slots()).any(|s| b.words(s).has(Look::is_counted));
+        if !blocks.iter().any(|b| counted(b)) {
+            return Ok(vec![]);
+        }
+        let bare = |b: &Block| {
+            (0..b.slots()).map(|s| lines(b.words(s)).iter().map(|l| l.text()[l.lead()..].to_owned() + "\n").collect::<String>()).collect::<Vec<_>>()
+        };
+        let again = Self::open(self.write(blocks)?, size)?.1;
+        let (mut made, mut at) = (vec![], 0);
+        for (i, b) in blocks.iter().enumerate() {
+            let own = bare(b);
+            // An empty line may be more or fewer, no more than that.
+            let Some(there) = again.iter().skip(at).take(4).position(|n| bare(n) == own) else { continue };
+            let new = &again[at + there];
+            at += there + 1;
+            if counted(b) && (0..b.slots()).any(|s| b.words(s).text() != new.words(s).text()) {
+                let mut now = (**b).clone();
+                for s in 0..now.slots() {
+                    let all: Vec<Rich> = lines(b.words(s)).iter().zip(lines(new.words(s))).map(|(l, n)| l.led(&n)).collect();
+                    let w = now.words_mut(s);
+                    *w = Rich::default();
+                    for (k, l) in all.iter().enumerate() {
+                        if k > 0 {
+                            w.push(&Rich::plain("\u{2028}"));
+                        }
+                        w.push(l);
+                    }
+                }
+                made.push((i, now));
+            }
+        }
+        Ok(made)
+    }
+
     /// The file with the document as it is now.
     pub fn write(&self, blocks: &[Arc<Block>]) -> anyhow::Result<Vec<u8>> {
         if blocks.len() == self.old.len() && blocks.iter().zip(&self.old).all(|(a, b)| a == b) {
@@ -142,4 +178,15 @@ impl Word {
         changes.insert(self.main.clone(), xml.into_bytes());
         self.package.with(&changes)
     }
+}
+
+fn lines(words: &Rich) -> Vec<Rich> {
+    let mut made = vec![];
+    let mut from = 0;
+    for (i, c) in words.text().match_indices('\u{2028}') {
+        made.push(words.slice(from..i));
+        from = i + c.len();
+    }
+    made.push(words.slice(from..words.len()));
+    made
 }

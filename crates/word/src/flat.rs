@@ -3,7 +3,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use iceoff_doc::{Look, Marker, Rich};
+use iceoff_doc::{COUNTED, Look, Marker, Rich};
 use roxmltree::Node;
 
 use crate::raw;
@@ -231,12 +231,25 @@ impl Flat {
     }
 
     /// Puts before the letters what Word counts by itself.
-    pub fn lead(&mut self, text: &str) {
-        let look = Look { bold: self.segs.first().is_some_and(|s| s.look.bold), ..Look::default() };
+    /// That of a heading is one of iceoff's own; that of anything else is only shown.
+    pub fn lead(&mut self, text: &str, shown: bool) {
+        let kept = shown.then(|| COUNTED.into());
+        let look = Look { bold: self.segs.first().is_some_and(|s| s.look.bold), kept, ..Look::default() };
         self.segs.iter_mut().for_each(|s| s.range = s.range.start + text.len()..s.range.end + text.len());
         self.anchors.iter_mut().for_each(|a| a.at += text.len());
         self.text.insert_str(0, text);
         self.segs.insert(0, Seg { look, range: 0..text.len(), source: Source { counted: true, ..Source::default() } });
+    }
+
+    /// How long the number at the start of `words` is that Word counts by itself, if it is still there: that one or another.
+    pub fn lead_of(&self, words: &Rich) -> usize {
+        let counted = self.counted();
+        match words.lead() {
+            0 if counted == 0 || self.segs[0].look.is_counted() => 0,
+            0 if words.text().starts_with(&self.text[..counted]) => counted,
+            0 => iceoff_doc::numbered(words.text()),
+            own => own,
+        }
     }
 
     /// How much of the letters is counted by Word.

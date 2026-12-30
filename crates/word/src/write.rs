@@ -36,6 +36,8 @@ pub struct Writer<'a> {
     count_in: Option<String>,
     /// What was written last is a table of ours, and wants room below.
     room: bool,
+    /// How the last point was set that Word counts in its own way: what is written after it may be another.
+    near: Option<(u8, Pattern)>,
     wide: f32,
 }
 
@@ -116,6 +118,7 @@ impl<'a> Writer<'a> {
             now: fresh::now(),
             relations: word.relations.clone(),
             room: false,
+            near: None,
             styles: Styles::read(&word.package.text(&word.places.styles).unwrap_or_default()),
             wide: crate::read::width(body),
             word,
@@ -168,6 +171,7 @@ impl<'a> Writer<'a> {
             };
             let q = home[o];
             let own = word.parts[q].blocks.clone();
+            self.near = self.point_of(q).or(self.near.take());
             // The pictures of a paragraph that stand right after it still, in their order.
             let mut beside = vec![];
             while let Some((p, true)) = is.get(j + 1 + beside.len()).copied().flatten() {
@@ -322,6 +326,24 @@ impl<'a> Writer<'a> {
         all.into_iter().rev().max_by_key(|(_, n)| *n).map(|a| a.0)
     }
 
+    /// How the first point of a list is set that Word counts in its own way.
+    fn any_point(&self, depth: u8) -> Option<(u8, Pattern)> {
+        let all = || (0..self.word.parts.len()).filter_map(|q| self.point_of(q));
+        all().find(|p| p.0 == depth).or_else(|| all().next())
+    }
+
+    fn point_of(&self, q: usize) -> Option<(u8, Pattern)> {
+        let b = self.word.parts[q].blocks.clone().next()?;
+        let Origin::Para { flat, .. } = &self.word.origins[b] else { return None };
+        let depth = self.word.old[b].as_para()?.depth;
+        flat.segs.first().filter(|s| s.look.is_counted())?;
+        let seg = flat.segs.iter().find(|s| !s.source.counted && s.look.kept.is_none())?;
+        let raw = child(self.nodes[q], "pPr").map_or("", |n| raw::inside(&self.word.xml[n.range()]));
+        let para = ["sectPr", "pPrChange", "framePr"].iter().fold(raw.to_owned(), |all, name| raw::set(&all, PARA, name, None));
+        let run = raw::set(&seg.source.settings, RUN, "rPrChange", None);
+        Some((depth, Pattern { look: seg.look.clone(), para: undecided(&para, None), run }))
+    }
+
     /// The settings of a paragraph of a kind, as Word's own styles have it.
     fn styled(&mut self, role: Role, depth: u8) -> Pattern {
         let mut made = Pattern::default();
@@ -413,6 +435,18 @@ impl<'a> Writer<'a> {
         let raw = &self.word.xml[p.range()];
         let mut settings = child(p, "pPr").map_or("", |n| raw::inside(&self.word.xml[n.range()])).to_owned();
         let mut base = None;
+        // Where only another number is shown, nothing changed.
+        let bare = |w: &Rich| w.slice(flat.lead_of(w)..w.len());
+        let shown = flat.counted() > 0 && flat.lead_of(&is.words) > 0;
+        if shown
+            && was.role == is.role
+            && was.depth == is.depth
+            && self.count_in.is_none()
+            && flat.anchors.is_empty()
+            && bare(&was.words) == bare(&is.words)
+        {
+            return raw.to_owned();
+        }
         if !same_kind(was.role, is.role) || was.depth != is.depth {
             let section = raw::get(&settings, "sectPr").map(str::to_owned);
             let pattern = match self.pattern(is.role, is.depth) {
@@ -439,8 +473,12 @@ impl<'a> Writer<'a> {
             }
         }
         settings = self.counted_in(settings, is.depth);
+        // Who writes into a number that Word counts, or takes it out, wants what they wrote.
+        if flat.counted() > 0 && flat.lead_of(&is.words) == 0 {
+            settings = raw::set(&settings, PARA, "numPr", Some("<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"0\"/></w:numPr>"));
+        }
         // A short line in bold would be taken for a heading the next time. It says that it is none.
-        if is.role == Role::Body && !is.words.is_empty() && !is.words.has(|l| !l.bold) && is.words.text().chars().count() <= 40 {
+        if is.role == Role::Body && !is.words.is_empty() && !is.words.has(|l| !l.bold && l.kept.is_none()) && is.words.text().chars().count() <= 40 {
             settings = raw::set(&settings, PARA, "outlineLvl", Some("<w:outlineLvl w:val=\"9\"/>"));
         }
         settings = undecided(&settings, self.fate(&is.words).as_deref());
@@ -477,13 +515,7 @@ impl<'a> Writer<'a> {
     fn runs(&mut self, flat: &Flat, mark: usize, is: &Para, base: Option<&Pattern>, pictures: &[usize]) -> String {
         let counted = flat.counted();
         // The number that Word counts is not written.
-        let words = if counted > 0 {
-            let lead = &flat.text[..counted];
-            let cut = if is.words.text().starts_with(lead) { counted } else { iceoff_doc::numbered(is.words.text()) };
-            is.words.slice(cut..is.words.len())
-        } else {
-            is.words.clone()
-        };
+        let words = is.words.slice(flat.lead_of(&is.words)..is.words.len());
         let skip = counted.max(mark);
         let mut out = Out::default();
         if let Role::Task(on) = is.role {
@@ -519,7 +551,7 @@ impl<'a> Writer<'a> {
         let mut anchors = flat.anchors.iter().enumerate().filter(|(i, a)| a.picture.is_none() || pictures.contains(i)).peekable();
         let mut last_wet: Option<Arc<Rich>> = None;
         for (range, look) in words.runs_in(0..words.len()) {
-            if let Some(kept) = &look.kept {
+            if let Some(kept) = look.kept.as_ref().filter(|_| !look.is_counted()) {
                 let at = from[range.start];
                 while let Some((_, a)) = anchors.next_if(|(_, a)| at.is_some_and(|at| a.at <= at)) {
                     out.push(&a.raw);
@@ -621,6 +653,13 @@ impl<'a> Writer<'a> {
     }
 
     fn fresh_para(&mut self, p: &Para) -> String {
+        if p.words.lead() > 0
+            && let Some((_, like)) = self.near.clone().filter(|n| n.0 == p.depth).or_else(|| self.any_point(p.depth))
+        {
+            self.room = false;
+            let words = p.words.slice(p.words.lead()..p.words.len());
+            return self.set_para(&Para { words, ..p.clone() }, &like);
+        }
         let mut pattern = match self.pattern(p.role, p.depth) {
             Some(p) => p,
             None => {
@@ -874,6 +913,8 @@ impl<'a> Writer<'a> {
         // An empty cell says at its end how letters would be set.
         let end = raw::get(&para, "rPr").map(|r| undecided_run(raw::inside(r))).unwrap_or_default();
         para = undecided(&raw::set(&para, PARA, "sectPr", None), None);
+        let lead = if para.contains("<w:numPr") { words.lead() } else { 0 };
+        let words = &words.slice(lead..words.len());
         let pattern = match seg {
             Some(s) => Pattern { look: s.look.clone(), para, run: s.source.settings.clone() },
             None => Pattern { look: Look::default(), para, run: end },
