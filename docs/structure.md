@@ -1,6 +1,6 @@
 # How iceoff is put together
 
-Twelve crates, each knowing nothing of the ones below it in this list:
+Fifteen crates, each knowing nothing of the ones below it in this list:
 
 | Crate | What it knows |
 | --- | --- |
@@ -15,6 +15,9 @@ Twelve crates, each knowing nothing of the ones below it in this list:
 | `crates/word` | Word files. What nobody touched goes back letter by letter; what iceoff cannot change is shown and stays in its place; tracked changes are wet ink. `cargo run -p iceoff-word --example round FILE…` opens files, changes every paragraph in five ways, and says what does not come back. |
 | `crates/chart` | Charts: what is in one, and where each line, bar and word of it goes. It knows of no window and no page; whoever has something to draw on draws its shapes. |
 | `crates/excel` | Excel files. Rows nobody touched, charts and pictures nobody changed and all that is not known here are copied from the file; what says where it belongs goes along when rows and columns do. `ICEOFF_SHEETS=FOLDER cargo test -p iceoff-excel -- --nocapture` tries every workbook in a folder. |
+| `crates/slides` | What a presentation is: pages, what lies on them and what they take from their layout, tables whose cells reach over others, and how every shape PowerPoint knows is drawn. |
+| `crates/power` | PowerPoint files. What nobody touched is copied, and of what was changed only what differs is written. `ICEOFF_DECKS=FOLDER cargo test -p iceoff-power -- --nocapture` tries every presentation in a folder. |
+| `crates/meta` | Old Windows drawings (WMF and EMF), as they are found in presentations, played back as shapes. |
 | `crates/settle` | How iceoff comes onto a computer, is kept new there, and leaves it again. What people download is iceoff itself, and there is one place for it. |
 | `crates/app` | The window. It measures letters, paints the sheet, and hears the keyboard and the mouse. |
 
@@ -29,6 +32,8 @@ In `crates/app`:
 - `ask.rs` is the AI at work in the document: what was asked where, and its answer taking the passage's place while it comes. `note.rs` draws the notes beside the paper.
 - `desk.rs` is the top of the window, the buttons above a selection, and the menus. `look.rs` holds every colour, size and gap. `words.rs` holds everything iceoff says, in each language.
 - `ledger/` is the window of a workbook. `cells.rs` is what a person works on: what is chosen, what is typed, what each key and the mouse do. `plan.rs` knows where rows and columns are, `paint.rs` paints them, `names.rs` offers functions by what they are called, `keep.rs` keeps the workbook as an Excel file. `frame.rs` holds what both kinds of window have around them. `sieve.rs` is what a filter offers and understands, `mark.rs` what can be marked; `figure.rs` paints charts and pictures, and `draw.rs` finds the charts a table is good for. `leaf.rs` cuts sheets into pages, `print.rs` shows them before they are printed.
+- `deck/` is the window of a presentation. `podium.rs` is the bar and the menus, `stage.rs` what a person works on and all that can be done to it, `typing.rs` writing on the page itself, `scene.rs` what is where on it, what lines up and where there is room, `sheet.rs` the page with frames and grips, `strip.rs` all pages in small. `paint.rs` draws a page, `text.rs` its words, `bend.rs` words on a curve, `turned.rs` and `raster.rs` what the graphics card cannot do by itself, kept in the pots of `pots.rs`. `leaf.rs` makes pages for paper.
+- `keep.rs` keeps an Excel or PowerPoint file on disk while it is worked on: written a moment after each change, with a copy of how it was before.
 - `press.rs` is the card that asks how something is to be printed, the same for every kind of file.
 - `shelf.rs` knows all documents and gives each a window. `store.rs` keeps one on disk, in the person's own documents folder, under its title. `clip.rs` is the clipboard.
 
