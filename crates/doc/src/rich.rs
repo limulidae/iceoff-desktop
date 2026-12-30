@@ -1,0 +1,247 @@
+//! Words and how they look.
+
+use std::ops::Range;
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
+
+/// The colours a marker comes in. The window decides what each looks like on white and on black.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Marker {
+    Yellow,
+    Green,
+    Blue,
+    Pink,
+}
+
+/// How a few letters look, beyond what their paragraph gives them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Look {
+    #[serde(skip_serializing_if = "is_false")]
+    pub bold: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub italic: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub underline: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub strike: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub marker: Option<Marker>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<Arc<str>>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// One thing a person can turn on and off for letters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trait {
+    Bold,
+    Italic,
+    Underline,
+    Strike,
+}
+
+impl Look {
+    pub fn has(&self, t: Trait) -> bool {
+        match t {
+            Trait::Bold => self.bold,
+            Trait::Italic => self.italic,
+            Trait::Underline => self.underline,
+            Trait::Strike => self.strike,
+        }
+    }
+
+    pub fn set(&mut self, t: Trait, on: bool) {
+        match t {
+            Trait::Bold => self.bold = on,
+            Trait::Italic => self.italic = on,
+            Trait::Underline => self.underline = on,
+            Trait::Strike => self.strike = on,
+        }
+    }
+}
+
+/// Letters next to each other that look the same.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Run {
+    pub len: usize,
+    #[serde(default)]
+    pub look: Look,
+}
+
+/// A line of words with their looks. The runs always cover the text exactly, none is empty, and no two neighbours are alike.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rich {
+    text: String,
+    runs: Vec<Run>,
+}
+
+impl From<&str> for Rich {
+    fn from(text: &str) -> Self {
+        Self::plain(text)
+    }
+}
+
+impl Rich {
+    pub fn plain(text: &str) -> Self {
+        Self::with(text, Look::default())
+    }
+
+    pub fn with(text: &str, look: Look) -> Self {
+        let runs = if text.is_empty() { vec![] } else { vec![Run { len: text.len(), look }] };
+        Self { text: text.to_owned(), runs }
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn runs(&self) -> &[Run] {
+        &self.runs
+    }
+
+    pub fn len(&self) -> usize {
+        self.text.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    /// Whether what was read from a file holds together; what does not is taken as plain text.
+    pub fn mended(mut self) -> Self {
+        let mut at = 0;
+        let whole = self.runs.iter().all(|r| {
+            at += r.len;
+            r.len > 0 && self.text.is_char_boundary(at)
+        });
+        if !whole || at != self.text.len() {
+            self = Self::plain(&self.text);
+        }
+        self
+    }
+
+    /// Ends this line with another.
+    pub fn push(&mut self, other: &Rich) {
+        self.text.push_str(&other.text);
+        self.runs.extend(other.runs.iter().cloned());
+        self.tidy();
+    }
+
+    pub fn slice(&self, range: Range<usize>) -> Self {
+        let mut at = 0;
+        let mut runs = vec![];
+        for r in &self.runs {
+            let (from, to) = (at.max(range.start), (at + r.len).min(range.end));
+            if from < to {
+                runs.push(Run { len: to - from, look: r.look.clone() });
+            }
+            at += r.len;
+        }
+        Self { text: self.text[range].to_owned(), runs }
+    }
+
+    /// Puts `with` in place of a stretch.
+    pub fn splice(&mut self, range: Range<usize>, with: &Rich) {
+        let mut made = self.slice(0..range.start);
+        made.push(with);
+        made.push(&self.slice(range.end..self.len()));
+        *self = made;
+    }
+
+    /// The look of what is typed at a place: that of the letter before it, but a link does not go on past its end.
+    pub fn look_at(&self, at: usize) -> Look {
+        let mut seen = 0;
+        for (i, r) in self.runs.iter().enumerate() {
+            let end = seen + r.len;
+            if at <= end && (at > seen || i == 0) {
+                let mut look = r.look.clone();
+                let goes_on = at < end || self.runs.get(i + 1).is_some_and(|n| n.look.link == look.link);
+                if at == 0 || !goes_on {
+                    look.link = None;
+                }
+                return look;
+            }
+            seen = end;
+        }
+        Look::default()
+    }
+
+    /// The runs a stretch touches, each with where it lies.
+    pub fn runs_in(&self, range: Range<usize>) -> impl Iterator<Item = (Range<usize>, &Look)> {
+        let mut at = 0;
+        self.runs.iter().filter_map(move |r| {
+            let (from, to) = (at.max(range.start), (at + r.len).min(range.end));
+            at += r.len;
+            (from < to).then_some((from..to, &r.look))
+        })
+    }
+
+    pub fn change(&mut self, range: Range<usize>, mut with: impl FnMut(&mut Look)) {
+        let mut runs = vec![];
+        let mut at = 0;
+        for r in &self.runs {
+            let end = at + r.len;
+            let (from, to) = (range.start.clamp(at, end), range.end.clamp(at, end));
+            for (a, b, inside) in [(at, from, false), (from, to, true), (to, end, false)] {
+                if a < b {
+                    let mut look = r.look.clone();
+                    if inside {
+                        with(&mut look);
+                    }
+                    runs.push(Run { len: b - a, look });
+                }
+            }
+            at = end;
+        }
+        self.runs = runs;
+        self.tidy();
+    }
+
+    /// The place one letter back, as a person counts letters.
+    pub fn before(&self, at: usize) -> Option<usize> {
+        GraphemeCursor::new(at, self.len(), true).prev_boundary(&self.text, 0).ok().flatten()
+    }
+
+    pub fn after(&self, at: usize) -> Option<usize> {
+        GraphemeCursor::new(at, self.len(), true).next_boundary(&self.text, 0).ok().flatten()
+    }
+
+    /// The start of the word before a place. A run of Han letters has no spaces in it, so each is a word here, as it is for the arrow keys elsewhere.
+    pub fn word_before(&self, at: usize) -> usize {
+        self.text[..at].split_word_bound_indices().rev().find(|(_, w)| !w.trim().is_empty()).map_or(0, |(i, _)| i)
+    }
+
+    pub fn word_after(&self, at: usize) -> usize {
+        self.text[at..].split_word_bound_indices().find(|(_, w)| !w.trim().is_empty()).map_or(self.len(), |(i, w)| at + i + w.len())
+    }
+
+    /// The word a place is in, for a double press.
+    pub fn word_at(&self, at: usize) -> Range<usize> {
+        let mut last = 0..0;
+        for (i, w) in self.text.split_word_bound_indices() {
+            last = i..i + w.len();
+            if at < last.end {
+                break;
+            }
+        }
+        last
+    }
+
+    fn tidy(&mut self) {
+        let mut runs: Vec<Run> = vec![];
+        for r in self.runs.drain(..).filter(|r| r.len > 0) {
+            match runs.last_mut() {
+                Some(last) if last.look == r.look => last.len += r.len,
+                _ => runs.push(r),
+            }
+        }
+        self.runs = runs;
+    }
+}

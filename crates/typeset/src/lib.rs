@@ -1,0 +1,425 @@
+//! Where each letter of a paragraph stands.
+//!
+//! The letters come measured by whatever font drew them. What is added here is what a typesetter does by eye:
+//! a little air between Chinese and Latin, no holes where two punctuation marks meet, marks that hang at the end of a
+//! line rather than starting the next one, lines of Chinese that end together, and headings whose lines are about as long.
+
+use std::ops::Range;
+
+/// What a letter is to its neighbours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// Chinese characters, kana and the like, each in a square of its own.
+    Han,
+    /// Latin letters and figures, and those of every other script that makes words of them.
+    Word,
+    Space,
+    /// （「《
+    Open,
+    /// ）」》
+    Close,
+    /// ，。、；：！？
+    Stop,
+    Other,
+}
+
+impl Kind {
+    pub fn of(c: char) -> Self {
+        match c {
+            ' ' | '\u{a0}' | '\t' => Kind::Space,
+            '（' | '「' | '『' | '《' | '〈' | '【' | '〔' | '［' | '｛' | '〖' | '〝' => Kind::Open,
+            '）' | '」' | '』' | '》' | '〉' | '】' | '〕' | '］' | '｝' | '〗' | '〞' => Kind::Close,
+            '，' | '。' | '、' | '；' | '：' | '！' | '？' | '．' => Kind::Stop,
+            '\u{2e80}'..='\u{2fdf}'
+            | '\u{3005}'..='\u{3007}'
+            | '\u{3021}'..='\u{3029}'
+            | '\u{3040}'..='\u{31ff}'
+            | '\u{3400}'..='\u{9fff}'
+            | '\u{f900}'..='\u{faff}'
+            | '\u{20000}'..='\u{3ffff}' => Kind::Han,
+            c if c.is_alphanumeric() => Kind::Word,
+            _ => Kind::Other,
+        }
+    }
+
+    fn is_mark(self) -> bool {
+        matches!(self, Kind::Open | Kind::Close | Kind::Stop)
+    }
+}
+
+/// One letter as its font measured it.
+#[derive(Clone, Copy, Debug)]
+pub struct Letter {
+    /// Where it starts in the text, in bytes.
+    pub at: usize,
+    pub kind: Kind,
+    pub advance: f32,
+    /// The size it is written in.
+    pub em: f32,
+    /// How much of its advance is empty before its ink and after it. Only asked of punctuation.
+    pub blank: (f32, f32),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Rules {
+    pub width: f32,
+    /// Lines about as long as each other, for headings.
+    pub balance: bool,
+    /// Marks may stand past the end of a line.
+    pub hang: bool,
+}
+
+/// Where a letter came to stand.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Spot {
+    /// Where its room begins: the caret before it stands here.
+    pub x: f32,
+    /// How much room it has.
+    pub advance: f32,
+    /// Where its font is to draw it from.
+    pub draw: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    /// The text on it, in bytes.
+    pub range: Range<usize>,
+    pub letters: Range<usize>,
+    /// To the end of its last letter, spaces after it left out.
+    pub width: f32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Lines {
+    pub lines: Vec<Line>,
+    pub spots: Vec<Spot>,
+}
+
+/// The air between Chinese and Latin, in ems.
+const AIR: f32 = 0.19;
+/// The most two marks leave between them.
+const BETWEEN: f32 = 0.24;
+/// The most a gap grows by to make a line of Chinese end where the others do.
+const STRETCH: f32 = 0.11;
+
+/// What the letters are worth next to each other, whatever line they come to be on.
+struct Measured<'a> {
+    letters: &'a [Letter],
+    /// Air put before a letter that has one before it on its line.
+    air: Vec<f32>,
+    /// Taken off a letter's front and back because of its neighbours.
+    trim: Vec<(f32, f32)>,
+    /// Where each letter would start if there were one line.
+    from: Vec<f32>,
+}
+
+impl<'a> Measured<'a> {
+    fn new(letters: &'a [Letter]) -> Self {
+        let n = letters.len();
+        let (mut air, mut trim) = (vec![0.; n], vec![(0., 0.); n]);
+        for i in 1..n {
+            let (a, b) = (letters[i - 1], letters[i]);
+            let em = (a.em + b.em) / 2.;
+            if matches!((a.kind, b.kind), (Kind::Han, Kind::Word) | (Kind::Word, Kind::Han)) {
+                air[i] = AIR * em;
+            } else if a.kind.is_mark() && b.kind.is_mark() {
+                let over = (a.blank.1 + b.blank.0 - BETWEEN * em).max(0.);
+                let back = over.min(a.blank.1);
+                trim[i - 1].1 = back;
+                trim[i].0 = over - back;
+            }
+            // A space a person typed there is that same air, so that a page typed both ways still looks like one.
+            if i + 1 < n && b.kind == Kind::Space && matches!((a.kind, letters[i + 1].kind), (Kind::Han, Kind::Word) | (Kind::Word, Kind::Han)) {
+                trim[i].1 = (b.advance - AIR * em).max(0.);
+            }
+        }
+        let mut from = Vec::with_capacity(n + 1);
+        let mut x = 0.;
+        for i in 0..n {
+            x += air[i];
+            from.push(x);
+            x += letters[i].advance - trim[i].0 - trim[i].1;
+        }
+        from.push(x);
+        Self { air, from, letters, trim }
+    }
+
+    /// What is taken off the first letter of a line: a bracket's empty half has nothing to stand clear of there.
+    fn lead(&self, i: usize) -> f32 {
+        let l = self.letters[i];
+        if l.kind == Kind::Open { (l.blank.0 - self.trim[i].0 - 0.04 * l.em).max(0.) } else { 0. }
+    }
+
+    /// The end of the last letter that shows.
+    fn shown(&self, letters: &Range<usize>) -> usize {
+        let mut end = letters.end;
+        while end > letters.start && self.letters[end - 1].kind == Kind::Space {
+            end -= 1;
+        }
+        end
+    }
+
+    fn width(&self, letters: Range<usize>) -> f32 {
+        let end = self.shown(&letters);
+        if end == letters.start {
+            return 0.;
+        }
+        let last = end - 1;
+        self.from[last] + self.advance(last, true) - self.from[letters.start] - self.lead(letters.start)
+    }
+
+    /// A letter's room. At the end of a line it is not made smaller for what comes after.
+    fn advance(&self, i: usize, last: bool) -> f32 {
+        self.letters[i].advance - self.trim[i].0 - if last { 0. } else { self.trim[i].1 }
+    }
+
+    /// How much of a line's last letter need not fit.
+    fn over(&self, letters: &Range<usize>, hang: bool) -> f32 {
+        let end = self.shown(letters);
+        if end == letters.start {
+            return 0.;
+        }
+        let l = self.letters[end - 1];
+        match l.kind {
+            Kind::Stop if hang => l.advance,
+            Kind::Stop | Kind::Close => l.blank.1,
+            _ => 0.,
+        }
+    }
+}
+
+/// Sets a paragraph. `letters` are those of `text`, in its order.
+pub fn set(text: &str, letters: &[Letter], rules: Rules) -> Lines {
+    if letters.is_empty() {
+        return Lines { lines: vec![Line { letters: 0..0, range: 0..0, width: 0. }], spots: vec![] };
+    }
+    let m = Measured::new(letters);
+    let stops = stops(text, letters);
+    let mut ranges = broken(&m, &stops, rules.width, rules.hang);
+    if rules.balance && ranges.len() > 1 && ranges.len() < 5 {
+        let (count, mut low, mut high) = (ranges.len(), rules.width / 2., rules.width);
+        while high - low > 2. {
+            let width = (low + high) / 2.;
+            if broken(&m, &stops, width, rules.hang).len() > count { low = width } else { high = width }
+        }
+        ranges = broken(&m, &stops, high, rules.hang);
+    }
+    let han =
+        letters.iter().filter(|l| l.kind == Kind::Han).count() * 2 > letters.iter().filter(|l| !matches!(l.kind, Kind::Han | Kind::Space)).count();
+    let mut spots = Vec::with_capacity(letters.len());
+    let count = ranges.len();
+    let lines = ranges
+        .into_iter()
+        .enumerate()
+        .map(|(k, r)| {
+            let end = m.shown(&r);
+            let mut width = m.width(r.clone());
+            let mut stretch = vec![0.; r.len()];
+            if han && !rules.balance && k + 1 < count {
+                // The mark at the end is set where the others' are, half out if need be, and the line is drawn out to meet it.
+                let last = end.saturating_sub(1).max(r.start);
+                let over = if letters[last].kind.is_mark() { letters[last].blank.1 } else { 0. };
+                let slack = rules.width + over - width;
+                if slack > 0. {
+                    stretched(&m, r.start..end, slack, &mut stretch);
+                    width += stretch.iter().sum::<f32>();
+                }
+            }
+            let mut x = 0.;
+            for i in r.clone() {
+                let first = i == r.start;
+                let lead = if first { m.lead(i) } else { m.trim[i].0 };
+                x += if first { 0. } else { m.air[i] } + stretch[i - r.start];
+                let advance = m.advance(i, i + 1 >= end) - if first { m.lead(i) } else { 0. };
+                spots.push(Spot { advance, draw: x - lead, x });
+                x += advance;
+            }
+            let range = letters[r.start].at..letters.get(r.end).map_or(text.len(), |l| l.at);
+            Line { letters: r, range, width }
+        })
+        .collect();
+    Lines { lines, spots }
+}
+
+/// Draws a line out by up to `slack`, most at its spaces, never inside a word.
+fn stretched(m: &Measured, r: Range<usize>, slack: f32, into: &mut [f32]) {
+    let share = |i: usize| -> f32 {
+        let (a, b) = (m.letters[i - 1].kind, m.letters[i].kind);
+        match (a, b) {
+            (Kind::Word | Kind::Other, Kind::Word | Kind::Other) | (_, Kind::Space) => 0.,
+            (Kind::Space, _) => 1.6,
+            (a, b) if a.is_mark() || b.is_mark() => 0.7,
+            _ => 1.,
+        }
+    };
+    let whole: f32 = (r.start + 1..r.end).map(share).sum();
+    if whole <= 0. {
+        return;
+    }
+    let each = slack / whole;
+    // A line that would have to be pulled apart is better left short.
+    if each > STRETCH * m.letters[r.start].em {
+        return;
+    }
+    for i in r.start + 1..r.end {
+        into[i - r.start] = each * share(i);
+    }
+}
+
+/// The letters a line may start with, the end of the text included.
+fn stops(text: &str, letters: &[Letter]) -> Vec<usize> {
+    let mut found: Vec<usize> = unicode_linebreak::linebreaks(text).filter_map(|(at, _)| letters.binary_search_by_key(&at, |l| l.at).ok()).collect();
+    found.push(letters.len());
+    found
+}
+
+fn broken(m: &Measured, stops: &[usize], width: f32, hang: bool) -> Vec<Range<usize>> {
+    let fits = |r: Range<usize>| m.width(r.clone()) - m.over(&r, hang) <= width + 0.01;
+    let mut lines = vec![];
+    let (mut start, mut end) = (0, 0);
+    for &stop in stops {
+        if !fits(start..stop) {
+            if end > start {
+                lines.push(start..end);
+                start = end;
+            }
+            // A word longer than a line is cut where the line ends.
+            while !fits(start..stop) {
+                let mut cut = start + 1;
+                while cut + 1 < stop && fits(start..cut + 1) {
+                    cut += 1;
+                }
+                if cut >= stop {
+                    break;
+                }
+                lines.push(start..cut);
+                start = cut;
+            }
+        }
+        end = stop;
+    }
+    lines.push(start..end);
+    lines
+}
+
+impl Lines {
+    /// The line a place in the text is on. Where a line was broken the place is both at the end of one and the start of
+    /// the next; `late` says it is the end.
+    pub fn line_of(&self, at: usize, late: bool) -> usize {
+        let after = self.lines.partition_point(|l| l.range.start <= at).saturating_sub(1);
+        if late && after > 0 && self.lines[after].range.start == at { after - 1 } else { after }
+    }
+
+    /// Where the caret stands on a line.
+    pub fn x_of(&self, letters: &[Letter], at: usize, line: usize) -> f32 {
+        let l = &self.lines[line];
+        if at >= l.range.end {
+            return l.letters.clone().last().map_or(0., |i| self.spots[i].x + self.spots[i].advance);
+        }
+        let i = letters.partition_point(|l| l.at <= at).saturating_sub(1).clamp(l.letters.start, l.letters.end.max(1) - 1);
+        self.spots.get(i).map_or(0., |s| s.x)
+    }
+
+    /// The place nearest to a point on a line, and whether it is the line's end where the next begins.
+    pub fn at_x(&self, letters: &[Letter], x: f32, line: usize) -> (usize, bool) {
+        let l = &self.lines[line];
+        for i in l.letters.clone() {
+            let s = self.spots[i];
+            if x < s.x + s.advance / 2. {
+                return (letters[i].at, false);
+            }
+        }
+        let last = line + 1 == self.lines.len();
+        // The space a line was broken at is not seen; the caret goes before it.
+        if !last && let Some(i) = l.letters.clone().last().filter(|i| letters[*i].kind == Kind::Space) {
+            return (letters[i].at, false);
+        }
+        (l.range.end, !last)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A font whose Chinese is square, whose Latin is half as wide, and whose marks stand in one half of their square.
+    fn letters(text: &str) -> Vec<Letter> {
+        text.char_indices()
+            .map(|(at, c)| {
+                let kind = Kind::of(c);
+                let blank = match kind {
+                    Kind::Open => (5., 1.),
+                    Kind::Close | Kind::Stop => (1., 5.),
+                    _ => (0., 0.),
+                };
+                Letter { advance: if kind.is_mark() || kind == Kind::Han { 10. } else { 5. }, at, blank, em: 10., kind }
+            })
+            .collect()
+    }
+
+    fn lines(text: &str, width: f32) -> Vec<String> {
+        broken_with(text, Rules { balance: false, hang: true, width })
+    }
+
+    fn broken_with(text: &str, rules: Rules) -> Vec<String> {
+        set(text, &letters(text), rules).lines.iter().map(|l| text[l.range.clone()].to_owned()).collect()
+    }
+
+    #[test]
+    fn a_mark_hangs_rather_than_start_a_line() {
+        assert_eq!(lines("冬天的水，會結冰。", 40.), ["冬天的水，", "會結冰。"]);
+        assert_eq!(lines("冬天的「水」會", 40.), ["冬天的", "「水」會"]);
+    }
+
+    #[test]
+    fn chinese_and_latin_have_the_same_air_typed_or_not() {
+        let width = |t: &str| set(t, &letters(t), Rules { balance: false, hang: true, width: 900. }).lines[0].width;
+        assert!((width("用iceoff寫") - width("用 iceoff 寫")).abs() < 0.01);
+        assert!((width("用a") - (15. + AIR * 10.)).abs() < 0.01);
+    }
+
+    #[test]
+    fn two_marks_leave_no_hole() {
+        let t = "好。」他說";
+        let s = set(t, &letters(t), Rules { balance: false, hang: true, width: 900. });
+        assert!((s.spots[2].x - (20. - (6. - 2.4))).abs() < 0.01);
+    }
+
+    #[test]
+    fn lines_of_chinese_end_together() {
+        let t = "冬天的水面上結了一層薄薄的冰而魚還在底下游著呢";
+        let s = set(t, &letters(t), Rules { balance: false, hang: true, width: 105. });
+        assert!(s.lines[..s.lines.len() - 1].iter().all(|l| (l.width - 105.).abs() < 0.01), "{:?}", s.lines);
+        assert!(s.lines.last().unwrap().width < 105.);
+    }
+
+    #[test]
+    fn a_heading_in_two_lines_has_no_lone_letter() {
+        let r = Rules { balance: true, hang: true, width: 100. };
+        assert_eq!(broken_with("冬天的水面為什麼會結冰", r).iter().map(|l| l.chars().count()).collect::<Vec<_>>(), [6, 5]);
+    }
+
+    #[test]
+    fn a_word_too_long_is_cut_and_nothing_is_lost() {
+        for width in [1., 7., 23., 50., 120.] {
+            for text in [
+                "a",
+                "extraordinarily long words, 跟中文（混在一起）。 ",
+                "   ",
+                "https://example.com/a/very/long/path?with=things",
+                "「」「」。。。",
+            ] {
+                let l = letters(text);
+                let s = set(text, &l, Rules { balance: false, hang: false, width });
+                assert_eq!(s.lines.iter().map(|l| &text[l.range.clone()]).collect::<String>(), text);
+                assert_eq!(s.spots.len(), l.len());
+                // Pressing where the caret is put finds the same place again.
+                for (k, line) in s.lines.iter().enumerate() {
+                    for i in line.letters.clone().filter(|i| s.spots[*i].advance > 0.1) {
+                        assert_eq!(s.at_x(&l, s.x_of(&l, l[i].at, k) + 0.01, k).0, l[i].at);
+                    }
+                }
+            }
+        }
+    }
+}

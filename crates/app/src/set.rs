@@ -1,0 +1,273 @@
+//! Words made visible: measured by their fonts, set in lines, and painted.
+
+use std::ops::Range;
+
+use gpui::{Bounds, FontId, FontWeight, GlyphId, Hsla, Pixels, Point, TextRun, Window, fill, point, px, size};
+use iceoff_doc::Rich;
+use iceoff_typeset::{Kind, Letter, Lines, Rules};
+
+use crate::look::{Light, Setting, face};
+
+/// A rectangle in the sheet's own measure.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Area {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Area {
+    pub fn right(self) -> f32 {
+        self.x + self.w
+    }
+
+    pub fn bottom(self) -> f32 {
+        self.y + self.h
+    }
+
+    pub fn moved(self, x: f32, y: f32) -> Self {
+        Self { x: self.x + x, y: self.y + y, ..self }
+    }
+
+    pub fn has(self, x: f32, y: f32) -> bool {
+        x >= self.x && x < self.right() && y >= self.y && y < self.bottom()
+    }
+
+    pub fn at(self, origin: Point<Pixels>) -> Bounds<Pixels> {
+        Bounds::new(origin + point(px(self.x), px(self.y)), size(px(self.w), px(self.h)))
+    }
+}
+
+/// A drawn sign, and the letter it belongs to.
+struct Glyph {
+    letter: usize,
+    font: FontId,
+    id: GlyphId,
+    off: Point<Pixels>,
+    emoji: bool,
+}
+
+pub struct Words {
+    pub rich: Rich,
+    pub lines: Lines,
+    letters: Vec<Letter>,
+    glyphs: Vec<Glyph>,
+    setting: Setting,
+    /// From a line's top to the foot of its letters.
+    base: f32,
+    width: f32,
+    pub right: bool,
+}
+
+pub struct Way {
+    pub width: f32,
+    pub balance: bool,
+    pub hang: bool,
+    pub figures: bool,
+}
+
+impl Words {
+    pub fn new(rich: &Rich, setting: Setting, way: &Way, window: &Window) -> Self {
+        let text = window.text_system();
+        let of = |bold: bool, italic: bool| face(if bold { setting.bold } else { setting.weight }, italic, way.figures);
+        let em = px(setting.size);
+        let plain = text.resolve_font(&of(false, false));
+        let (up, down) = (f32::from(text.ascent(plain, em)), f32::from(text.descent(plain, em)).abs());
+        let base = (setting.line - up - down) / 2. + up;
+        let (mut letters, mut glyphs) = (vec![], vec![]);
+        if !rich.is_empty() {
+            // Letters of the same look are shaped together; what only colours them is painted later.
+            let mut runs: Vec<TextRun> = vec![];
+            for r in rich.runs() {
+                let font = of(r.look.bold, r.look.italic);
+                match runs.last_mut() {
+                    Some(last) if last.font == font => last.len += r.len,
+                    _ => runs.push(TextRun { background_color: None, color: gpui::black(), font, len: r.len, strikethrough: None, underline: None }),
+                }
+            }
+            let line = text.layout_line(rich.text(), em, &runs, None);
+            let mut found: Vec<(usize, FontId, GlyphId, Point<Pixels>, bool)> =
+                line.runs.iter().flat_map(|r| r.glyphs.iter().map(|g| (g.index, r.font_id, g.id, g.position, g.is_emoji))).collect();
+            found.sort_by_key(|g| g.0);
+            let mut i = 0;
+            while i < found.len() {
+                let (at, font, ..) = found[i];
+                let more = found[i..].iter().take_while(|g| g.0 == at).count();
+                let x = found[i].3.x;
+                let end = found.get(i + more).map_or(line.width, |g| g.3.x);
+                let c = rich.text()[at..].chars().next().unwrap_or(' ');
+                let kind = Kind::of(c);
+                let advance = f32::from(end - x).max(0.);
+                let blank = if matches!(kind, Kind::Open | Kind::Close | Kind::Stop) {
+                    text.typographic_bounds(font, em, c)
+                        .map_or((0., 0.), |b| (f32::from(b.origin.x).max(0.), (advance - f32::from(b.origin.x + b.size.width)).max(0.)))
+                } else {
+                    (0., 0.)
+                };
+                for g in &found[i..i + more] {
+                    glyphs.push(Glyph { emoji: g.4, font: g.1, id: g.2, letter: letters.len(), off: point(g.3.x - x, g.3.y) });
+                }
+                letters.push(Letter { advance, at, blank, em: setting.size, kind });
+                i += more;
+            }
+        }
+        let lines = iceoff_typeset::set(rich.text(), &letters, Rules { balance: way.balance, hang: way.hang, width: way.width });
+        Self { base, glyphs, letters, lines, rich: rich.clone(), right: false, setting, width: way.width }
+    }
+
+    pub fn height(&self) -> f32 {
+        self.lines.lines.len() as f32 * self.setting.line
+    }
+
+    pub fn line_height(&self) -> f32 {
+        self.setting.line
+    }
+
+    /// Where the first line's letters stand.
+    pub fn base(&self) -> f32 {
+        self.base
+    }
+
+    pub fn size(&self) -> f32 {
+        self.setting.size
+    }
+
+    fn left(&self, line: usize) -> f32 {
+        if self.right { (self.width - self.lines.lines[line].width).max(0.) } else { 0. }
+    }
+
+    /// The end of what is written on a line.
+    pub fn end_of(&self, line: usize) -> f32 {
+        self.left(line) + self.lines.lines[line].width
+    }
+
+    pub fn caret(&self, at: usize, late: bool) -> Area {
+        let line = self.lines.line_of(at, late);
+        let x = self.left(line) + self.lines.x_of(&self.letters, at, line);
+        let h = self.setting.size * 1.28;
+        // The middle of the caret is the middle of the Chinese next to it.
+        let middle = self.base - self.setting.size * 0.36;
+        Area { h, w: 0., x: x.min(self.width + self.setting.size), y: line as f32 * self.setting.line + middle - h / 2. }
+    }
+
+    pub fn place(&self, x: f32, y: f32) -> (usize, bool) {
+        let line = ((y / self.setting.line).max(0.) as usize).min(self.lines.lines.len() - 1);
+        self.place_on(x, line)
+    }
+
+    pub fn place_on(&self, x: f32, line: usize) -> (usize, bool) {
+        let (at, late) = self.lines.at_x(&self.letters, x - self.left(line), line);
+        // Never between the halves of a letter made of several signs.
+        let after = self.rich.before(at).and_then(|b| self.rich.after(b)).is_none_or(|a| a == at);
+        if after { (at, late) } else { (self.rich.before(at).unwrap_or(0), false) }
+    }
+
+    /// What a stretch of the text covers, a rectangle for each line. `on` says that the selection goes on past the end.
+    pub fn areas(&self, range: &Range<usize>, on: bool) -> Vec<Area> {
+        let mut made = vec![];
+        for (k, line) in self.lines.lines.iter().enumerate() {
+            let last = k + 1 == self.lines.lines.len();
+            let (a, b) = (range.start.max(line.range.start), range.end.min(line.range.end));
+            let past = range.end > line.range.end || (last && on && range.end >= line.range.end);
+            if a > b || (a == b && !(past && a == line.range.end)) {
+                continue;
+            }
+            let from = self.lines.x_of(&self.letters, a, k);
+            let mut to = if b >= line.range.end { line.width } else { self.lines.x_of(&self.letters, b, k) };
+            if last && on && past {
+                to += self.setting.size * 0.4;
+            }
+            made.push(Area { h: self.setting.line, w: (to - from).max(0.), x: self.left(k) + from, y: k as f32 * self.setting.line });
+        }
+        made
+    }
+
+    /// What lies behind the letters: the marker's colours.
+    pub fn paint_back(&self, origin: Point<Pixels>, light: &Light, window: &mut Window) {
+        for (range, look) in self.rich.runs_in(0..self.rich.len()) {
+            let Some(m) = look.marker else { continue };
+            for a in self.areas(&range, false) {
+                let (h, middle) = (self.setting.size * 1.36, self.base - self.setting.size * 0.36);
+                let a = Area { h, w: a.w + 3., x: a.x - 1.5, y: a.y + middle - h / 2. };
+                window.paint_quad(fill(a.at(origin), light.marker(m)).corner_radii(px(3.)));
+            }
+        }
+    }
+
+    pub fn paint(&self, origin: Point<Pixels>, color: Hsla, light: &Light, window: &mut Window) {
+        let em = px(self.setting.size);
+        let mut line = 0;
+        let mut runs = self.rich.runs_in(0..self.rich.len());
+        let mut run = runs.next();
+        for g in &self.glyphs {
+            while !self.lines.lines[line].letters.contains(&g.letter) {
+                line += 1;
+            }
+            let l = self.letters[g.letter];
+            while run.as_ref().is_some_and(|r| r.0.end <= l.at) {
+                run = runs.next();
+            }
+            let ink = if run.as_ref().is_some_and(|r| r.1.link.is_some()) { light.accent } else { color };
+            let x = self.left(line) + self.lines.spots[g.letter].draw;
+            let foot = origin + point(px(x), px(line as f32 * self.setting.line + self.base)) + g.off;
+            let _ = if g.emoji { window.paint_emoji(foot, g.font, g.id, em) } else { window.paint_glyph(foot, g.font, g.id, em, ink) };
+        }
+        self.paint_lines(origin, color, light, window);
+    }
+
+    /// Lines under and through the letters, and the dots that stress Chinese.
+    fn paint_lines(&self, origin: Point<Pixels>, color: Hsla, light: &Light, window: &mut Window) {
+        let em = self.setting.size;
+        let thick = (em / 15.).max(1.).round();
+        for (range, look) in self.rich.runs_in(0..self.rich.len()) {
+            if look.underline || look.strike || look.link.is_some() {
+                let ink = if look.link.is_some() { light.accent } else { color };
+                for a in self.areas(&range, false) {
+                    if look.underline || look.link.is_some() {
+                        let y = a.y + self.base + em * 0.17;
+                        window.paint_quad(fill(Area { h: thick, y, ..a }.at(origin), if look.underline { ink } else { ink.opacity(0.4) }));
+                    }
+                    if look.strike {
+                        window.paint_quad(fill(Area { h: thick, y: a.y + self.base - em * 0.33, ..a }.at(origin), ink));
+                    }
+                }
+            }
+            if look.italic {
+                // Chinese has no slanted letters. A dot under each is how it stresses them.
+                let from = self.letters.partition_point(|l| l.at < range.start);
+                let dot = (em * 0.17).max(2.);
+                for (i, l) in self.letters.iter().enumerate().skip(from).take_while(|(_, l)| l.at < range.end) {
+                    if l.kind != Kind::Han {
+                        continue;
+                    }
+                    let line = self.lines.lines.partition_point(|k| k.letters.end <= i);
+                    let s = self.lines.spots[i];
+                    let y = line as f32 * self.setting.line + self.base + em * 0.24;
+                    window.paint_quad(
+                        fill(Area { h: dot, w: dot, x: self.left(line) + s.x + (s.advance - dot) / 2., y }.at(origin), color)
+                            .corner_radii(px(dot / 2.)),
+                    );
+                }
+            }
+        }
+    }
+
+    /// The line an input method draws under what it is making.
+    pub fn paint_making(&self, origin: Point<Pixels>, range: &Range<usize>, light: &Light, window: &mut Window) {
+        for a in self.areas(range, false) {
+            let y = a.y + self.base + self.setting.size * 0.2;
+            window.paint_quad(fill(Area { h: 1.5, y, ..a }.at(origin), light.accent));
+        }
+    }
+}
+
+/// One line of small words that is not part of the document: a number, a name in the margin.
+pub fn small(text: &str, em: f32, weight: FontWeight, window: &Window) -> Words {
+    Words::new(
+        &Rich::plain(text),
+        Setting { bold: weight, line: em * 1.5, size: em, weight },
+        &Way { balance: false, figures: true, hang: false, width: 9999. },
+        window,
+    )
+}

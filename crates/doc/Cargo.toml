@@ -1,0 +1,16 @@
+[package]
+name = "iceoff-doc"
+description = "What a document is, and every way of changing it. Knows nothing of windows."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64 = "0.22"
+serde = { version = "1", features = ["derive", "rc"] }
+unicode-segmentation = "1"

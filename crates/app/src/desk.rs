@@ -1,0 +1,479 @@
+//! The window: one slim bar with everything on it, and the sheet.
+
+use std::time::Duration;
+
+use gpui::{
+    AnyElement, BoxShadow, Context, CursorStyle, Decorations, Entity, FontWeight, IntoElement, MouseButton, ParentElement, Pixels, Point, Render,
+    ResizeEdge, SharedString, Styled, Subscription, Task, Window, WindowControlArea, anchored, deferred, div, point, prelude::*, px, svg,
+};
+use iceoff_doc::{Marker, Role, Trait};
+
+use crate::bar::{button, hint, pressable};
+use crate::look::{BAR, Light, face, setting_of};
+use crate::paper::name_of;
+use crate::store::Store;
+use crate::words::{self, keys};
+use crate::writer::{Do, Told, Writer};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Open {
+    Insert,
+    Marker,
+    Style,
+}
+
+pub struct Desk {
+    writer: Entity<Writer>,
+    store: Store,
+    open: Option<(Open, Point<Pixels>)>,
+    sorry: Option<&'static str>,
+    saving: Option<Task<()>>,
+    leaving: Option<Task<()>>,
+    /// The person chose this light over the computer's.
+    chosen: bool,
+    _heard: Vec<Subscription>,
+}
+
+const EDGE: f32 = 10.;
+
+impl Desk {
+    pub fn new(store: Store, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let light = if is_night(window) { Light::night() } else { Light::day() };
+        let blocks = store.read();
+        let writer = cx.new(|cx| Writer::new(blocks, light, cx));
+        window.focus(&writer.read(cx).focus.clone(), cx);
+        let heard = vec![
+            cx.observe(&writer, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&writer, window, |d, _, told: &Told, window, cx| match told {
+                Told::Changed => d.save_soon(window, cx),
+                Told::Sorry(why) => d.say(why, cx),
+                Told::Style(at) => {
+                    d.open = Some((Open::Style, *at + point(px(-20.), px(16.))));
+                    cx.notify();
+                }
+            }),
+            cx.observe_window_appearance(window, |d, window, cx| {
+                if !d.chosen {
+                    let light = if is_night(window) { Light::night() } else { Light::day() };
+                    d.writer.update(cx, |w, cx| {
+                        w.light = light;
+                        cx.notify();
+                    });
+                }
+            }),
+        ];
+        Self { _heard: heard, chosen: false, leaving: None, open: None, saving: None, sorry: None, store, writer }
+    }
+
+    fn save_soon(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.open = None;
+        self.saving = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(700)).await;
+            let _ = this.update(cx, |d, cx| d.save(cx));
+        }));
+    }
+
+    pub fn save(&mut self, cx: &mut Context<Self>) {
+        self.saving = None;
+        let blocks = self.writer.read(cx).editor.blocks().to_vec();
+        if self.store.write(&blocks).is_err() {
+            self.say(words::not_saved(), cx);
+        }
+    }
+
+    fn say(&mut self, what: &'static str, cx: &mut Context<Self>) {
+        self.sorry = Some(what);
+        self.leaving = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(6)).await;
+            let _ = this.update(cx, |d, cx| {
+                d.sorry = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn act(&mut self, what: Do, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = None;
+        self.writer.update(cx, |w, cx| {
+            window.focus(&w.focus.clone(), cx);
+            w.act(&what, window, cx);
+        });
+        cx.notify();
+    }
+
+    /// A button on the bar, with its key beside its name.
+    fn tool(&self, icon: &'static str, (name, key): (&str, &str), what: Do, on: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let tip = if key.is_empty() { name.to_owned() } else { format!("{name}  {key}") };
+        button(icon, tip, on, self.writer.read(cx).light).on_click(cx.listener(move |d, _, window, cx| d.act(what, window, cx)))
+    }
+
+    fn opens(&mut self, what: Open, at: Point<Pixels>, cx: &mut Context<Self>) {
+        self.open = if self.open.is_some_and(|o| o.0 == what) { None } else { Some((what, at)) };
+        cx.notify();
+    }
+
+    fn bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let w = self.writer.read(cx);
+        let light = w.light;
+        let (look, role) = (w.look(), w.editor.role());
+        let (undo, redo) = (w.editor.can_undo(), w.editor.can_redo());
+        let wide = f32::from(window.viewport_size().width);
+        let name = SharedString::from(w.name().unwrap_or_else(|| words::untitled().to_owned()));
+        let told = self.told(cx);
+        let gap = || div().w(px(1.)).h(px(18.)).mx(px(7.)).flex_none().bg(light.line);
+        let here = |k: &str, o: &str| keys(k, o);
+        let style = role.map_or("—", name_of);
+        let tools = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(1.))
+            .child(
+                pressable("insert", self.open.is_some_and(|o| o.0 == Open::Insert), light)
+                    .h(px(32.))
+                    .pl(px(6.))
+                    .pr(px(11.))
+                    .gap(px(3.))
+                    .child(svg().path("plus").size(px(20.)).text_color(light.accent))
+                    .child(words::insert())
+                    .on_click(cx.listener(|d, e: &gpui::ClickEvent, _, cx| d.opens(Open::Insert, below(e.position()), cx))),
+            )
+            .child(gap())
+            .child(
+                pressable("styles", self.open.is_some_and(|o| o.0 == Open::Style), light)
+                    .h(px(32.))
+                    .w(px(108.))
+                    .pl(px(11.))
+                    .pr(px(5.))
+                    .justify_between()
+                    .child(style)
+                    .child(svg().path("down").size(px(18.)).text_color(light.soft))
+                    .on_click(cx.listener(|d, e: &gpui::ClickEvent, _, cx| d.opens(Open::Style, below(e.position()), cx))),
+            )
+            .child(gap())
+            .child(self.tool("bold", (words::bold(), &here("⌘B", "Ctrl+B")), Do::Turn(Trait::Bold), look.bold, cx))
+            .child(self.tool("italic", (words::italic(), &here("⌘I", "Ctrl+I")), Do::Turn(Trait::Italic), look.italic, cx))
+            .child(self.tool("underline", (words::underline(), &here("⌘U", "Ctrl+U")), Do::Turn(Trait::Underline), look.underline, cx))
+            .when(wide > 900., |d| d.child(self.tool("strike", (words::strike(), ""), Do::Turn(Trait::Strike), look.strike, cx)))
+            .child(
+                button("marker", words::marker().to_owned(), look.marker.is_some() || self.open.is_some_and(|o| o.0 == Open::Marker), light)
+                    .on_click(cx.listener(|d, e: &gpui::ClickEvent, _, cx| d.opens(Open::Marker, below(e.position()), cx))),
+            )
+            .child(gap())
+            .child(self.tool("bullet", (words::bullets(), ""), Do::Be(Role::Bullet), role == Some(Role::Bullet), cx))
+            .child(self.tool("number", (words::numbers(), ""), Do::Be(Role::Number), role == Some(Role::Number), cx))
+            .child(self.tool("task", (words::tasks(), ""), Do::Be(Role::Task(false)), role == Some(Role::Task(false)), cx));
+        let mine = !cfg!(target_os = "macos") && (cfg!(target_os = "windows") || matches!(window.window_decorations(), Decorations::Client { .. }));
+        div()
+            .id("bar")
+            .h(px(BAR))
+            .flex_none()
+            .w_full()
+            .flex()
+            .items_center()
+            .pl(px(if cfg!(target_os = "macos") && !window.is_fullscreen() { 84. } else { 18. }))
+            .pr(px(if mine { 0. } else { 10. }))
+            .window_control_area(WindowControlArea::Drag)
+            .on_mouse_down(MouseButton::Left, |e, window, _| {
+                window.prevent_default();
+                if e.click_count == 2 {
+                    window.zoom_window();
+                } else if !cfg!(target_os = "windows") {
+                    window.start_window_move();
+                }
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .pr(px(14.))
+                    .when(wide > 860., |d| d.child(div().min_w_0().overflow_hidden().text_ellipsis().font_weight(FontWeight::MEDIUM).child(name)))
+                    .when(wide > 1060., |d| d.child(div().flex_none().ml(px(14.)).text_size(px(12.5)).text_color(light.faint).child(told))),
+            )
+            .child(tools)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .child(self.tool("undo", (words::undo(), &here("⌘Z", "Ctrl+Z")), Do::Undo, false, cx).into_any_element().dim(!undo))
+                    .child(self.tool("redo", (words::redo(), &here("⇧⌘Z", "Ctrl+Y")), Do::Redo, false, cx).into_any_element().dim(!redo))
+                    .child(
+                        button(
+                            if light.night { "sun" } else { "moon" },
+                            if light.night { words::to_day() } else { words::to_night() }.to_owned(),
+                            false,
+                            light,
+                        )
+                        .on_click(cx.listener(|d, _, _, cx| {
+                            d.chosen = true;
+                            d.writer.update(cx, |w, cx| {
+                                w.light = if w.light.night { Light::day() } else { Light::night() };
+                                cx.notify();
+                            });
+                        })),
+                    )
+                    .when(mine, |d| d.child(controls(light))),
+            )
+    }
+
+    /// What is written, or what is selected of it.
+    fn told(&self, cx: &Context<Self>) -> SharedString {
+        let w = self.writer.read(cx);
+        if let Some(f) = w.figures() {
+            let sum: f64 = f.iter().sum();
+            return words::sum(sum, sum / f.len() as f64).into();
+        }
+        if !w.editor.selection().is_caret() {
+            return words::selected(w.selected()).into();
+        }
+        let (page, pages) = w.page();
+        let count = words::count(w.sheet.length());
+        if pages > 1 { format!("{count}　{}", words::page(page, pages)).into() } else { count.into() }
+    }
+
+    fn menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (open, at) = self.open?;
+        let light = self.writer.read(cx).light;
+        let row = |id: &'static str, on: bool| pressable(id, on, light).w_full().h(px(34.)).px(px(9.)).gap(px(9.));
+        let inner = match open {
+            Open::Insert => [
+                ("table", words::table(), Do::PutTable),
+                ("picture", words::picture(), Do::PutPicture),
+                ("task", words::tasks(), Do::Be(Role::Task(false))),
+                ("quote", words::quote(), Do::Be(Role::Quote)),
+            ]
+            .into_iter()
+            .fold(div().w(px(168.)), |d, (icon, name, what)| {
+                d.child(
+                    row(icon, false)
+                        .child(svg().path(icon).size(px(20.)).text_color(light.ink.opacity(0.82)))
+                        .child(name)
+                        .on_click(cx.listener(move |d, _, window, cx| d.act(what, window, cx))),
+                )
+            }),
+            Open::Style => {
+                let role = self.writer.read(cx).editor.role();
+                let all = [
+                    ("title", Role::Title, "0"),
+                    ("h1", Role::Heading(1), "1"),
+                    ("h2", Role::Heading(2), "2"),
+                    ("h3", Role::Heading(3), "3"),
+                    ("body", Role::Body, "4"),
+                    ("quoted", Role::Quote, "5"),
+                ];
+                all.into_iter().fold(div().w(px(232.)), |d, (id, r, key)| {
+                    let s = setting_of(r);
+                    // Each is shown as it looks, only not as big.
+                    let em = 13.5 + (s.size - 13.5) * 0.42;
+                    d.child(
+                        row(id, role == Some(r))
+                            .h(px(em * 1.35 + 14.))
+                            .justify_between()
+                            .child(
+                                div()
+                                    .font_weight(s.weight)
+                                    .text_size(px(em))
+                                    .when(r == Role::Quote, |d| {
+                                        d.pl(px(9.)).border_l_2().border_color(light.accent.opacity(0.55)).text_color(light.soft)
+                                    })
+                                    .child(name_of(r)),
+                            )
+                            .child(div().text_size(px(12.)).text_color(light.faint).child(keys(&format!("⌥⌘{key}"), &format!("Ctrl+Alt+{key}"))))
+                            .on_click(cx.listener(move |d, _, window, cx| {
+                                // Chosen from here it is what it says, also when it was that already.
+                                let same = d.writer.read(cx).editor.role() == Some(r);
+                                d.open = None;
+                                if same { cx.notify() } else { d.act(Do::Be(r), window, cx) }
+                            })),
+                    )
+                })
+            }
+            Open::Marker => {
+                let look = self.writer.read(cx).look().marker;
+                [("yellow", Marker::Yellow), ("green", Marker::Green), ("blue", Marker::Blue), ("pink", Marker::Pink)]
+                    .into_iter()
+                    .fold(div().flex().items_center().gap(px(4.)), |d, (id, m)| {
+                        d.child(
+                            pressable(id, false, light)
+                                .size(px(32.))
+                                .justify_center()
+                                .child(
+                                    div()
+                                        .size(px(22.))
+                                        .rounded(px(11.))
+                                        .bg(light.marker(m))
+                                        .border_1()
+                                        .border_color(light.ink.opacity(0.12))
+                                        .when(look == Some(m), |d| d.border_2().border_color(light.accent)),
+                                )
+                                .on_click(cx.listener(move |d, _, window, cx| d.act(Do::Mark(Some(m)), window, cx))),
+                        )
+                    })
+                    .child(
+                        row("none", false)
+                            .w_auto()
+                            .h(px(32.))
+                            .child(words::no_marker())
+                            .on_click(cx.listener(|d, _, window, cx| d.act(Do::Mark(None), window, cx))),
+                    )
+            }
+        };
+        let card = inner
+            .occlude()
+            .p(px(5.))
+            .rounded(px(11.))
+            .bg(light.raised)
+            .border_1()
+            .border_color(light.line)
+            .shadow(vec![BoxShadow { blur_radius: px(30.), color: light.shadow, inset: false, offset: point(px(0.), px(8.)), spread_radius: px(0.) }])
+            .on_mouse_down_out(cx.listener(|d, _, _, cx| {
+                d.open = None;
+                cx.notify();
+            }));
+        Some(deferred(anchored().position(at).snap_to_window_with_margin(px(8.)).child(card)).with_priority(1).into_any_element())
+    }
+}
+
+/// Under the bar, wherever on the button the mouse was.
+fn below(p: Point<Pixels>) -> Point<Pixels> {
+    point(p.x - px(22.), p.y.max(px(BAR)) + px(4.))
+}
+
+trait Dim {
+    fn dim(self, on: bool) -> impl IntoElement;
+}
+
+impl Dim for AnyElement {
+    fn dim(self, on: bool) -> impl IntoElement {
+        div().when(on, |d| d.opacity(0.35)).child(self)
+    }
+}
+
+fn is_night(window: &Window) -> bool {
+    matches!(window.appearance(), gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark)
+}
+
+/// The three buttons of a window, where the computer leaves them to it.
+fn controls(light: Light) -> impl IntoElement {
+    let one = |id: &'static str, tip: &str, area: WindowControlArea| {
+        pressable(id, false, light)
+            .rounded(px(0.))
+            .w(px(44.))
+            .h(px(BAR))
+            .justify_center()
+            .tooltip(hint(tip.to_owned(), light))
+            .window_control_area(area)
+            .child(svg().path(SharedString::new_static(id)).size(px(20.)).text_color(light.ink.opacity(0.82)))
+    };
+    div()
+        .flex()
+        .ml(px(8.))
+        .child(one("minimize", words::minimize(), WindowControlArea::Min).on_click(|_, window, _| window.minimize_window()))
+        .child(one("maximize", words::maximize(), WindowControlArea::Max).on_click(|_, window, _| window.zoom_window()))
+        .child(one("close", words::close(), WindowControlArea::Close).on_click(|_, window, _| window.remove_window()))
+}
+
+impl Render for Desk {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let light = self.writer.read(cx).light;
+        let bar = self.bar(window, cx);
+        let menu = self.menu(cx);
+        let edited = self.saving.is_some();
+        window.set_window_edited(edited);
+        let round =
+            matches!(window.window_decorations(), Decorations::Client { tiling } if !(tiling.top || tiling.bottom || tiling.left || tiling.right));
+        let inner = div()
+            .size_full()
+            .when(round && cfg!(target_os = "linux"), |d| d.rounded(px(10.)))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .bg(light.desk)
+            .font(face(FontWeight::NORMAL, false, true))
+            .text_size(px(14.))
+            .line_height(px(20.))
+            .text_color(light.ink)
+            .child(bar)
+            .child(div().flex_1().min_h_0().w_full().child(self.writer.clone()))
+            .children(menu)
+            .children(self.sorry.map(|s| {
+                div()
+                    .absolute()
+                    .bottom(px(28.))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(div().px(px(16.)).py(px(10.)).rounded(px(10.)).bg(light.ink).text_color(light.sheet).child(s))
+            }));
+        // Where the computer draws no frame around the window, the window brings its own.
+        match window.window_decorations() {
+            Decorations::Client { tiling } if cfg!(target_os = "linux") => {
+                window.set_client_inset(px(EDGE));
+                let free = !(tiling.top || tiling.bottom || tiling.left || tiling.right);
+                div()
+                    .size_full()
+                    .when(!tiling.top, |d| d.pt(px(EDGE)))
+                    .when(!tiling.bottom, |d| d.pb(px(EDGE)))
+                    .when(!tiling.left, |d| d.pl(px(EDGE)))
+                    .when(!tiling.right, |d| d.pr(px(EDGE)))
+                    .on_mouse_down(MouseButton::Left, |e, window, _| {
+                        if let Some(edge) = edge_at(e.position, window) {
+                            window.start_window_resize(edge);
+                        }
+                    })
+                    .on_mouse_move(|_, window, _| window.refresh())
+                    .cursor(match edge_at(window.mouse_position(), window) {
+                        Some(ResizeEdge::Top | ResizeEdge::Bottom) => CursorStyle::ResizeUpDown,
+                        Some(ResizeEdge::Left | ResizeEdge::Right) => CursorStyle::ResizeLeftRight,
+                        Some(ResizeEdge::TopLeft | ResizeEdge::BottomRight) => CursorStyle::ResizeUpLeftDownRight,
+                        Some(_) => CursorStyle::ResizeUpRightDownLeft,
+                        None => CursorStyle::Arrow,
+                    })
+                    .child(
+                        div()
+                            .size_full()
+                            .overflow_hidden()
+                            .on_mouse_move(|_, _, cx| cx.stop_propagation())
+                            .when(free, |d| {
+                                d.rounded(px(11.)).border_1().border_color(light.shadow).shadow(vec![BoxShadow {
+                                    blur_radius: px(EDGE),
+                                    color: light.shadow,
+                                    inset: false,
+                                    offset: point(px(0.), px(2.)),
+                                    spread_radius: px(0.),
+                                }])
+                            })
+                            .child(inner),
+                    )
+                    .into_any_element()
+            }
+            _ => inner.into_any_element(),
+        }
+    }
+}
+
+fn edge_at(p: Point<Pixels>, window: &Window) -> Option<ResizeEdge> {
+    let s = window.viewport_size();
+    let (l, r) = (p.x < px(EDGE), p.x > s.width - px(EDGE));
+    let (t, b) = (p.y < px(EDGE), p.y > s.height - px(EDGE));
+    Some(match (l, r, t, b) {
+        (true, _, true, _) => ResizeEdge::TopLeft,
+        (_, true, true, _) => ResizeEdge::TopRight,
+        (true, _, _, true) => ResizeEdge::BottomLeft,
+        (_, true, _, true) => ResizeEdge::BottomRight,
+        (true, ..) => ResizeEdge::Left,
+        (_, true, ..) => ResizeEdge::Right,
+        (_, _, true, _) => ResizeEdge::Top,
+        (.., true) => ResizeEdge::Bottom,
+        _ => return None,
+    })
+}
