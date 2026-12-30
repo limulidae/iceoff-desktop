@@ -46,3 +46,16 @@ $app.Refresh()
 if ($app.HasExited) { Get-Content look\errors.txt; throw "iceoff closed by itself" }
 "Memory: $([int]($app.WorkingSet64 / 1MB)) MB"
 Stop-Process $app
+
+# The same for a workbook, with its pages before they are printed.
+$app = Start-Process target\debug\iceoff.exe -ArgumentList .github\look\orders.xlsx -PassThru -RedirectStandardError look\errors2.txt
+Start-Sleep 8
+$shell.AppActivate($app.Id) | Out-Null
+Start-Sleep 1
+Picture "book"
+[System.Windows.Forms.SendKeys]::SendWait("^p")
+Start-Sleep 3
+Picture "book print"
+$app.Refresh()
+if ($app.HasExited) { Get-Content look\errors2.txt; throw "iceoff closed by itself" }
+Stop-Process $app

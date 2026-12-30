@@ -44,4 +44,15 @@ cat look/errors.txt
 if ! kill -0 $app 2> /dev/null; then echo "iceoff closed by itself"; exit 1; fi
 ps -o rss= -p $app | awk '{ print "Memory: " int($1 / 1024) " MB" }'
 kill $app
+# The same for a workbook, with its pages before they are printed.
+ICEOFF_LANG=zh-TW target/debug/iceoff .github/look/orders.xlsx 2> look/errors2.txt &
+app=$!
+sleep 8
+picture book
+osascript -e 'tell application "System Events" to keystroke "p" using command down'
+sleep 3
+picture "book print"
+cat look/errors2.txt
+if ! kill -0 $app 2> /dev/null; then echo "iceoff closed by itself"; exit 1; fi
+kill $app
 [ -z "$printer" ] || kill $printer
