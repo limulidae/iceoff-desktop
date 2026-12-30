@@ -1,6 +1,6 @@
 #!/bin/bash
 # Installs iceoff on a Linux, updates it while it runs, has an update fail, and removes it again: with the mouse and the keys, as a person
-# would. linux.sh ONE TWO, two folders with one build each. Needs Xvfb, xfwm4, xdotool, ImageMagick and a polkit that lets it install.
+# would. linux.sh ONE TWO, two folders with one build each. Needs Xvfb, xfwm4, xdotool, ffmpeg and a polkit that lets it install.
 one=$(realpath "$1") two=$(realpath "$2")
 work=$(mktemp -d) failed=0
 export DISPLAY=:77 ICEOFF_LANG=zh-TW
@@ -13,7 +13,7 @@ data=$HOME/.local/share
 place=$data/iceoff/program/iceoff
 
 check() { if eval "$2"; then echo "ok      $1"; else echo "FAILED  $1"; failed=$((failed + 1)); fi; }
-picture() { import -window root "$work/$1.jpg"; echo "PICTURE $1"; base64 -w 3000 "$work/$1.jpg"; echo "END"; }
+picture() { ffmpeg -loglevel error -y -f x11grab -video_size 1400x900 -i :77 -frames:v 1 "$work/$1.jpg" < /dev/null; echo "PICTURE $1"; base64 -w 3000 "$work/$1.jpg"; echo "END"; }
 many() { pgrep -x iceoff | wc -l; }
 # The newest window, once it is there: left, top, width, height.
 window() {
@@ -54,7 +54,7 @@ press "$w" 220 -98; sleep 4
 picture installed
 check "it is in its place" '[ "$(cat "$data/iceoff/program/build")" = "$first" ]'
 check "it is among the applications" 'desktop-file-validate "$data/applications/ai.iceoff.iceoff.desktop"'
-check "its documents are known" '[ "$(xdg-mime query filetype "$papers/contract.iceoff")" = application/x-iceoff ]'
+check "its documents are known" 'gio info -a standard::content-type "$papers/contract.iceoff" | grep -q application/x-iceoff'
 press "$w" 220 -98; sleep 6
 picture opened
 check "only the one in its place runs" '[ "$(many)" = 1 ]'
@@ -106,7 +106,7 @@ press "$w" 500 400; xdotool key End; xdotool type " kept-5"
 press "$w" -346 35; sleep 1; press "$w" -220 201; sleep 40
 picture package-changed
 check "the new package is there" 'dpkg-query -W iceoff | grep -q "+$second$"'
-check "the new one runs, and only that" '[ "$(many)" = 1 ]'
+check "the new one runs, and only that" '[ "$(many)" = 1 ] && cmp -s "/proc/$(pgrep -x iceoff)/exe" "$(readlink -f "$(command -v iceoff)")"'
 check "what was typed is there" 'grep -q kept-5 "$papers/contract.iceoff"'
 leave
 sudo apt-get remove -y iceoff > /dev/null

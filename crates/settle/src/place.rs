@@ -4,6 +4,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
@@ -62,9 +63,11 @@ pub fn here() -> PathBuf {
     }
 }
 
-/// What runs now: the program, or on a Mac the bundle it is in.
+/// What runs now: the program, or on a Mac the bundle it is in. Found out once, since a program that is exchanged while it runs is no
+/// longer where it was started from.
 fn own() -> Option<PathBuf> {
-    system::whole(&std::env::current_exe().and_then(fs::canonicalize).ok()?)
+    static OWN: OnceLock<Option<PathBuf>> = OnceLock::new();
+    OWN.get_or_init(|| system::whole(&std::env::current_exe().and_then(fs::canonicalize).ok()?)).clone()
 }
 
 fn is_same(a: &Path, b: &Path) -> bool {
