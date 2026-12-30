@@ -612,18 +612,30 @@ impl Editor {
         self.replace(range, made, Selection { anchor: moved(anchor), head: moved(head) }, Kind::Other);
     }
 
+    /// How high a heading a block is, 0 being the title. What is no heading has none.
+    fn level(&self, block: usize) -> Option<u8> {
+        match self.blocks[block].as_para()?.role {
+            Role::Title => Some(0),
+            Role::Heading(n) => Some(n),
+            _ => None,
+        }
+    }
+
     /// What goes along when a block is moved: a heading takes everything that stands under it.
     pub fn section(&self, block: usize) -> Range<usize> {
-        let level = |b: &Block| match b.as_para().map(|p| p.role) {
-            Some(Role::Title) => 0,
-            Some(Role::Heading(n)) => n,
-            _ => u8::MAX,
-        };
-        let own = level(&self.blocks[block]);
-        if own == u8::MAX || own == 0 {
-            return block..block + 1;
+        match self.level(block) {
+            None | Some(0) => block..block + 1,
+            Some(own) => block..(block + 1..self.blocks.len()).find(|i| self.level(*i).is_some_and(|n| n <= own)).unwrap_or(self.blocks.len()),
         }
-        block..self.blocks[block + 1..].iter().position(|b| level(b) <= own).map_or(self.blocks.len(), |n| block + 1 + n)
+    }
+
+    /// Whether a block can be moved to stand before the one at `to`. A heading and what is under it goes between others of its kind, never
+    /// into the middle of one, where it would take over what followed.
+    pub fn may_stand(&self, block: usize, to: usize) -> bool {
+        match self.level(block) {
+            None | Some(0) => true,
+            Some(own) => to == self.blocks.len() || self.level(to).is_some_and(|n| n > 0 && n <= own),
+        }
     }
 
     /// Moves blocks to stand before the one that is at `to` now. The caret goes along.

@@ -227,6 +227,8 @@ fn a_heading_takes_its_section_along() {
         para(Role::Body, "b"),
     ]);
     assert_eq!((e.section(0), e.section(2), e.section(4)), (0..3, 2..3, 4..5));
+    let places = |block| (0..=5).filter(|to| e.may_stand(block, *to)).collect::<Vec<_>>();
+    assert_eq!((places(0), places(2), places(1)), (vec![0, 3, 5], vec![0, 2, 3, 5], vec![0, 1, 2, 3, 4, 5]));
     e.go(Place::new(1, 0, 1), false);
     e.carry(0..3, 5);
     assert_eq!((text(&e).join(" "), e.head()), ("B b A a A2".to_owned(), Place::new(3, 0, 1)));

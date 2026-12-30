@@ -625,7 +625,9 @@ impl Writer {
             Some(Hold::Blocks { blocks, from, to }) => {
                 if to.is_some() || is_away(from, at) {
                     let rows = &self.sheet.rows;
-                    let to = rows.partition_point(|r| (r.top + r.bottom()) / 2. < y);
+                    let near = |i: &usize| rows.get(*i).map_or_else(|| (rows[rows.len() - 1].bottom() - y).abs(), |r| (r.top - y).abs());
+                    let may = (0..=rows.len()).filter(|i| self.editor.may_stand(blocks.start, *i));
+                    let to = may.min_by(|a, b| near(a).total_cmp(&near(b))).unwrap_or(blocks.start);
                     self.hold = Some(Hold::Blocks { blocks, from, to: Some(to) });
                     self.come_along(at, window, cx);
                     cx.notify();
